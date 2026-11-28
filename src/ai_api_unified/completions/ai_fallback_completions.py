@@ -437,6 +437,9 @@ class AiFallbackCompletions(AIBaseCompletions):
         )
         self._fallback_on: frozenset[AiFallbackReason] = frozenset(fallback_on)
         self._cooldown: AIFallbackCooldownPolicy = parse_cooldown_policy(cooldown)
+        # A chain runs on one set of credentials: its primary's. With
+        # per-call credentials its cooldowns are kept under their id.
+        self.credential_id = getattr(primary, "credential_id", None)
         # Index of the candidate that served the most recent call of any kind.
         self._last_route_index: int = 0
 
@@ -899,6 +902,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                 str_engine=candidate.engine,
                 str_model=candidate.model,
                 base_url=candidate.base_url,
+                **self._cooldown_scope(),
             ):
                 list_resting.append(int_index)
             else:
@@ -925,7 +929,18 @@ class AiFallbackCompletions(AIBaseCompletions):
             str_model=candidate.model,
             base_url=candidate.base_url,
             str_label=candidate.label,
+            **self._cooldown_scope(),
         )
+
+    def _cooldown_scope(self) -> dict[str, str]:
+        """
+        The credential_id argument for a cooldown call: empty for a chain on
+        the process's own credentials, so those calls are what they always
+        were.
+        """
+        str_id: str | None = self.credential_id
+        # Normal return with the scope, if any.
+        return {"credential_id": str_id} if str_id else {}
 
     def _should_continue(
         self,
@@ -969,6 +984,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                 bool_account_wide=error.account_wide,
                 float_seconds=self._cooldown.seconds_for(error.fallback_reason),
                 str_label=failed.label,
+                **self._cooldown_scope(),
             )
         if bool_is_last:
             self._log_exhausted(str_operation, error, self._candidates[int_index].label)

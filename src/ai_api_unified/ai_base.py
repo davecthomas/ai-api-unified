@@ -1050,6 +1050,10 @@ class AIBase(ABC):
     # config_id / config_version tags the factory stamps on every client it
     # builds; replaced, never mutated, so the class default stays empty.
     _dict_config_tags: Mapping[str, str] = MappingProxyType({})
+    # Non-secret label of the per-call credentials this client was built
+    # with (ai_credentials.py), or None for the process's own. It keeps the
+    # client's cached answers and cooldowns apart from other callers'.
+    credential_id: str | None = None
 
     def __init__(self, model: str | None = None, **kwargs):
         super().__init__()

@@ -18,6 +18,11 @@ never otherwise. The fingerprint is a hash of the settings the engine's
 probe reads; a key never appears in it. An error result is not memoized,
 so the next factory call probes that model again.
 
+A check made with per-call credentials (ai_credentials.py) probes with
+that caller's key and is memoized under its credential_id, so one
+caller's answer is never another's. The environment's key is not read:
+a provider the caller supplied no key for is unreachable.
+
 Statuses:
     available: the provider knows the model.
     missing: the provider says there is no such model.
@@ -46,6 +51,7 @@ from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict
 
+from ..ai_credentials import AICredentials
 from ..completions.ai_fallback_completions import AIFallbackCandidate
 from .env_settings import EnvSettings
 
@@ -129,8 +135,13 @@ FROZENSET_PRUNING_STATUSES: frozenset[AiModelCheckStatus] = frozenset(
 
 
 # A probe takes (model, base_url) and returns (status, detail). It must make
-# at most one metadata call and must not run a completion.
-TypeModelProbe = Callable[[str, str | None], tuple[AiModelCheckStatus, str]]
+# at most one metadata call and must not run a completion. A check made with
+# per-call credentials also passes api_key=<key> by keyword, so a probe for
+# an engine that takes a per-call key accepts that argument.
+TypeModelProbe = Callable[..., tuple[AiModelCheckStatus, str]]
+
+# Prefix of the memo fingerprint for a check made with per-call credentials.
+CREDENTIAL_FINGERPRINT_PREFIX: str = "cred:"
 
 # (engine, model, base_url, credential fingerprint).
 TypeCheckKey = tuple[str, str, str | None, str]
@@ -196,20 +207,39 @@ class AiModelChecker:
             cls._DICT_CACHE.clear()
 
     @classmethod
-    def cached(cls, candidate: AIFallbackCandidate) -> AiModelCheckResult | None:
+    def cached(
+        cls, candidate: AIFallbackCandidate, credentials: AICredentials | None = None
+    ) -> AiModelCheckResult | None:
         """The memoized result for one candidate, or None."""
         # Normal return with the cached result.
-        return cls._DICT_CACHE.get(cls._key(candidate))
+        return cls._DICT_CACHE.get(cls._key(candidate, credentials))
 
     @classmethod
-    def _key(cls, candidate: AIFallbackCandidate) -> TypeCheckKey:
+    def _key(
+        cls, candidate: AIFallbackCandidate, credentials: AICredentials | None = None
+    ) -> TypeCheckKey:
         # Normal return with the memo key.
         return (
             candidate.engine,
             candidate.model,
             candidate.base_url,
-            cls._credential_fingerprint(candidate.engine),
+            cls.fingerprint_for(candidate.engine, credentials),
         )
+
+    @classmethod
+    def fingerprint_for(
+        cls, str_engine: str, credentials: AICredentials | None = None
+    ) -> str:
+        """
+        What identifies the credentials an engine would be called with: the
+        caller's credential_id for per-call credentials, else a hash of the
+        engine's credential settings.
+        """
+        if credentials is not None:
+            # Early return: the caller's own label; the environment is not read.
+            return f"{CREDENTIAL_FINGERPRINT_PREFIX}{credentials.credential_id}"
+        # Normal return with the settings fingerprint.
+        return cls._credential_fingerprint(str_engine)
 
     @classmethod
     def _credential_fingerprint(cls, str_engine: str) -> str:
@@ -231,22 +261,26 @@ class AiModelChecker:
 
     # ── Checks ──────────────────────────────────────────────────────────────
 
-    def check(self, candidate: AIFallbackCandidate) -> AiModelCheckResult:
+    def check(
+        self, candidate: AIFallbackCandidate, credentials: AICredentials | None = None
+    ) -> AiModelCheckResult:
         """
         Checks one model, from the memo when it was checked before.
 
         Args:
             candidate: Engine, model, and base-URL to check.
+            credentials: Per-call credentials to probe with, or None for
+                the process settings.
 
         Returns:
             The result; never raises.
         """
-        key: TypeCheckKey = self._key(candidate)
+        key: TypeCheckKey = self._key(candidate, credentials)
         cached: AiModelCheckResult | None = self._DICT_CACHE.get(key)
         if cached is not None:
             # Early return: checked earlier in this process.
             return cached
-        result: AiModelCheckResult = self._probe(candidate)
+        result: AiModelCheckResult = self._probe(candidate, credentials)
         if result.status is AiModelCheckStatus.ERROR:
             # Early return without memoizing: the next check probes again.
             self._log(result)
@@ -263,13 +297,17 @@ class AiModelChecker:
         return result
 
     def check_all(
-        self, candidates: Iterable[AIFallbackCandidate]
+        self,
+        candidates: Iterable[AIFallbackCandidate],
+        credentials: AICredentials | None = None,
     ) -> list[AiModelCheckResult]:
         """
         Checks many models at once, each at most once.
 
         Args:
             candidates: Models to check; duplicates are collapsed.
+            credentials: Per-call credentials to probe with, or None for
+                the process settings.
 
         Returns:
             One result per distinct candidate, in first-seen order.
@@ -278,7 +316,7 @@ class AiModelChecker:
         set_seen: set[TypeCheckKey] = set()
         # Loop over candidates so each model is probed once.
         for candidate in candidates:
-            key: TypeCheckKey = self._key(candidate)
+            key: TypeCheckKey = self._key(candidate, credentials)
             if key not in set_seen:
                 set_seen.add(key)
                 list_unique.append(candidate)
@@ -287,28 +325,49 @@ class AiModelChecker:
             return []
         if len(list_unique) == 1:
             # Early return without a pool for a single model.
-            return [self.check(list_unique[0])]
+            return [self.check(list_unique[0], credentials)]
         with ThreadPoolExecutor(
             max_workers=min(self.int_max_workers, len(list_unique)),
             thread_name_prefix="ai-model-check",
         ) as executor:
             # Normal return with every result, in input order.
-            return list(executor.map(self.check, list_unique))
+            return list(
+                executor.map(lambda item: self.check(item, credentials), list_unique)
+            )
 
-    def _probe(self, candidate: AIFallbackCandidate) -> AiModelCheckResult:
+    def _probe(
+        self, candidate: AIFallbackCandidate, credentials: AICredentials | None = None
+    ) -> AiModelCheckResult:
         """Runs the engine's probe with a timeout and maps failures."""
         probe: TypeModelProbe | None = self.probe_for(candidate.engine)
         float_started: float = time.perf_counter()
         status: AiModelCheckStatus
         str_detail: str
-        if probe is None:
+        str_no_key: str | None = (
+            credentials.missing_reason(candidate.engine)
+            if credentials is not None
+            else None
+        )
+        if str_no_key is not None:
+            # The caller supplied no key this engine can use, and the
+            # environment's key is never used in its place.
+            status, str_detail = AiModelCheckStatus.UNREACHABLE, str_no_key
+        elif probe is None:
             status, str_detail = (
                 AiModelCheckStatus.UNVERIFIABLE,
                 f"no model probe for engine {candidate.engine!r}",
             )
         else:
             try:
-                status, str_detail = self._run_with_timeout(probe, candidate)
+                status, str_detail = self._run_with_timeout(
+                    probe,
+                    candidate,
+                    (
+                        credentials.key_for_engine(candidate.engine)
+                        if credentials is not None
+                        else None
+                    ),
+                )
             except TimeoutError:
                 status, str_detail = (
                     AiModelCheckStatus.ERROR,
@@ -331,7 +390,10 @@ class AiModelChecker:
         )
 
     def _run_with_timeout(
-        self, probe: TypeModelProbe, candidate: AIFallbackCandidate
+        self,
+        probe: TypeModelProbe,
+        candidate: AIFallbackCandidate,
+        str_api_key: str | None = None,
     ) -> tuple[AiModelCheckStatus, str]:
         """Runs one probe on a helper thread so a hung SDK cannot stall startup."""
         # Not a context manager: __exit__ would wait for the probe thread,
@@ -340,7 +402,12 @@ class AiModelChecker:
             max_workers=1, thread_name_prefix="ai-model-probe"
         )
         try:
-            future = pool.submit(probe, candidate.model, candidate.base_url)
+            if str_api_key is None:
+                future = pool.submit(probe, candidate.model, candidate.base_url)
+            else:
+                future = pool.submit(
+                    probe, candidate.model, candidate.base_url, api_key=str_api_key
+                )
             # Normal return with the probe's answer, or TimeoutError.
             return future.result(timeout=self.float_timeout_seconds)
         finally:

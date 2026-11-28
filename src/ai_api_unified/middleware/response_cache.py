@@ -259,8 +259,7 @@ def _client_identity(client: Any) -> dict[str, Any]:
             thinking = getattr(client, "thinking_level", None)
         except Exception:
             thinking = None
-    # Normal return with the identity fields.
-    return {
+    dict_identity: dict[str, Any] = {
         "type": type(client).__name__,
         "engine": _safe_call(client, "_resolve_observability_provider_engine"),
         "model": _safe_attr(client, "model_name"),
@@ -268,6 +267,14 @@ def _client_identity(client: Any) -> dict[str, Any]:
         "dimensions": getattr(client, "dimensions", None),
         "config_id": _safe_attr(client, "config_id"),
     }
+    credential_id: Any = _safe_attr(client, "credential_id")
+    if credential_id:
+        # Present only for a client built with per-call credentials, so the
+        # keys of every other client are unchanged. One caller's answer is
+        # never served to another.
+        dict_identity["credential_id"] = credential_id
+    # Normal return with the identity fields.
+    return dict_identity
 
 
 def _safe_attr(obj: Any, str_name: str) -> Any:

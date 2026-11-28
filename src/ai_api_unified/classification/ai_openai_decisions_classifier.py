@@ -119,9 +119,12 @@ class AiOpenAIDecisionsClassifier(AIOpenAIBase, AIBaseClassifier):
         engine: str | None = None,
         base_url: str | None = None,
         retry_policy: str | None = None,
+        api_key: str | None = None,
     ) -> None:
         AIBaseClassifier.__init__(self, model=model or DECISIONS_DEFAULT_MODEL)
-        AIOpenAIBase.__init__(self, retry_policy=retry_policy, base_url=base_url)
+        AIOpenAIBase.__init__(
+            self, retry_policy=retry_policy, base_url=base_url, api_key=api_key
+        )
         enforce_model_lifecycle(PROVIDER_OPENAI, self.pricing_model_key)
 
     @property

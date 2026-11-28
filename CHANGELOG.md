@@ -4,6 +4,32 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.32.0
+
+### Added
+
+- Per-caller provider keys. `AIFactory.get_ai_completions_client` and
+  `get_ai_classifier_client` take `api_keys` (`{provider: key}` for
+  `openai`, `anthropic`, `google`, `openai_compatible`) and a non-secret
+  `credential_id`. Every client the call builds uses those keys and none
+  reads a key from the environment; an engine whose provider has no key
+  fails to build.
+- The Anthropic, OpenAI, OpenAI-compatible, and Gemini engine constructors
+  and the OpenAI Decisions classifier take an optional keyword `api_key`.
+- A per-call models document: the factory's `config` argument (an
+  `AIModelsConfig`, a dict, or JSON text) stands in for `models.json` in the
+  sections the factory resolves (`completions`, `router`, `classifier`,
+  `allow`, `deny`, `model_check`).
+- `providers.<name>.credential_ref` in `models.json` for `openai`,
+  `anthropic`, `google`, and `openai_compatible`: the name of a secret in
+  the application's own store. The library carries it and never resolves it.
+- The configured-model check memo, the fallback cooldown keys, and the
+  response cache key include the `credential_id` of a client built with
+  per-call keys.
+
+Nothing changes for a call that passes none of the new arguments: keys come
+from the environment, and the memo, cooldown, and cache keys are the same.
+
 ## 3.31.0
 
 ### Added

@@ -178,6 +178,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         *,
         retry_policy: str | None = None,
         base_url: str | None = None,
+        api_key: str | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -193,10 +194,14 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 local test servers). Falls back to
                 GOOGLE_GEMINI_BASE_URL_OVERRIDE. Must be https:// unless it
                 targets a loopback host.
+            api_key: Optional API key for this client alone. Omitted, the
+                key and auth method come from the settings, as always.
+                Passed, the client uses API-key auth with it.
             dimensions: Not used for completions but kept for interface compatibility
         """
         AIGoogleBase.__init__(self, **kwargs)
         self._str_base_url_override: str | None = base_url
+        self._str_api_key_override: str | None = api_key
         self.env: EnvSettings = EnvSettings()
         self.retry_policy: str = resolve_retry_policy(
             str_explicit=retry_policy,
@@ -244,10 +249,15 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         """Initialize the Google Gemini client with proper authentication."""
         ai_google_base_module.genai = genai
         ai_google_base_module.gerr = gerr
-        self.client = self.get_client(
-            model=self.completions_model,
-            base_url=getattr(self, "_str_base_url_override", None),
-        )
+        dict_client_kwargs: dict[str, Any] = {
+            "model": self.completions_model,
+            "base_url": getattr(self, "_str_base_url_override", None),
+        }
+        str_own_key: str | None = getattr(self, "_str_api_key_override", None)
+        if str_own_key is not None:
+            # Passed only when set, so the call is unchanged without one.
+            dict_client_kwargs["api_key"] = str_own_key
+        self.client = self.get_client(**dict_client_kwargs)
 
     @property
     def model_name(self) -> str:

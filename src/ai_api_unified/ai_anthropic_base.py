@@ -67,6 +67,7 @@ class AIAnthropicBase:
         *,
         retry_policy: str | None = None,
         base_url: str | None = None,
+        api_key: str | None = None,
         **kwargs: Any,
     ):
         """
@@ -80,12 +81,24 @@ class AIAnthropicBase:
                 local test servers). Falls back to
                 ANTHROPIC_BASE_URL_OVERRIDE, then the Anthropic default.
                 Must be https:// unless it targets a loopback host.
+            api_key: Optional API key for this client alone. Omitted, the
+                key is ANTHROPIC_API_KEY from the settings, as always.
+                Passed, the settings key is not read, and neither is
+                ANTHROPIC_ADMIN_KEY, which belongs to the process's own
+                organization.
         """
         self.env = EnvSettings()
-        self.api_key = self.env.get_setting("ANTHROPIC_API_KEY")
+        bool_own_key: bool = api_key is not None
+        self.api_key = (
+            api_key if bool_own_key else self.env.get_setting("ANTHROPIC_API_KEY")
+        )
         self.user = self.env.get_setting("ANTHROPIC_USER", "default_user")
         if not self.api_key or self.api_key.strip() == "":
-            raise ValueError("ANTHROPIC_API_KEY environment variable must be set.")
+            raise ValueError(
+                "The api_key passed to the Anthropic client is blank."
+                if bool_own_key
+                else "ANTHROPIC_API_KEY environment variable must be set."
+            )
 
         self.retry_policy: str = self._resolve_retry_policy(retry_policy)
         # Always pass base_url explicitly so the SDK's own ANTHROPIC_BASE_URL
@@ -113,8 +126,12 @@ class AIAnthropicBase:
         self._async_client: AsyncAnthropic | None = None
         self.backoff_delays = [1, 2, 4, 8, 16]
         # Optional Admin API key for organization-level finops attribution.
-        self.admin_key: str = str(
-            self.env.get_setting(ANTHROPIC_ADMIN_KEY_SETTING, "") or ""
+        # A client built with its own key belongs to another organization,
+        # so the process's admin key would name the wrong one.
+        self.admin_key: str = (
+            ""
+            if bool_own_key
+            else str(self.env.get_setting(ANTHROPIC_ADMIN_KEY_SETTING, "") or "")
         )
         # The admin key grants org-wide read/write, far beyond the inference
         # key, so it does NOT follow ANTHROPIC_BASE_URL_OVERRIDE: routing

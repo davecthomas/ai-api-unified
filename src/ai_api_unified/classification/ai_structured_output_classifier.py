@@ -79,6 +79,10 @@ class AiStructuredOutputClassifier(AIBaseClassifier):
         base_url: Optional API base-URL override for engines that accept one.
         completions_client: An already-built completions engine, for tests
             or for callers who hold one.
+        api_key: Optional provider key for the engine built here; it then
+            reads no key from the settings.
+        credential_id: Non-secret label of that key's credentials, recorded
+            on the engine built here.
 
     Raises:
         AiProviderConfigurationError: Neither engine nor client was given.
@@ -96,6 +100,8 @@ class AiStructuredOutputClassifier(AIBaseClassifier):
         base_url: str | None = None,
         completions_client: AIBaseCompletions | None = None,
         thinking: AIThinkingLevel | str | None = None,
+        api_key: str | None = None,
+        credential_id: str | None = None,
     ) -> None:
         super().__init__(model=model)
         level_explicit: AIThinkingLevel | None = parse_thinking_level(thinking)
@@ -111,7 +117,11 @@ class AiStructuredOutputClassifier(AIBaseClassifier):
             from ..ai_factory import AIFactory
 
             completions_client = AIFactory._build_completions_client(
-                engine, model or "", base_url
+                engine,
+                model or "",
+                base_url,
+                api_key=api_key,
+                credential_id=credential_id,
             )
         if not completions_client.capabilities.supports_structured_output:
             raise AiProviderCapabilityUnsupportedError(

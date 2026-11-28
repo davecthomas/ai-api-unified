@@ -265,7 +265,8 @@ class AIGoogleBase:
             if auth_method_value is not None
             else self.GOOGLE_AUTH_METHOD_API_KEY
         )
-        if use_api_key:
+        if use_api_key or getattr(self, "_str_api_key_override", None):
+            # A client built with its own key always authenticates with it.
             return self.GOOGLE_AUTH_METHOD_API_KEY
         if not auth_method:
             return self.GOOGLE_AUTH_METHOD_API_KEY
@@ -277,6 +278,7 @@ class AIGoogleBase:
         *,
         use_api_key: bool = False,
         base_url: str | None = None,
+        api_key: str | None = None,
     ) -> genai.Client:
         """
         Initialize the Google Gemini client with either Vertex AI credentials or an API key.
@@ -294,9 +296,19 @@ class AIGoogleBase:
             google-genai SDK resolves its own default, including its native
             GOOGLE_GEMINI_BASE_URL / GOOGLE_VERTEX_BASE_URL variables, which
             this library does not validate.
+        api_key:
+            Optional API key for this client alone. Passed, the client uses
+            API-key auth with it and GOOGLE_GEMINI_API_KEY is not read.
         """
 
         env_settings: EnvSettings = EnvSettings()
+        if api_key is not None:
+            if not api_key.strip():
+                raise AiProviderConfigurationValueError(
+                    "The api_key passed to the Google Gemini client is blank."
+                )
+            self._str_api_key_override = api_key.strip()
+        str_own_key: str | None = getattr(self, "_str_api_key_override", None)
         auth_method: str = self._resolve_google_auth_method(
             env_settings,
             use_api_key=use_api_key,
@@ -319,7 +331,7 @@ class AIGoogleBase:
 
         try:
             if auth_method == self.GOOGLE_AUTH_METHOD_API_KEY:
-                api_key: str | None = env_settings.get_setting(
+                api_key = str_own_key or env_settings.get_setting(
                     "GOOGLE_GEMINI_API_KEY", None
                 )
                 if not api_key:
