@@ -58,9 +58,16 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_models_config.py": ("core", "completions", "embeddings", "images"),
     "test_models_env_overlay.py": ("core", "completions", "embeddings"),
     "test_factory_config_errors.py": ("core", "completions", "embeddings", "images"),
+    "test_per_call_credentials.py": (
+        "core",
+        "completions",
+        "classification",
+        "middleware",
+    ),
     "test_migrate2json.py": ("core",),
     "test_model_policy_nonmock.py": ("core", "completions"),
     "test_model_check_nonmock.py": ("core", "completions"),
+    "test_per_call_credentials_nonmock.py": ("core", "completions"),
     "test_ai_model_checker.py": ("core",),
     "test_ai_model_probes.py": (
         "core",

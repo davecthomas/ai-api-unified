@@ -130,13 +130,20 @@ def _status_code(exception: Exception) -> int | None:
 
 
 def _openai_client(
-    base_url: str | None, *, str_key_setting: str = "OPENAI_API_KEY"
+    base_url: str | None,
+    *,
+    str_key_setting: str = "OPENAI_API_KEY",
+    api_key: str | None = None,
 ) -> Any:
     """A bare OpenAI client, or None when the key is not set."""
     from openai import OpenAI
 
     env: EnvSettings = EnvSettings()
-    str_key: str = str(env.get_setting(str_key_setting, "") or "").strip()
+    str_key: str = (
+        api_key.strip()
+        if api_key is not None
+        else str(env.get_setting(str_key_setting, "") or "").strip()
+    )
     if not str_key:
         # Early return: nothing to authenticate with.
         return None
@@ -172,24 +179,32 @@ def _openai_retrieve(client: Any, str_model: str) -> TypeProbeAnswer:
     return _available("OpenAI models.retrieve")
 
 
-def probe_openai(str_model: str, base_url: str | None) -> TypeProbeAnswer:
+def probe_openai(
+    str_model: str, base_url: str | None, *, api_key: str | None = None
+) -> TypeProbeAnswer:
     """OpenAI (chat and Responses share one catalog)."""
     if not str_model:
         # Early return: the engine default is not a configured id.
         return _unverifiable("engine default model")
     try:
-        client: Any = _openai_client(base_url)
+        client: Any = _openai_client(base_url, api_key=api_key)
     except ImportError:
         # Early return: the extra is not installed.
         return _unreachable("openai extra not installed")
     if client is None:
         # Early return: no key.
-        return _unreachable("OPENAI_API_KEY not set")
+        return _unreachable(
+            "the per-call OpenAI key is blank"
+            if api_key is not None
+            else "OPENAI_API_KEY not set"
+        )
     # Normal return with the catalog answer.
     return _openai_retrieve(client, str_model)
 
 
-def probe_openai_decisions(str_model: str, base_url: str | None) -> TypeProbeAnswer:
+def probe_openai_decisions(
+    str_model: str, base_url: str | None, *, api_key: str | None = None
+) -> TypeProbeAnswer:
     """The Decisions API serves a fixed set; the id must also exist as a model."""
     from ..classification.ai_openai_decisions_classifier import (
         DECISIONS_DEFAULT_MODEL,
@@ -205,10 +220,12 @@ def probe_openai_decisions(str_model: str, base_url: str | None) -> TypeProbeAns
             f"(supported: {', '.join(sorted(FROZENSET_DECISIONS_MODELS))})"
         )
     # Normal return with the catalog answer for the id.
-    return probe_openai(str_id, base_url)
+    return probe_openai(str_id, base_url, api_key=api_key)
 
 
-def probe_openai_compatible(str_model: str, base_url: str | None) -> TypeProbeAnswer:
+def probe_openai_compatible(
+    str_model: str, base_url: str | None, *, api_key: str | None = None
+) -> TypeProbeAnswer:
     """
     An OpenAI-compatible server may or may not expose /models, so the probe
     lists the catalog and only calls a model missing when the list is
@@ -229,7 +246,11 @@ def probe_openai_compatible(str_model: str, base_url: str | None) -> TypeProbeAn
     if not str_base:
         # Early return: no server to call.
         return _unreachable("OPENAI_COMPATIBLE_BASE_URL not set")
-    str_key: str = str(env.get_setting("OPENAI_COMPATIBLE_API_KEY", "") or "").strip()
+    str_key: str = (
+        api_key.strip()
+        if api_key is not None
+        else str(env.get_setting("OPENAI_COMPATIBLE_API_KEY", "") or "").strip()
+    )
     client: Any = OpenAI(
         api_key=str_key or "not-needed", base_url=str_base, max_retries=0
     )
@@ -259,7 +280,9 @@ def probe_openai_compatible(str_model: str, base_url: str | None) -> TypeProbeAn
 # ── Anthropic ───────────────────────────────────────────────────────────────
 
 
-def probe_anthropic(str_model: str, base_url: str | None) -> TypeProbeAnswer:
+def probe_anthropic(
+    str_model: str, base_url: str | None, *, api_key: str | None = None
+) -> TypeProbeAnswer:
     """Anthropic models.retrieve."""
     if not str_model:
         # Early return: the engine default is not a configured id.
@@ -270,10 +293,18 @@ def probe_anthropic(str_model: str, base_url: str | None) -> TypeProbeAnswer:
         # Early return: the extra is not installed.
         return _unreachable("anthropic extra not installed")
     env: EnvSettings = EnvSettings()
-    str_key: str = str(env.get_setting("ANTHROPIC_API_KEY", "") or "").strip()
+    str_key: str = (
+        api_key.strip()
+        if api_key is not None
+        else str(env.get_setting("ANTHROPIC_API_KEY", "") or "").strip()
+    )
     if not str_key:
         # Early return: no key.
-        return _unreachable("ANTHROPIC_API_KEY not set")
+        return _unreachable(
+            "the per-call Anthropic key is blank"
+            if api_key is not None
+            else "ANTHROPIC_API_KEY not set"
+        )
     dict_kwargs: dict[str, Any] = {"api_key": str_key, "max_retries": 0}
     str_base: str | None = base_url or (
         str(env.get_setting("ANTHROPIC_BASE_URL_OVERRIDE", "") or "").strip() or None
@@ -302,7 +333,9 @@ def probe_anthropic(str_model: str, base_url: str | None) -> TypeProbeAnswer:
 # ── Google Gemini ───────────────────────────────────────────────────────────
 
 
-def probe_google_gemini(str_model: str, base_url: str | None) -> TypeProbeAnswer:
+def probe_google_gemini(
+    str_model: str, base_url: str | None, *, api_key: str | None = None
+) -> TypeProbeAnswer:
     """Gemini models.get on the raw id (the engine would substitute its default)."""
     if not str_model:
         # Early return: the engine default is not a configured id.
@@ -319,13 +352,22 @@ def probe_google_gemini(str_model: str, base_url: str | None) -> TypeProbeAnswer
         .strip()
         .lower()
     )
-    if str_auth != "api_key":
+    if str_auth != "api_key" and api_key is None:
         # Early return: Vertex credentials are not probed in this version.
         return _unverifiable(f"GOOGLE_AUTH_METHOD={str_auth} is not probed")
-    str_key: str = str(env.get_setting("GOOGLE_GEMINI_API_KEY", "") or "").strip()
+    # A per-call key always means API-key auth, whatever the process uses.
+    str_key: str = (
+        api_key.strip()
+        if api_key is not None
+        else str(env.get_setting("GOOGLE_GEMINI_API_KEY", "") or "").strip()
+    )
     if not str_key:
         # Early return: no key.
-        return _unreachable("GOOGLE_GEMINI_API_KEY not set")
+        return _unreachable(
+            "the per-call Gemini key is blank"
+            if api_key is not None
+            else "GOOGLE_GEMINI_API_KEY not set"
+        )
     dict_kwargs: dict[str, Any] = {"api_key": str_key}
     str_base: str | None = base_url or (
         str(env.get_setting("GOOGLE_GEMINI_BASE_URL_OVERRIDE", "") or "").strip()

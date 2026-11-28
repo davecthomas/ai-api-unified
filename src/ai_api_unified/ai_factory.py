@@ -9,11 +9,21 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import inspect
 import logging
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
-from .thinking import AIThinkingLevel, parse_thinking_level
+from pydantic import PrivateAttr
+
+from .ai_credentials import (
+    DICT_KEY_SETTING_BY_PROVIDER,
+    AICredentials,
+    credential_provider_for_engine,
+    resolve_credentials,
+    validate_credential_id,
+)
+from .thinking import DEFAULT_THINKING_LEVEL, AIThinkingLevel, parse_thinking_level
 from .ai_base import (
     AIBaseClassifier,
     AIBaseCompletions,
@@ -44,6 +54,7 @@ from .ai_models_config import (
     AIModelPolicy,
     AIModelsConfig,
     model_label,
+    parse_models_document,
 )
 from .util import ai_model_probes  # noqa: F401  (registers the provider probes)
 from .util.ai_model_checker import (
@@ -143,6 +154,118 @@ FROZENSET_BASE_URL_OVERRIDE_COMPLETIONS_ENGINES: frozenset[str] = frozenset(
     {"claude", "openai", "openai-responses", "openai-compatible", "google-gemini"}
 )
 VIDEO_ENGINE_KEY: str = "VIDEO_ENGINE"
+
+
+# Settings a models document passed to a factory call answers in place of
+# the process settings: the sections the factory itself resolves
+# (completions, classifier, router, model_check; allow and deny are read
+# from the document directly). A key the document leaves unset takes the
+# library default, never the process's value, so one caller's document is
+# never completed from another configuration.
+FROZENSET_DOCUMENT_SETTINGS: frozenset[str] = frozenset(
+    {
+        COMPLETIONS_ENGINE_KEY,
+        COMPLETIONS_MODEL_NAME_KEY,
+        COMPLETIONS_FALLBACKS_KEY,
+        COMPLETIONS_FALLBACK_ON_KEY,
+        "COMPLETIONS_THINKING",
+        COMPLETIONS_ROUTER_CONFIG_KEY,
+        COMPLETIONS_ROUTER_CLASSIFIER_KEY,
+        CLASSIFIER_ENGINE_KEY,
+        CLASSIFIER_MODEL_NAME_KEY,
+        "CLASSIFIER_THINKING",
+        AI_MODEL_CHECK_KEY,
+        AI_MODEL_CHECK_TIMEOUT_SECONDS_KEY,
+    }
+)
+DICT_PROVIDER_BY_KEY_SETTING: dict[str, str] = {
+    str_setting: str_provider
+    for str_provider, str_setting in DICT_KEY_SETTING_BY_PROVIDER.items()
+}
+
+
+class _CallSettings(EnvSettings):
+    """
+    The settings for one factory call that was handed a models document,
+    per-call credentials, or both. Everything else reads as EnvSettings.
+    """
+
+    _call_document: AIModelsConfig | None = PrivateAttr(default=None)
+    _call_credentials: AICredentials | None = PrivateAttr(default=None)
+
+    @classmethod
+    def for_call(
+        cls, document: AIModelsConfig | None, credentials: AICredentials | None
+    ) -> "_CallSettings":
+        settings: _CallSettings = cls()
+        settings._call_document = document
+        settings._call_credentials = credentials
+        # Normal return with the call's settings.
+        return settings
+
+    @property
+    def call_document(self) -> AIModelsConfig | None:
+        """The models document passed to the call, or None."""
+        # Normal return with the document.
+        return self._call_document
+
+    @property
+    def call_credentials(self) -> AICredentials | None:
+        """The per-call credentials, or None."""
+        # Normal return with the credentials.
+        return self._call_credentials
+
+    def get_setting(self, setting: str, default: Any = None) -> Any:
+        if self._call_document is not None and setting in FROZENSET_DOCUMENT_SETTINGS:
+            str_value: str | None = self._call_document.setting(setting)
+            # Early return with the document's value, or the default.
+            return default if str_value is None else str_value
+        if (
+            self._call_credentials is not None
+            and setting in DICT_PROVIDER_BY_KEY_SETTING
+        ):
+            # Early return: with per-call credentials a provider's key is
+            # the caller's or nothing; the environment's is not consulted.
+            return (
+                self._call_credentials.key_for_provider(
+                    DICT_PROVIDER_BY_KEY_SETTING[setting]
+                )
+                or default
+            )
+        # Normal return with the process setting.
+        return super().get_setting(setting, default)
+
+    def get_models_config(self) -> Any:
+        if self._call_document is not None:
+            # Early return with the call's document.
+            return self._call_document
+        # Normal return with the process's models config.
+        return super().get_models_config()
+
+
+def _call_scope(
+    env_settings: EnvSettings,
+) -> tuple[AIModelsConfig | None, AICredentials | None]:
+    """The models document and credentials a call's settings carry, if any."""
+    if isinstance(env_settings, _CallSettings):
+        # Early return with the call's own scope.
+        return env_settings.call_document, env_settings.call_credentials
+    # Normal return: a call on the process settings.
+    return None, None
+
+
+def _accepts_argument(callable_object: Any, str_name: str) -> bool:
+    """True when a class or function takes the named keyword argument."""
+    try:
+        dict_parameters: Any = inspect.signature(callable_object).parameters
+    except (TypeError, ValueError):
+        # Early return: no signature to read.
+        return False
+    # Normal return: named outright, or swallowed by **kwargs.
+    return str_name in dict_parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in dict_parameters.values()
+    )
 
 
 def _is_python_module_available(str_module_name: str) -> bool:
@@ -380,6 +503,10 @@ class AIFactory:
         thinking: AIThinkingLevel | str | None = None,
         cooldown: AIFallbackCooldownPolicy | bool | dict[str, Any] | None = None,
         require: AIConfigRequirements | dict[str, Any] | None = None,
+        *,
+        config: AIModelsConfig | Mapping[str, Any] | str | None = None,
+        api_keys: Mapping[str, str] | None = None,
+        credential_id: str | None = None,
     ) -> AIBaseCompletions:
         """
         Instantiates the configured completions client.
@@ -418,6 +545,29 @@ class AIFactory:
                 or its dict form), checked once here; defaults to
                 `completions.require` in models.json. See
                 routing/config_checks.py.
+            config: Optional models document for this call alone (an
+                AIModelsConfig, its dict form, or its JSON text), for an
+                application that keeps one per user. It stands in for the
+                process's models.json in the sections the factory resolves:
+                `completions` (engine, model, fallbacks, fallback_on,
+                thinking, cooldown, require), `router`, `classifier`,
+                `allow`, `deny`, and `model_check`, plus the
+                `config_version` and `service` labels. A field the document
+                leaves unset takes the library default, not the process's
+                value. Explicit arguments still win. Settings the engines
+                read themselves (`providers.*`, `completions.retry_policy`,
+                `middleware`) stay process-wide.
+            api_keys: Optional provider keys for this call alone, as
+                {provider: key} with providers `openai`, `anthropic`,
+                `google`, `openai_compatible`. Every client the call builds
+                (primary, fallbacks, router tiers, classifier) uses them
+                and none reads a key from the environment; an engine whose
+                provider has no entry fails to build, and such a fallback
+                or tier model is pruned by the model check. Needs
+                `credential_id`. See ai_credentials.py.
+            credential_id: Non-secret label for the keys (a user id and a
+                key version, say). Model checks, cooldowns, and cached
+                answers are kept per credential_id.
 
         Returns:
             Concrete AIBaseCompletions implementation for the requested engine,
@@ -426,7 +576,20 @@ class AIFactory:
             engine, checked up front) and RuntimeError-derived provider
             exceptions for dependency/runtime loading failures.
         """
-        env_settings: EnvSettings = EnvSettings()
+        credentials: AICredentials | None = resolve_credentials(api_keys, credential_id)
+        document: AIModelsConfig | None = (
+            parse_models_document(config) if config is not None else None
+        )
+        str_credential_id: str | None = (
+            credentials.credential_id
+            if credentials is not None
+            else (validate_credential_id(credential_id) if credential_id else None)
+        )
+        env_settings: EnvSettings = (
+            EnvSettings()
+            if document is None and credentials is None
+            else _CallSettings.for_call(document, credentials)
+        )
         str_engine: str = AIFactory._resolve_required_engine(
             env_settings=env_settings,
             str_engine_key=COMPLETIONS_ENGINE_KEY,
@@ -513,6 +676,13 @@ class AIFactory:
             ),
         )
         level_thinking: AIThinkingLevel | None = parse_thinking_level(thinking)
+        if level_thinking is None and document is not None:
+            # A client reads its level from the process settings when none is
+            # set on it, so the document's level (or the default) is set here.
+            level_thinking = (
+                parse_thinking_level(document.completions.thinking)
+                or DEFAULT_THINKING_LEVEL
+            )
         frozenset_reasons: frozenset[AiFallbackReason] = (
             AIFactory._resolve_fallback_reasons(
                 env_settings=env_settings, fallback_on=fallback_on
@@ -554,16 +724,28 @@ class AIFactory:
                     str_service,
                     environment=str_environment,
                 )
+            if str_credential_id is not None:
+                client.credential_id = str_credential_id
 
         def _build_leveled(candidate: AIFallbackCandidate) -> AIBaseCompletions:
             """Builds one candidate's client with the thinking level and the
             configuration's identity. The allow/deny policy is checked here
-            too, so a per-call model pin cannot reach a denied model."""
+            too, so a per-call model pin cannot reach a denied model. With
+            per-call credentials the client is built with the caller's key
+            for the candidate's provider, or not at all."""
             AIFactory._require_allowed(
                 policy, candidate.engine, candidate.model, "completions model"
             )
             client: AIBaseCompletions = AIFactory._build_completions_client(
-                candidate.engine, candidate.model, candidate.base_url
+                candidate.engine,
+                candidate.model,
+                candidate.base_url,
+                **AIFactory._credential_kwargs(
+                    credentials,
+                    candidate.engine,
+                    AI_PROVIDER_CAPABILITY_COMPLETIONS,
+                    str_credential_id,
+                ),
             )
             if level_thinking is not None:
                 client.thinking_level = level_thinking
@@ -936,7 +1118,12 @@ class AIFactory:
             if str(raw_timeout or "").strip()
             else AiModelChecker()
         )
-        list_results: list[AiModelCheckResult] = checker.check_all(list_candidates)
+        credentials: AICredentials | None = _call_scope(env_settings)[1]
+        list_results: list[AiModelCheckResult] = (
+            checker.check_all(list_candidates)
+            if credentials is None
+            else checker.check_all(list_candidates, credentials)
+        )
         AIFactory._LIST_LAST_MODEL_CHECK = list(list_results)
         dict_results: dict[tuple[str, str, str | None], AiModelCheckResult] = {
             (result.engine, result.model, result.base_url): result
@@ -1156,16 +1343,41 @@ class AIFactory:
             # Early return: turned off on purpose.
             return None, "disabled"
         try:
-            if classifier_config is None:
-                # Early return with the factory-resolved classifier.
-                return AIFactory.get_ai_classifier_client(), None
-            # Normal return with the configured classifier; a None engine
-            # keeps the factory's resolution while the model and base_url hold.
+            if not isinstance(env_settings, _CallSettings):
+                if classifier_config is None:
+                    # Early return with the factory-resolved classifier.
+                    return AIFactory.get_ai_classifier_client(), None
+                # Early return with the configured classifier; a None engine
+                # keeps the factory's resolution while the model and
+                # base_url hold.
+                return (
+                    AIFactory.get_ai_classifier_client(
+                        classifier_engine=classifier_config.engine or None,
+                        model_name=classifier_config.model,
+                        base_url=classifier_config.base_url,
+                    ),
+                    None,
+                )
+            # Normal return with the classifier resolved from the call's own
+            # document and built with the call's own credentials.
             return (
-                AIFactory.get_ai_classifier_client(
-                    classifier_engine=classifier_config.engine or None,
-                    model_name=classifier_config.model,
-                    base_url=classifier_config.base_url,
+                AIFactory._build_classifier_client(
+                    env_settings=env_settings,
+                    classifier_engine=(
+                        (classifier_config.engine or None)
+                        if classifier_config is not None
+                        else None
+                    ),
+                    model_name=(
+                        classifier_config.model
+                        if classifier_config is not None
+                        else None
+                    ),
+                    base_url=(
+                        classifier_config.base_url
+                        if classifier_config is not None
+                        else None
+                    ),
                 ),
                 None,
             )
@@ -1318,8 +1530,45 @@ class AIFactory:
         return parse_fallback_reasons(str_value)
 
     @staticmethod
+    def _credential_kwargs(
+        credentials: AICredentials | None,
+        str_engine: str,
+        str_capability: str,
+        str_credential_id: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        The api_key and credential_id arguments for building one engine's
+        client; empty for a call on the process's own credentials.
+
+        Raises:
+            AiProviderConfigurationValueError: Per-call credentials hold no
+                key the engine can use. The environment's key is never used
+                in its place.
+        """
+        dict_kwargs: dict[str, Any] = {}
+        if str_credential_id is not None:
+            dict_kwargs["credential_id"] = str_credential_id
+        if credentials is None:
+            # Early return: the engine reads the process settings.
+            return dict_kwargs
+        try:
+            dict_kwargs["api_key"] = credentials.require_key_for_engine(str_engine)
+        except AiProviderConfigurationError as exception:
+            raise AIFactory._construction_config_error(
+                exception, str_capability, str_engine
+            ) from exception
+        dict_kwargs["credential_id"] = credentials.credential_id
+        # Normal return with the caller's key for the engine's provider.
+        return dict_kwargs
+
+    @staticmethod
     def _build_completions_client(
-        str_engine: str, str_model_name: str, base_url: str | None
+        str_engine: str,
+        str_model_name: str,
+        base_url: str | None,
+        *,
+        api_key: str | None = None,
+        credential_id: str | None = None,
     ) -> AIBaseCompletions:
         """
         Builds one completions engine client.
@@ -1328,6 +1577,10 @@ class AIFactory:
             str_engine: Normalized engine token.
             str_model_name: Model name; blank means the engine default.
             base_url: Optional API base-URL override.
+            api_key: Optional per-call provider key; the engine then reads
+                no key from the settings.
+            credential_id: Non-secret label of the per-call credentials,
+                recorded on the client.
 
         Returns:
             Concrete AIBaseCompletions implementation for the engine.
@@ -1355,9 +1608,19 @@ class AIFactory:
                     ),
                 )
                 dict_client_kwargs["base_url"] = base_url
+            if api_key is not None:
+                if credential_provider_for_engine(str_engine) is None:
+                    # Such an engine would ignore the key and authenticate
+                    # with the process's own credentials.
+                    raise AiProviderConfigurationError(
+                        f"Engine {str_engine!r} does not take a per-call API key."
+                    )
+                dict_client_kwargs["api_key"] = api_key
             completions_client: AIBaseCompletions = class_completions_client(
                 **dict_client_kwargs
             )
+            if credential_id is not None:
+                completions_client.credential_id = credential_id
             # Normal return with the configured completions provider client.
             return completions_client
         except AiProviderConfigurationError as exception:
@@ -1678,6 +1941,10 @@ class AIFactory:
         classifier_engine: str | None = None,
         model_name: str | None = None,
         base_url: str | None = None,
+        *,
+        config: AIModelsConfig | Mapping[str, Any] | str | None = None,
+        api_keys: Mapping[str, str] | None = None,
+        credential_id: str | None = None,
     ) -> AIBaseClassifier:
         """
         Builds a classification client.
@@ -1690,6 +1957,13 @@ class AIFactory:
             model_name: Model override; defaults to CLASSIFIER_MODEL_NAME, then
                 COMPLETIONS_MODEL_NAME, then the engine's own default.
             base_url: Optional API base-URL override for engines that accept one.
+            config: Optional models document for this call alone; its
+                `classifier` section stands in for the process's. See
+                get_ai_completions_client.
+            api_keys: Optional provider keys for this call alone; the
+                classifier then reads no key from the environment. Needs
+                `credential_id`. See ai_credentials.py.
+            credential_id: Non-secret label for the keys.
 
         Returns:
             Concrete AIBaseClassifier implementation for the engine.
@@ -1698,7 +1972,36 @@ class AIFactory:
             ValueError: No engine was configured and no OpenAI key is set, or
                 the registry has no classification spec for the token.
         """
-        env_settings: EnvSettings = EnvSettings()
+        credentials: AICredentials | None = resolve_credentials(api_keys, credential_id)
+        document: AIModelsConfig | None = (
+            parse_models_document(config) if config is not None else None
+        )
+        env_settings: EnvSettings = (
+            EnvSettings()
+            if document is None and credentials is None
+            else _CallSettings.for_call(document, credentials)
+        )
+        # Normal return with the client built from the call's settings.
+        return AIFactory._build_classifier_client(
+            env_settings=env_settings,
+            classifier_engine=classifier_engine,
+            model_name=model_name,
+            base_url=base_url,
+        )
+
+    @staticmethod
+    def _build_classifier_client(
+        *,
+        env_settings: EnvSettings,
+        classifier_engine: str | None,
+        model_name: str | None,
+        base_url: str | None,
+    ) -> AIBaseClassifier:
+        """
+        Builds a classification client from one call's settings, which carry
+        the call's models document and credentials when it was given any.
+        """
+        document, credentials = _call_scope(env_settings)
         str_engine: str = AIFactory._resolve_classifier_engine(
             env_settings=env_settings, str_engine_override=classifier_engine
         )
@@ -1706,6 +2009,14 @@ class AIFactory:
             model_name
             if model_name is not None
             else str(env_settings.get_setting(CLASSIFIER_MODEL_NAME_KEY, "") or "")
+        )
+        # Resolved before the build so a missing key reads as what it is.
+        str_api_key: str | None = (
+            AIFactory._credential_kwargs(
+                credentials, str_engine, AI_PROVIDER_CAPABILITY_CLASSIFICATION
+            )["api_key"]
+            if credentials is not None
+            else None
         )
         try:
             ai_provider_spec: AiProviderSpec = AIFactory._lookup_provider_spec(
@@ -1721,9 +2032,22 @@ class AIFactory:
             }
             if base_url is not None:
                 dict_client_kwargs["base_url"] = base_url
+            if credentials is not None:
+                dict_client_kwargs["api_key"] = str_api_key
+                if _accepts_argument(class_classifier_client, "credential_id"):
+                    dict_client_kwargs["credential_id"] = credentials.credential_id
+            if (
+                document is not None
+                and document.classifier.thinking
+                and _accepts_argument(class_classifier_client, "thinking")
+            ):
+                # The classifier otherwise reads its level from the process.
+                dict_client_kwargs["thinking"] = document.classifier.thinking
             classifier_client: AIBaseClassifier = class_classifier_client(
                 **dict_client_kwargs
             )
+            if credentials is not None:
+                classifier_client.credential_id = credentials.credential_id
             AIFactory._stamp_capability_identity(
                 classifier_client,
                 env_settings=env_settings,

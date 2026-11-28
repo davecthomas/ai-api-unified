@@ -1,4 +1,4 @@
-# ai-api-unified 3.31.0
+# ai-api-unified 3.32.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -2521,6 +2521,7 @@ Every section of `models.json` is documented in
 | `providers.openai_compatible.context_window` | Input token limit for the client-side context guard |
 | `providers.openai_compatible.thinking_control` | `reasoning_effort`, `enable_thinking`, or `none` (default); see [Thinking levels](#thinking-levels) |
 | `providers.azure_speech.region` | Azure speech region |
+| `providers.<openai, anthropic, google, openai_compatible>.credential_ref` | Where an application keeps this provider's key for the caller the document belongs to: a secret's name, never the key. The library carries it and does not resolve it; see [Per-caller keys and documents](#per-caller-keys-and-documents) |
 
 ### What stays in `.env`
 
@@ -2778,6 +2779,88 @@ Optional: `voice.language` in `models.json`.
 Required:
 
 - `ELEVEN_LABS_API_KEY`
+
+### Per-caller keys and documents
+
+By default one process has one set of provider keys, read from the
+environment, and one `models.json`. An application that serves several users,
+each paying with their own provider accounts, passes that user's keys and
+models document on the factory call that builds their client. Every argument
+here is optional. A call that passes none of them behaves exactly as before.
+
+```python
+from ai_api_unified import AIFactory
+
+client = AIFactory.get_ai_completions_client(
+    config=user_document,                      # optional: this user's models document
+    api_keys={"anthropic": key_from_my_secret_store},
+    credential_id="user-42:v3",
+)
+```
+
+`api_keys` maps a provider (`openai`, `anthropic`, `google`,
+`openai_compatible`) to that user's key, at most one key per provider.
+
+- Every client the call builds uses those keys: the primary, each fallback,
+  each router tier, and the router's classifier.
+- None of them reads a key from the environment. An engine whose provider has
+  no entry fails to build. A fallback or tier model on such a provider is
+  pruned by the [configured-model check](#configured-model-check), and a
+  primary on one raises `AiProviderConfigurationError`.
+- Engines that authenticate another way (the Bedrock engines) cannot be built
+  with per-call keys.
+- The keys are held only on the engine clients, as the environment key is.
+  They are not logged, placed in a cache key, or included in an error.
+
+`credential_id` is your non-secret name for that set of keys, required with
+`api_keys`. It keeps these apart per caller:
+
+| Kept per `credential_id` | Effect |
+| ------------------------ | ------ |
+| Configured-model check memo | Each caller's models are probed with their own key |
+| [Cooldowns](#cooldowns) | One caller's rate limit, exhausted quota, or rejected key never rests a model for another |
+| [Response cache](#response-caching) key | One caller's answer is never served to another |
+
+Change the `credential_id` when a key is rotated (a user id plus a key version
+works), since the memo and the cooldowns are keyed by it.
+
+`config` is a models document for that call alone: an `AIModelsConfig`, its
+dict form, or its JSON text. It stands in for the process's `models.json` in
+the sections the factory resolves:
+
+- `completions`: `engine`, `model`, `fallbacks`, `fallback_on`, `thinking`,
+  `cooldown`, `require`
+- `router` and `classifier`
+- `allow`, `deny`, and `model_check`
+- the `config_version` and `service` labels
+
+A field the document leaves unset takes the library default, never the
+process's value, so one user's document is not completed from another
+configuration. Explicit arguments such as `model_name` still win. Settings
+the engines read themselves stay process-wide: `providers.*` (base URLs and
+the rest), `completions.retry_policy`, and `middleware`.
+
+The document holds no key. `providers.<name>.credential_ref` records where
+your application keeps the key, so the document is safe to store, cache, and
+log. Your application resolves the reference and passes the key as
+`api_keys`:
+
+```json
+{
+  "providers": { "anthropic": { "credential_ref": "users/42/anthropic" } },
+  "completions": {
+    "engine": "claude",
+    "model": "claude-sonnet-5-5",
+    "fallbacks": ["claude:claude-haiku-5-5"]
+  }
+}
+```
+
+`AIFactory.get_ai_classifier_client` takes the same three arguments. A
+concrete engine also takes `api_key=` directly, for example
+`AiAnthropicCompletions(model=..., api_key=...)`. A client built that way
+with its own key does not read `ANTHROPIC_ADMIN_KEY`, which belongs to the
+process's organization.
 
 ## Lazy Loading and Imports
 

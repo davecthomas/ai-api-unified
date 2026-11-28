@@ -23,6 +23,9 @@ Rules:
   one-way hash), and an entry whose fingerprint no longer matches is
   dropped.
 - A candidate that serves a call is cleared at once.
+- A chain built with per-call credentials (ai_credentials.py) keeps its
+  benches under its credential_id: one caller's rate limit, exhausted
+  quota, or rejected key never benches a model for another caller.
 
 The benches live in the library's cache store (middleware/cache_store.py):
 in memory and per process by default, shared by every chain and router
@@ -174,14 +177,34 @@ class AiCandidateCooldowns:
     callable_now: ClassVar[Callable[[], float]] = time.monotonic
 
     @staticmethod
-    def _candidate_key(str_engine: str, str_model: str, base_url: str | None) -> str:
-        # Normal return with the candidate's store key.
-        return f"{KEY_PREFIX_CANDIDATE}:{str_engine}|{str_model}|{base_url or ''}"
+    def _credential_suffix(credential_id: str | None) -> str:
+        # Normal return: empty without per-call credentials, so the keys of
+        # a process that uses none are what they always were.
+        return f"|cred={credential_id}" if credential_id else ""
 
-    @staticmethod
-    def _account_key(str_engine: str, base_url: str | None) -> str:
+    @classmethod
+    def _candidate_key(
+        cls,
+        str_engine: str,
+        str_model: str,
+        base_url: str | None,
+        credential_id: str | None = None,
+    ) -> str:
+        # Normal return with the candidate's store key.
+        return (
+            f"{KEY_PREFIX_CANDIDATE}:{str_engine}|{str_model}|{base_url or ''}"
+            f"{cls._credential_suffix(credential_id)}"
+        )
+
+    @classmethod
+    def _account_key(
+        cls, str_engine: str, base_url: str | None, credential_id: str | None = None
+    ) -> str:
         # Normal return with the account's store key.
-        return f"{KEY_PREFIX_ACCOUNT}:{str_engine}|{base_url or ''}"
+        return (
+            f"{KEY_PREFIX_ACCOUNT}:{str_engine}|{base_url or ''}"
+            f"{cls._credential_suffix(credential_id)}"
+        )
 
     @classmethod
     def reset(cls) -> None:
@@ -194,10 +217,17 @@ class AiCandidateCooldowns:
             store_delete(str_key)
 
     @staticmethod
-    def _fingerprint(str_engine: str) -> str:
+    def _fingerprint(str_engine: str, credential_id: str | None = None) -> str:
         # Imported here: the checker imports the fallback module.
-        from ..util.ai_model_checker import AiModelChecker
+        from ..util.ai_model_checker import (
+            CREDENTIAL_FINGERPRINT_PREFIX,
+            AiModelChecker,
+        )
 
+        if credential_id:
+            # Early return: per-call credentials are named by their id; the
+            # environment's settings say nothing about them.
+            return f"{CREDENTIAL_FINGERPRINT_PREFIX}{credential_id}"
         # Normal return with the engine's credential fingerprint.
         return AiModelChecker._credential_fingerprint(str_engine)
 
@@ -246,21 +276,25 @@ class AiCandidateCooldowns:
         bool_account_wide: bool,
         float_seconds: float,
         str_label: str,
+        credential_id: str | None = None,
     ) -> None:
-        """Benches one candidate (or its whole account) for float_seconds."""
+        """
+        Benches one candidate (or its whole account) for float_seconds.
+        With a credential_id the bench covers that caller's credentials only.
+        """
         if float_seconds <= 0:
             # Early return: this reason does not bench.
             return
         rest: _Rest = _Rest(
             float_until=cls.callable_now() + float_seconds,
             reason=reason,
-            str_fingerprint=cls._fingerprint(str_engine),
+            str_fingerprint=cls._fingerprint(str_engine, credential_id),
         )
         cls._write(
             (
-                cls._account_key(str_engine, base_url)
+                cls._account_key(str_engine, base_url, credential_id)
                 if bool_account_wide
-                else cls._candidate_key(str_engine, str_model, base_url)
+                else cls._candidate_key(str_engine, str_model, base_url, credential_id)
             ),
             rest,
             float_seconds,
@@ -283,7 +317,12 @@ class AiCandidateCooldowns:
 
     @classmethod
     def resting(
-        cls, *, str_engine: str, str_model: str, base_url: str | None
+        cls,
+        *,
+        str_engine: str,
+        str_model: str,
+        base_url: str | None,
+        credential_id: str | None = None,
     ) -> _Rest | None:
         """
         The bench covering one candidate, or None.
@@ -295,13 +334,13 @@ class AiCandidateCooldowns:
         found: _Rest | None = None
         # Loop over the candidate's own bench and its account's.
         for str_key in (
-            cls._candidate_key(str_engine, str_model, base_url),
-            cls._account_key(str_engine, base_url),
+            cls._candidate_key(str_engine, str_model, base_url, credential_id),
+            cls._account_key(str_engine, base_url, credential_id),
         ):
             rest: _Rest | None = cls._decode(store_get(str_key))
             if rest is None:
                 continue
-            if rest.str_fingerprint != cls._fingerprint(str_engine):
+            if rest.str_fingerprint != cls._fingerprint(str_engine, credential_id):
                 store_delete(str_key)
                 continue
             if rest.float_until <= cls.callable_now():
@@ -314,14 +353,20 @@ class AiCandidateCooldowns:
 
     @classmethod
     def clear(
-        cls, *, str_engine: str, str_model: str, base_url: str | None, str_label: str
+        cls,
+        *,
+        str_engine: str,
+        str_model: str,
+        base_url: str | None,
+        str_label: str,
+        credential_id: str | None = None,
     ) -> None:
         """Ends a candidate's bench after it served a call."""
         bool_removed: bool = False
         # Loop over the candidate's own bench and its account's.
         for str_key in (
-            cls._candidate_key(str_engine, str_model, base_url),
-            cls._account_key(str_engine, base_url),
+            cls._candidate_key(str_engine, str_model, base_url, credential_id),
+            cls._account_key(str_engine, base_url, credential_id),
         ):
             if store_get(str_key) is not None:
                 store_delete(str_key)

@@ -34,6 +34,7 @@ import logging
 import os
 import threading
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -231,6 +232,14 @@ class AIVideosSelection(BaseModel):
     bedrock_output_s3_uri: str | None = None
 
 
+# `providers.<name>.credential_ref` names where an application keeps the
+# provider key for the caller this document belongs to: a secret's name in
+# the application's own store, never the key. The library carries the
+# string and does not resolve it. The application looks the key up and
+# passes it to the factory as `api_keys` (ai_credentials.py).
+CREDENTIAL_REF_NOTE: str = "providers.<name>.credential_ref"
+
+
 class AIOpenAIProviderSettings(BaseModel):
     """`providers.openai`: the OpenAI engines (chat, Responses, Decisions)."""
 
@@ -240,6 +249,8 @@ class AIOpenAIProviderSettings(BaseModel):
     base_url: str | None = None
     # End-user id sent with each request.
     user: str | None = None
+    # See CREDENTIAL_REF_NOTE.
+    credential_ref: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class AIAnthropicProviderSettings(BaseModel):
@@ -252,6 +263,8 @@ class AIAnthropicProviderSettings(BaseModel):
     # follows the inference base_url.
     admin_base_url: str | None = None
     user: str | None = None
+    # See CREDENTIAL_REF_NOTE.
+    credential_ref: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class AIGoogleProviderSettings(BaseModel):
@@ -265,6 +278,8 @@ class AIGoogleProviderSettings(BaseModel):
     project_id: str | None = None
     location: str | None = None
     base_url: str | None = None
+    # See CREDENTIAL_REF_NOTE.
+    credential_ref: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class AIAwsProviderSettings(BaseModel):
@@ -289,6 +304,8 @@ class AIOpenAICompatibleProviderSettings(BaseModel):
     thinking_control: Literal["none", "reasoning_effort", "enable_thinking"] | None = (
         None
     )
+    # See CREDENTIAL_REF_NOTE.
+    credential_ref: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class AIAzureSpeechProviderSettings(BaseModel):
@@ -302,7 +319,8 @@ class AIAzureSpeechProviderSettings(BaseModel):
 class AIProvidersSelection(BaseModel):
     """
     The `providers` section: per-provider settings that are not secrets.
-    API keys and other credentials stay in the environment.
+    API keys and other credentials stay in the environment, or in the
+    application's secret store under the name `credential_ref` gives.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -319,6 +337,17 @@ class AIProvidersSelection(BaseModel):
     azure_speech: AIAzureSpeechProviderSettings = Field(
         default_factory=AIAzureSpeechProviderSettings
     )
+
+    def credential_refs(self) -> dict[str, str]:
+        """Provider name -> its `credential_ref`, for the providers that set one."""
+        dict_refs: dict[str, str] = {}
+        # Loop over the providers that can carry a reference.
+        for str_provider in ("openai", "anthropic", "google", "openai_compatible"):
+            str_ref: str | None = getattr(self, str_provider).credential_ref
+            if str_ref:
+                dict_refs[str_provider] = str_ref
+        # Normal return with the references that are set.
+        return dict_refs
 
 
 class AIVoiceSelection(BaseModel):
@@ -733,6 +762,39 @@ def load_models_config(
         return AIModelsConfig.model_validate(dict_payload)
     except ValueError as exception:
         raise ValueError(f"Models config is invalid: {exception}") from exception
+
+
+def parse_models_document(
+    document: AIModelsConfig | Mapping[str, Any] | str,
+) -> AIModelsConfig:
+    """
+    A models document handed to a factory call, validated.
+
+    Args:
+        document: An AIModelsConfig, its dict form, or its JSON text.
+
+    Returns:
+        The validated config. Nothing is cached: the caller holds the
+        document and passes it again on the next call.
+
+    Raises:
+        ValueError: The document is not an object or fails validation.
+    """
+    if isinstance(document, AIModelsConfig):
+        # Early return: already validated.
+        return document
+    if isinstance(document, Mapping):
+        # Early return with the dict form, validated as the file is.
+        return load_models_config(json.dumps(dict(document)))
+    str_text: str = str(document).strip()
+    if not str_text.startswith("{"):
+        raise ValueError(
+            "A models document passed to the factory is an AIModelsConfig, a "
+            "dict, or JSON object text; a file path is read through "
+            "AI_MODELS_CONFIG."
+        )
+    # Normal return with the JSON text, validated as the file is.
+    return load_models_config(str_text)
 
 
 class _ModelsConfigCache:

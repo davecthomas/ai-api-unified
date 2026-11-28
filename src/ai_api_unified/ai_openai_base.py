@@ -56,6 +56,7 @@ class AIOpenAIBase:
         *,
         retry_policy: str | None = None,
         base_url: str | None = None,
+        api_key: str | None = None,
         **kwargs: Any,
     ):
         """
@@ -70,9 +71,19 @@ class AIOpenAIBase:
                 OPENAI_BASE_URL_OVERRIDE, the deprecated OPENAI_BASE_URL,
                 geo-residency routing, then the OpenAI default. Must be
                 https:// unless it targets a loopback host.
+            api_key: Optional API key for this client alone. Omitted, the
+                key is API_KEY_SETTING from the settings, as always. Passed,
+                the settings key is not read.
         """
         self.env = EnvSettings()
-        self.api_key = self._resolve_api_key()
+        if api_key is not None:
+            if not api_key.strip():
+                raise ValueError(
+                    f"The api_key passed to the {type(self).__name__} client is blank."
+                )
+            self.api_key = api_key.strip()
+        else:
+            self.api_key = self._resolve_api_key()
         # Blank is unconfigured here too: a present-but-blank OPENAI_USER would
         # otherwise resolve to "" and drop caller attribution to None, while the
         # documented contract promises the sentinel.

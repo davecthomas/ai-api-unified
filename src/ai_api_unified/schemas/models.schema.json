@@ -41,6 +41,20 @@
           ],
           "default": null,
           "title": "User"
+        },
+        "credential_ref": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential Ref"
         }
       },
       "title": "AIAnthropicProviderSettings",
@@ -476,6 +490,20 @@
           ],
           "default": null,
           "title": "Base Url"
+        },
+        "credential_ref": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential Ref"
         }
       },
       "title": "AIGoogleProviderSettings",
@@ -609,6 +637,20 @@
           ],
           "default": null,
           "title": "Thinking Control"
+        },
+        "credential_ref": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential Ref"
         }
       },
       "title": "AIOpenAICompatibleProviderSettings",
@@ -641,6 +683,20 @@
           ],
           "default": null,
           "title": "User"
+        },
+        "credential_ref": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential Ref"
         }
       },
       "title": "AIOpenAIProviderSettings",
@@ -648,7 +704,7 @@
     },
     "AIProvidersSelection": {
       "additionalProperties": false,
-      "description": "The `providers` section: per-provider settings that are not secrets.\nAPI keys and other credentials stay in the environment.",
+      "description": "The `providers` section: per-provider settings that are not secrets.\nAPI keys and other credentials stay in the environment, or in the\napplication's secret store under the name `credential_ref` gives.",
       "properties": {
         "openai": {
           "$ref": "#/$defs/AIOpenAIProviderSettings"
