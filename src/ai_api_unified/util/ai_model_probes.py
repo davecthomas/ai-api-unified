@@ -405,9 +405,14 @@ def probe_jev(
     str_model: str, base_url: str | None, *, api_key: str | None = None
 ) -> TypeProbeAnswer:
     """
-    TypeSafe's model list (GET /v1/models). A model is missing only when the
-    list is non-empty and lacks it; an alias the list leaves out is kept.
+    TypeSafe's model list (GET /v1/models), which names its aliases
+    (`{"models": [{"name": "jev-latest"}, ...]}`) and not every version. A
+    listed name is available. A versioned id such as `jev-1.13.0` that the
+    list leaves out is unverifiable and kept. Any other unlisted name is
+    missing.
     """
+    import re
+
     import httpx
 
     from ..classification.ai_typesafe_jev_classifier import (
@@ -447,18 +452,29 @@ def probe_jev(
         return _unverifiable(f"TypeSafe model list answered {response.status_code}")
     try:
         raw: Any = response.json()
-        list_items: Any = raw.get("data", raw) if isinstance(raw, dict) else raw
+        list_items: Any = (
+            raw.get("models", raw.get("data", [])) if isinstance(raw, dict) else raw
+        )
         list_ids: list[str] = [
-            str(item.get("id", "")) if isinstance(item, dict) else str(item)
+            (
+                str(item.get("name") or item.get("id") or "")
+                if isinstance(item, dict)
+                else str(item)
+            )
             for item in list_items or []
         ]
     except Exception:
         # Early return: an unexpected list shape says nothing about the model.
         return _unverifiable("TypeSafe model list had an unexpected shape")
-    if not list_ids or str_id in list_ids or str_id.endswith(("-latest", "-preview")):
-        # Early return: listed, or an alias, or nothing to compare against.
+    if str_id in list_ids:
+        # Early return: listed.
         return _available("TypeSafe /v1/models")
-    # Normal return: the list is populated and lacks the model.
+    if not list_ids or re.fullmatch(r"jev-\d+(\.\d+)*", str_id):
+        # Early return: the list names aliases only, so a version is not in it.
+        return _unverifiable(
+            f"TypeSafe's /v1/models lists aliases only; {str_id!r} is kept"
+        )
+    # Normal return: an unlisted name that is not a version.
     return _missing(f"{str_id!r} is not in TypeSafe's /v1/models list")
 
 

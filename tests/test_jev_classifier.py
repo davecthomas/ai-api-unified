@@ -339,16 +339,25 @@ class TestProbe:
         assert getter.call_args.args[0] == "https://api.typesafe.ai/v1/models"
         return answer
 
-    def test_a_listed_model_is_available(self) -> None:
-        status, _ = self._probe(
-            200, {"data": [{"id": "jev-1.14.0"}, {"id": "jev-1.13.0"}]}
-        )
+    # The list's real shape, from GET /v1/models on 2026-11-29: aliases only.
+    LISTED: dict[str, Any] = {
+        "models": [
+            {"name": "jev-latest", "description": "Latest Jev"},
+            {"name": "jev-preview", "description": "Next Jev"},
+        ]
+    }
+
+    def test_a_listed_alias_is_available(self) -> None:
+        status, _ = self._probe(200, self.LISTED, "jev-latest")
         assert status is AiModelCheckStatus.AVAILABLE
 
-    def test_an_unlisted_model_is_missing_but_an_alias_is_kept(self) -> None:
-        listed = {"data": [{"id": "jev-1.14.0"}]}
-        assert self._probe(200, listed, "jev-9.0.0")[0] is AiModelCheckStatus.MISSING
-        assert self._probe(200, listed, "jev-latest")[0] is AiModelCheckStatus.AVAILABLE
+    def test_a_version_the_list_leaves_out_is_kept(self) -> None:
+        status, _ = self._probe(200, self.LISTED, "jev-1.13.0")
+        assert status is AiModelCheckStatus.UNVERIFIABLE
+
+    def test_an_unlisted_name_that_is_not_a_version_is_missing(self) -> None:
+        status, _ = self._probe(200, self.LISTED, "jev-turbo")
+        assert status is AiModelCheckStatus.MISSING
 
     def test_a_rejected_key_is_unreachable(self) -> None:
         assert self._probe(401, {})[0] is AiModelCheckStatus.UNREACHABLE
