@@ -27,7 +27,7 @@ from ..ai_base import (
 )
 from ..ai_provider_exceptions import AiFallbackReason, AiProviderConfigurationError
 from ..routing.route_decision import AIRouteDecision
-from ..routing.router_config import AIRouterConfig
+from ..routing.router_config import AIRouterClassifierFallback, AIRouterConfig
 from .ai_fallback_completions import AIFallbackCandidate
 from .ai_router_completions import AiRouterCompletions
 
@@ -87,6 +87,9 @@ class AiRouteClassifier:
         str_classifier_unavailable_reason: str | None = None,
         config_id: str | None = None,
         config_version: str | None = None,
+        classifier_fallbacks: (
+            list[tuple[AIRouterClassifierFallback, AIBaseClassifier]] | None
+        ) = None,
     ) -> None:
         """
         Args:
@@ -97,6 +100,8 @@ class AiRouteClassifier:
                 logged once; None when one was.
             config_id: The routing configuration's id, carried on each decision.
             config_version: The configuration's label from models.json.
+            classifier_fallbacks: The classifiers tried, in order, when the
+                one before gives no tier. None keeps the single classifier.
 
         Raises:
             ValueError: The config names no default_tier.
@@ -114,6 +119,7 @@ class AiRouteClassifier:
             fallback_on=frozenset[AiFallbackReason](),
             str_classifier_unavailable_reason=str_classifier_unavailable_reason,
             cooldown=None,
+            classifier_fallbacks=classifier_fallbacks,
         )
         self._router.set_config_identity(config_id, config_version)
 
@@ -128,6 +134,12 @@ class AiRouteClassifier:
         """The classification engine, or None."""
         # Normal return with the classifier.
         return self._router.classifier
+
+    @property
+    def classifiers(self) -> list[str]:
+        """engine:model of every classifier tried, in order."""
+        # Normal return with the labels.
+        return self._router.classifiers
 
     @property
     def config_id(self) -> str | None:

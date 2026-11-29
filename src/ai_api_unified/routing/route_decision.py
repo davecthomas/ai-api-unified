@@ -29,7 +29,11 @@ class AIRouteDecision(BaseModel):
             neither is set.
         candidates: The tier's candidates in order, exactly as configured.
             On the default chain, the default chain's candidates.
-        classifier_usd: What the classifier call cost.
+        classifier: engine:model of the classifier whose answer picked the
+            tier: the main one, or a classifier fallback. None when no
+            classifier gave a tier (none ran, or every one failed).
+        classifier_usd: What the classifier calls cost, every attempt
+            included.
         config_id: The routing configuration that made the pick.
     """
 
@@ -40,5 +44,6 @@ class AIRouteDecision(BaseModel):
     confidence: float | None = None
     thinking: AIThinkingLevel | None = None
     candidates: list[AIFallbackCandidate]
+    classifier: str | None = None
     classifier_usd: Decimal = Decimal("0")
     config_id: str | None = None

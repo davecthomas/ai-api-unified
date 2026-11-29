@@ -7,6 +7,7 @@ Import the public types from the package root.
 from .router_config import (
     DICT_DEFAULT_TIER_DESCRIPTIONS,
     AIRouterClassifierConfig,
+    AIRouterClassifierFallback,
     AIRouterConfig,
     AIRouterTier,
     classification_text_for,
@@ -16,6 +17,7 @@ from .router_config import (
 __all__ = [
     "DICT_DEFAULT_TIER_DESCRIPTIONS",
     "AIRouterClassifierConfig",
+    "AIRouterClassifierFallback",
     "AIRouterConfig",
     "AIRouterTier",
     "classification_text_for",

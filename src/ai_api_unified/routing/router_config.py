@@ -52,6 +52,12 @@ STR_ROUTER_CLASSIFIER_NONE: str = "none"
 
 DEFAULT_ROUTER_CLASSIFIER_TIMEOUT_SECONDS: float = 5.0
 
+# Classification engines with a default model of their own; every other
+# engine classifies through a completions model and needs one named.
+FROZENSET_NATIVE_CLASSIFIER_ENGINES: frozenset[str] = frozenset(
+    {"openai-decisions", "jev"}
+)
+
 
 class AIRouterTier(BaseModel):
     """
@@ -145,6 +151,66 @@ class AIRouterTier(BaseModel):
         return f"{self.name}({self.candidates[0].label})"
 
 
+class AIRouterClassifierFallback(BaseModel):
+    """
+    One classifier the router tries when the one before it gives no tier.
+
+    Attributes:
+        engine: Classification engine token (openai-decisions, claude,
+            google-gemini, ...).
+        model: Classification model; None means the engine's default.
+        base_url: Optional API base-URL override.
+        timeout_seconds: Per-call timeout; None means the main classifier's.
+        min_confidence: The unsure threshold for this classifier's answers;
+            None means the main classifier's.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    engine: str
+    model: str | None = None
+    base_url: str | None = None
+    timeout_seconds: float | None = Field(default=None, gt=0)
+    min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @field_validator("engine")
+    @classmethod
+    def _normalize_engine(cls, value: str) -> str:
+        str_engine: str = value.strip().lower()
+        if not str_engine or str_engine == STR_ROUTER_CLASSIFIER_NONE:
+            raise ValueError(
+                "A classifier fallback needs an engine token; 'none' is not one."
+            )
+        # Normal return with the normalized token.
+        return str_engine
+
+    @model_validator(mode="after")
+    def _model_for_structured_engines(self) -> "AIRouterClassifierFallback":
+        """
+        Requires a model on an engine that classifies through a completions
+        model. Without one that engine would run the process's
+        COMPLETIONS_MODEL_NAME, which usually names another provider's model.
+        """
+        if (
+            self.engine not in FROZENSET_NATIVE_CLASSIFIER_ENGINES
+            and not (self.model or "").strip()
+        ):
+            raise ValueError(
+                f"Classifier fallback {self.engine!r} needs a model: it classifies "
+                "through a completions model, and without one it would use "
+                "COMPLETIONS_MODEL_NAME. Set `model`, for example "
+                "claude-haiku-5-5 for claude."
+            )
+        # Normal return with the checked entry.
+        return self
+
+    @property
+    def label(self) -> str:
+        """engine:model, for logs and the route decision."""
+        # Normal return with the label.
+        return f"{self.engine}:{self.model or '<default>'}"
+
+
 class AIRouterClassifierConfig(BaseModel):
     """
     Which classifier the router uses.
@@ -161,6 +227,12 @@ class AIRouterClassifierConfig(BaseModel):
             (0 to 1), the request goes one tier above the classifier's pick.
             None turns the check off; a classifier that reports no
             confidence keeps its pick.
+        fallbacks: Classifiers tried in order when the one before raises,
+            times out, refuses, or names no known tier. When none gives a
+            tier, the request goes to default_tier, as with one classifier.
+            Each must be on a different provider from the main classifier
+            and from every fallback before it, since one outage would stop
+            both. Empty (the default) keeps the router as it was.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -171,6 +243,50 @@ class AIRouterClassifierConfig(BaseModel):
     timeout_seconds: float = DEFAULT_ROUTER_CLASSIFIER_TIMEOUT_SECONDS
     instructions: str | None = None
     min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    fallbacks: list[AIRouterClassifierFallback] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _distinct_fallback_providers(self) -> "AIRouterClassifierConfig":
+        """Refuses a fallback on the same provider as a classifier before it."""
+        if not self.fallbacks:
+            # Early return: nothing to compare.
+            return self
+        # Local import: config_checks imports the base classes, which this
+        # module's importers load first.
+        from .config_checks import provider_of
+
+        list_seen: list[tuple[str, str]] = []
+        str_main_engine: str = (self.engine or "").strip().lower()
+        if str_main_engine and not self.disabled:
+            list_seen.append(
+                (
+                    provider_of(
+                        AIFallbackCandidate(
+                            engine=str_main_engine, base_url=self.base_url
+                        )
+                    ),
+                    "the main classifier "
+                    f"{str_main_engine}:{self.model or '<default>'}",
+                )
+            )
+        # Loop over the fallbacks in order, comparing each with those before.
+        for int_index, fallback in enumerate(self.fallbacks):
+            str_provider: str = provider_of(
+                AIFallbackCandidate(engine=fallback.engine, base_url=fallback.base_url)
+            )
+            for str_seen_provider, str_seen_label in list_seen:
+                if str_seen_provider == str_provider:
+                    raise ValueError(
+                        f"classifier.fallbacks[{int_index}] ({fallback.label}) is on "
+                        f"provider {str_provider!r}, the same as {str_seen_label}, so "
+                        "one outage would stop both. Pick a classifier on another "
+                        "provider, or remove this fallback."
+                    )
+            list_seen.append(
+                (str_provider, f"classifier.fallbacks[{int_index}] ({fallback.label})")
+            )
+        # Normal return with the checked config.
+        return self
 
     @property
     def disabled(self) -> bool:

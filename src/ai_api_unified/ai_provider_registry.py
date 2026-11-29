@@ -278,6 +278,21 @@ DICT_TUPLE_AI_PROVIDER_REGISTRY: dict[TypeAiProviderRegistryKey, AiProviderSpec]
         str_local_install_command='poetry install --extras "openai"',
         set_str_dependency_roots={"openai"},
     ),
+    # TypeSafe's Jev System One model, over plain HTTPS (httpx is a core
+    # dependency; the `typesafe` extra names it for a clear install hint).
+    (
+        AI_PROVIDER_CAPABILITY_CLASSIFICATION,
+        "jev",
+    ): AiProviderSpec(
+        str_capability=AI_PROVIDER_CAPABILITY_CLASSIFICATION,
+        str_engine="jev",
+        str_module_path=("ai_api_unified.classification.ai_typesafe_jev_classifier"),
+        str_class_name="AiTypeSafeJevClassifier",
+        str_required_extra="typesafe",
+        str_consumer_install_command=("poetry add 'ai-api-unified[typesafe]'"),
+        str_local_install_command='poetry install --extras "typesafe"',
+        set_str_dependency_roots={"httpx"},
+    ),
     # Structured output: one spec per completions engine whose models can
     # answer a JSON schema. Bedrock vendor tokens
     # without structured output (nova, llama, ...) are deliberately absent.

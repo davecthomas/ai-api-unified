@@ -89,6 +89,10 @@ TUPLE_GEMINI_CREDENTIAL_SETTINGS: tuple[str, ...] = (
     "GOOGLE_GEMINI_API_KEY",
     "GOOGLE_GEMINI_BASE_URL_OVERRIDE",
 )
+TUPLE_JEV_CREDENTIAL_SETTINGS: tuple[str, ...] = (
+    "TYPESAFE_API_KEY",
+    "TYPESAFE_BASE_URL_OVERRIDE",
+)
 TUPLE_BEDROCK_CREDENTIAL_SETTINGS: tuple[str, ...] = (
     "AWS_REGION",
     "AWS_PROFILE",
@@ -394,6 +398,86 @@ def probe_google_gemini(
     return _available("Gemini models.get")
 
 
+# ── TypeSafe Jev ────────────────────────────────────────────────────────────
+
+
+def probe_jev(
+    str_model: str, base_url: str | None, *, api_key: str | None = None
+) -> TypeProbeAnswer:
+    """
+    TypeSafe's model list (GET /v1/models), which names its aliases
+    (`{"models": [{"name": "jev-latest"}, ...]}`) and not every version. A
+    listed name is available. A versioned id such as `jev-1.13.0` that the
+    list leaves out is unverifiable and kept. Any other unlisted name is
+    missing.
+    """
+    import re
+
+    import httpx
+
+    from ..classification.ai_typesafe_jev_classifier import (
+        JEV_DEFAULT_BASE_URL,
+        JEV_DEFAULT_MODEL,
+        JEV_MODELS_PATH,
+    )
+
+    str_id: str = str_model or JEV_DEFAULT_MODEL
+    env: EnvSettings = EnvSettings()
+    str_key: str = (
+        api_key.strip()
+        if api_key is not None
+        else str(env.get_setting("TYPESAFE_API_KEY", "") or "").strip()
+    )
+    if not str_key:
+        # Early return: no key.
+        return _unreachable("TYPESAFE_API_KEY not set")
+    str_base: str = (
+        base_url
+        or str(env.get_setting("TYPESAFE_BASE_URL_OVERRIDE", "") or "").strip()
+        or JEV_DEFAULT_BASE_URL
+    ).rstrip("/")
+    response: Any = httpx.get(
+        f"{str_base}{JEV_MODELS_PATH}",
+        headers={"Authorization": f"Bearer {str_key}"},
+        timeout=10.0,
+    )
+    if response.status_code == 401:
+        # Early return: the key is invalid, so no call can succeed.
+        return _unreachable("TypeSafe rejected the credentials (401)")
+    if response.status_code == 403:
+        # Early return: the key may lack only the catalog permission.
+        return _unverifiable("TypeSafe denied the model list (403)")
+    if response.status_code != 200:
+        # Early return: the list is not available the standard way.
+        return _unverifiable(f"TypeSafe model list answered {response.status_code}")
+    try:
+        raw: Any = response.json()
+        list_items: Any = (
+            raw.get("models", raw.get("data", [])) if isinstance(raw, dict) else raw
+        )
+        list_ids: list[str] = [
+            (
+                str(item.get("name") or item.get("id") or "")
+                if isinstance(item, dict)
+                else str(item)
+            )
+            for item in list_items or []
+        ]
+    except Exception:
+        # Early return: an unexpected list shape says nothing about the model.
+        return _unverifiable("TypeSafe model list had an unexpected shape")
+    if str_id in list_ids:
+        # Early return: listed.
+        return _available("TypeSafe /v1/models")
+    if not list_ids or re.fullmatch(r"jev-\d+(\.\d+)*", str_id):
+        # Early return: the list names aliases only, so a version is not in it.
+        return _unverifiable(
+            f"TypeSafe's /v1/models lists aliases only; {str_id!r} is kept"
+        )
+    # Normal return: an unlisted name that is not a version.
+    return _missing(f"{str_id!r} is not in TypeSafe's /v1/models list")
+
+
 # ── Bedrock ─────────────────────────────────────────────────────────────────
 
 
@@ -468,6 +552,7 @@ def register_default_probes() -> None:
     AiModelChecker.register_probe(
         "google-gemini", probe_google_gemini, TUPLE_GEMINI_CREDENTIAL_SETTINGS
     )
+    AiModelChecker.register_probe("jev", probe_jev, TUPLE_JEV_CREDENTIAL_SETTINGS)
     # Loop over the Bedrock-routed tokens; they share one control plane.
     for str_token in FROZENSET_BEDROCK_ENGINE_TOKENS:
         AiModelChecker.register_probe(

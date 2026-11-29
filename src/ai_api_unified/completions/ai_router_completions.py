@@ -18,7 +18,9 @@ re-raises. An unsure classifier (below classifier.min_confidence) sends the
 call one tier up, and a route_floor or the follow-up ratchet keeps a pick
 from going below a floor. Each tier may carry its own thinking level. The classifier can never fail a user's call: no
 classifier, a classifier error, or a refusal routes to the default tier or
-the default chain, and the reason is logged.
+the default chain, and the reason is logged. With classifier.fallbacks, a
+classifier that gives no tier passes the request to the next one in order,
+and only when none gives a tier does it go to the default route.
 
 Every call logs a `routed` event before it runs, and pushes route tags
 (route_id, route_tier, route_method) onto the observability context so the
@@ -36,6 +38,7 @@ import logging
 import time
 import uuid
 from contextvars import ContextVar
+from dataclasses import dataclass
 from collections.abc import Awaitable, Callable, Iterator
 from decimal import Decimal
 from typing import Any, ClassVar, Type, TypeVar
@@ -78,6 +81,7 @@ from ..pricing.pricing_registry import get_model_pricing
 from ..thinking import parse_thinking_level
 from ..routing.route_decision import AIRouteDecision
 from ..routing.router_config import (
+    AIRouterClassifierFallback,
     AIRouterConfig,
     AIRouterTier,
     classification_text_for,
@@ -130,6 +134,44 @@ FROZENSET_FLOORABLE_METHODS: frozenset[str] = frozenset(
 ROUTE_CEILING_INDEX: ContextVar[int | None] = ContextVar(
     "ai_api_unified_route_ceiling_index", default=None
 )
+
+# engine:model of the classifier whose answer picked the running call's tier,
+# or None when no classifier gave one. _select sets it on every routed call.
+ROUTE_CLASSIFIER_LABEL: ContextVar[str | None] = ContextVar(
+    "ai_api_unified_route_classifier_label", default=None
+)
+
+
+@dataclass(frozen=True)
+class _ClassifierAttempt:
+    """One classifier in the router's order, with the settings it runs under."""
+
+    classifier: AIBaseClassifier
+    label: str
+    timeout_seconds: float | None
+    min_confidence: float | None
+
+
+def classifier_label(
+    classifier: AIBaseClassifier, str_engine: str | None, str_model: str | None
+) -> str:
+    """engine:model for a classifier: the engine and model it actually runs."""
+    # The built client's own token first: an override can run a different
+    # engine from the one the config names.
+    engine: Any = (
+        getattr(classifier, "str_engine", None)
+        or getattr(classifier, "PROVIDER_ENGINE_TOKEN", None)
+        or str_engine
+    )
+    if not engine:
+        try:
+            engine = classifier._resolve_observability_provider_engine()
+        except Exception:
+            engine = type(classifier).__name__
+    model: Any = getattr(classifier, "model_name", None) or str_model or "<default>"
+    # Normal return with the label.
+    return f"{engine}:{model}"
+
 
 # Pricing-registry provider by engine token, for the classifier cost check.
 DICT_PRICING_PROVIDER_BY_TOKEN: dict[str, str] = {
@@ -193,6 +235,9 @@ class AiRouterCompletions(AIBaseCompletions):
         fallback_on: frozenset[AiFallbackReason],
         str_classifier_unavailable_reason: str | None = None,
         cooldown: AIFallbackCooldownPolicy | None = None,
+        classifier_fallbacks: (
+            list[tuple[AIRouterClassifierFallback, AIBaseClassifier]] | None
+        ) = None,
     ) -> None:
         """
         Args:
@@ -200,13 +245,17 @@ class AiRouterCompletions(AIBaseCompletions):
                 fallback chain when one is configured.
             config: Tiers and policy.
             classifier: The classification engine, or None to route every
-                call to the default tier or chain.
+                call to the default tier or chain (or to the fallbacks,
+                when there are any).
             client_builder: Builds one engine client from a candidate.
             fallback_on: Trigger reasons for tiers that set none.
             str_classifier_unavailable_reason: Why no classifier was built,
                 logged once; None when one was.
             cooldown: Rest policy for every tier's chain; None means the
                 defaults.
+            classifier_fallbacks: The classifiers tried, in order, when the
+                one before gives no tier, each with its configured entry.
+                None or empty keeps the single classifier.
         """
         super().__init__(model=default_client.model_name)
         self._default_client: AIBaseCompletions = default_client
@@ -226,7 +275,67 @@ class AiRouterCompletions(AIBaseCompletions):
             if config.default_tier is not None
             else None
         )
-        if classifier is None:
+        main_config: Any = config.classifier
+        self._classifier_attempts: list[_ClassifierAttempt] = []
+        if classifier is not None:
+            self._classifier_attempts.append(
+                _ClassifierAttempt(
+                    classifier=classifier,
+                    label=classifier_label(
+                        classifier,
+                        main_config.engine if main_config is not None else None,
+                        main_config.model if main_config is not None else None,
+                    ),
+                    timeout_seconds=(
+                        main_config.timeout_seconds if main_config is not None else None
+                    ),
+                    min_confidence=(
+                        main_config.min_confidence if main_config is not None else None
+                    ),
+                )
+            )
+        # Loop over the fallbacks in their configured order.
+        for fallback, fallback_classifier in classifier_fallbacks or []:
+            self._classifier_attempts.append(
+                _ClassifierAttempt(
+                    classifier=fallback_classifier,
+                    label=classifier_label(
+                        fallback_classifier, fallback.engine, fallback.model
+                    ),
+                    timeout_seconds=(
+                        fallback.timeout_seconds
+                        if fallback.timeout_seconds is not None
+                        else (
+                            main_config.timeout_seconds
+                            if main_config is not None
+                            else None
+                        )
+                    ),
+                    min_confidence=(
+                        fallback.min_confidence
+                        if fallback.min_confidence is not None
+                        else (
+                            main_config.min_confidence
+                            if main_config is not None
+                            else None
+                        )
+                    ),
+                )
+            )
+        if classifier is None and self._classifier_attempts:
+            _LOGGER.warning(
+                "ROUTER: no main classifier (%s); calls are classified by %s.",
+                str_classifier_unavailable_reason or "not configured",
+                ", ".join(attempt.label for attempt in self._classifier_attempts),
+                extra={
+                    "ai_router_event": ROUTER_EVENT_CLASSIFIER_UNAVAILABLE,
+                    "reason": str_classifier_unavailable_reason or "not_configured",
+                    "classifiers": [
+                        attempt.label for attempt in self._classifier_attempts
+                    ],
+                },
+            )
+        elif classifier is None:
             _LOGGER.warning(
                 "ROUTER: no classifier (%s); every call routes to %s.",
                 str_classifier_unavailable_reason or "not configured",
@@ -309,6 +418,12 @@ class AiRouterCompletions(AIBaseCompletions):
         """The router configuration."""
         # Normal return with the config.
         return self._config
+
+    @property
+    def classifiers(self) -> list[str]:
+        """engine:model of every classifier the router tries, in order."""
+        # Normal return with the labels.
+        return [attempt.label for attempt in self._classifier_attempts]
 
     @property
     def classifier(self) -> AIBaseClassifier | None:
@@ -628,6 +743,7 @@ class AiRouterCompletions(AIBaseCompletions):
             None if pin is not None else self._ceiling_index(str_ceiling, str_floor)
         )
         ROUTE_CEILING_INDEX.set(int_ceiling)
+        ROUTE_CLASSIFIER_LABEL.set(None)
         if pin is not None:
             # Early return: the pin decides the route; nothing is classified.
             return self._pin_tier(pin), ROUTE_METHOD_MODEL_PIN, None
@@ -800,87 +916,109 @@ class AiRouterCompletions(AIBaseCompletions):
         if str_family is not None:
             # Early return: engine-shaped history stays in its family.
             return self._pinned_tier(str_family), ROUTE_METHOD_PINNED, None
-        if self._classifier is None:
+        if not self._classifier_attempts:
             # Early return: no classifier, so the default route.
             return self._int_default_tier_index, ROUTE_METHOD_DEFAULT, None
         if not str_text.strip():
             # Early return: nothing to classify.
             return self._int_default_tier_index, ROUTE_METHOD_DEFAULT, None
-        float_started: float = time.perf_counter()
-        try:
-            decision: AIClassificationResult = self._classify(str_text, str_route_id)
-        except Exception as exception:
-            self._log_classifier_failed(
+        last_decision: AIClassificationResult | None = None
+        # Loop over the classifiers in order until one gives a tier.
+        for int_attempt, attempt in enumerate(self._classifier_attempts):
+            float_started: float = time.perf_counter()
+            try:
+                decision: AIClassificationResult = self._classify(
+                    str_text, str_route_id, attempt
+                )
+            except Exception as exception:
+                self._log_classifier_failed(
+                    str_operation,
+                    str_route_id,
+                    attempt=attempt,
+                    int_attempt=int_attempt,
+                    error=type(exception).__name__,
+                    fallback_reason=getattr(exception, "fallback_reason", None),
+                    float_started=float_started,
+                )
+                continue
+            last_decision = decision
+            pick: tuple[int | None, str] | None = self._pick_for_decision(
+                decision,
+                attempt,
+                int_attempt,
                 str_operation,
                 str_route_id,
-                error=type(exception).__name__,
-                fallback_reason=getattr(exception, "fallback_reason", None),
-                float_started=float_started,
+                float_started,
             )
-            # Early return: the classifier failed, so the default route.
-            return self._int_default_tier_index, ROUTE_METHOD_DEFAULT, None
-        # Normal return with the classified tier, or the default route.
-        return self._tier_for_decision(
-            decision, str_operation, str_route_id, float_started
-        )
+            if pick is not None:
+                ROUTE_CLASSIFIER_LABEL.set(attempt.label)
+                # Early return with the classified tier.
+                return *pick, decision
+        # Normal return: no classifier gave a tier, so the default route.
+        return self._int_default_tier_index, ROUTE_METHOD_DEFAULT, last_decision
 
-    def _tier_for_decision(
+    def _pick_for_decision(
         self,
         decision: AIClassificationResult,
+        attempt: _ClassifierAttempt,
+        int_attempt: int,
         str_operation: str,
         str_route_id: str,
         float_started: float,
-    ) -> tuple[int | None, str, AIClassificationResult | None]:
-        """Maps a classifier answer to a tier, honoring pruned tiers."""
+    ) -> tuple[int | None, str] | None:
+        """
+        Maps a classifier answer to a tier, honoring pruned tiers, or returns
+        None (and logs why) when the answer names no tier.
+        """
         self._last_decision = decision
         if decision.refused or not decision.choice:
             self._log_classifier_failed(
                 str_operation,
                 str_route_id,
+                attempt=attempt,
+                int_attempt=int_attempt,
                 error="refusal" if decision.refused else "unknown_tier",
                 fallback_reason=None,
                 float_started=float_started,
                 decision=decision,
             )
-            # Early return: no usable answer, so the default route.
-            return self._int_default_tier_index, ROUTE_METHOD_DEFAULT, decision
+            # Early return: no usable answer.
+            return None
         if decision.choice in self._config.pruned_tiers:
             str_next: str | None = self._config.pruned_tiers[decision.choice]
             # Early return: a pruned tier goes to the next higher survivor.
-            return (
-                *self._raise_if_unsure(
-                    self._config.tier_index(str_next) if str_next else None,
-                    decision,
-                ),
+            return self._raise_if_unsure(
+                self._config.tier_index(str_next) if str_next else None,
                 decision,
+                attempt.min_confidence,
             )
         int_index: int | None = self._config.tier_index(decision.choice)
         if int_index is None:
             self._log_classifier_failed(
                 str_operation,
                 str_route_id,
+                attempt=attempt,
+                int_attempt=int_attempt,
                 error="unknown_tier",
                 fallback_reason=None,
                 float_started=float_started,
                 decision=decision,
             )
             # Early return: the classifier named no tier we know.
-            return self._int_default_tier_index, ROUTE_METHOD_DEFAULT, decision
+            return None
         # Normal return with the classified tier, raised one when unsure.
-        return *self._raise_if_unsure(int_index, decision), decision
+        return self._raise_if_unsure(int_index, decision, attempt.min_confidence)
 
     def _raise_if_unsure(
-        self, int_index: int | None, decision: AIClassificationResult
+        self,
+        int_index: int | None,
+        decision: AIClassificationResult,
+        float_min: float | None,
     ) -> tuple[int | None, str]:
         """
         Moves a pick one tier up when the classifier's confidence is below
-        classifier.min_confidence; a classifier that reports none keeps it.
+        its min_confidence; a classifier that reports none keeps it.
         """
-        float_min: float | None = (
-            self._config.classifier.min_confidence
-            if self._config.classifier is not None
-            else None
-        )
         if (
             float_min is None
             or decision.confidence is None
@@ -913,9 +1051,10 @@ class AiRouterCompletions(AIBaseCompletions):
         # Normal return with the first eligible tier, or the default chain.
         return list_eligible[0] if list_eligible else None
 
-    def _classify(self, str_text: str, str_route_id: str) -> AIClassificationResult:
-        """Runs the classifier with the router role and route id tagged on its call."""
-        assert self._classifier is not None
+    def _classify(
+        self, str_text: str, str_route_id: str, attempt: _ClassifierAttempt
+    ) -> AIClassificationResult:
+        """Runs one classifier with the router role and route id tagged on its call."""
         list_choices: list[AIClassificationChoice] = [
             AIClassificationChoice(value=tier.name, description=tier.description)
             for tier in self._config.tiers
@@ -923,31 +1062,27 @@ class AiRouterCompletions(AIBaseCompletions):
         str_instructions: str = STR_ROUTING_INSTRUCTIONS
         if self._config.classifier and self._config.classifier.instructions:
             str_instructions = f"{self._config.classifier.instructions.strip()}\n{STR_ROUTING_INSTRUCTIONS}"
-        float_timeout: float | None = (
-            self._config.classifier.timeout_seconds if self._config.classifier else None
-        )
         token = self._push_tags(
             {TAG_ROUTER_ROLE: TAG_VALUE_CLASSIFIER_ROLE, TAG_ROUTE_ID: str_route_id}
         )
         try:
             # Normal return with the classifier's decision.
-            return self._classifier.classify_choice(
+            return attempt.classifier.classify_choice(
                 str_text,
                 list_choices,
                 instructions=str_instructions,
-                request_timeout_seconds=float_timeout,
+                request_timeout_seconds=attempt.timeout_seconds,
             )
         finally:
             reset_observability_context(token)
 
     async def _aclassify(
-        self, str_text: str, str_route_id: str
+        self, str_text: str, str_route_id: str, attempt: _ClassifierAttempt
     ) -> AIClassificationResult:
         """Async twin of _classify; falls back to the sync path without async support."""
-        assert self._classifier is not None
-        if not self._classifier.capabilities.supports_async:
+        if not attempt.classifier.capabilities.supports_async:
             # Early return via the sync path.
-            return self._classify(str_text, str_route_id)
+            return self._classify(str_text, str_route_id, attempt)
         list_choices: list[AIClassificationChoice] = [
             AIClassificationChoice(value=tier.name, description=tier.description)
             for tier in self._config.tiers
@@ -955,19 +1090,16 @@ class AiRouterCompletions(AIBaseCompletions):
         str_instructions: str = STR_ROUTING_INSTRUCTIONS
         if self._config.classifier and self._config.classifier.instructions:
             str_instructions = f"{self._config.classifier.instructions.strip()}\n{STR_ROUTING_INSTRUCTIONS}"
-        float_timeout: float | None = (
-            self._config.classifier.timeout_seconds if self._config.classifier else None
-        )
         token = self._push_tags(
             {TAG_ROUTER_ROLE: TAG_VALUE_CLASSIFIER_ROLE, TAG_ROUTE_ID: str_route_id}
         )
         try:
             # Normal return with the classifier's decision.
-            return await self._classifier.aclassify_choice(
+            return await attempt.classifier.aclassify_choice(
                 str_text,
                 list_choices,
                 instructions=str_instructions,
-                request_timeout_seconds=float_timeout,
+                request_timeout_seconds=attempt.timeout_seconds,
             )
         finally:
             reset_observability_context(token)
@@ -989,6 +1121,7 @@ class AiRouterCompletions(AIBaseCompletions):
             None if pin is not None else self._ceiling_index(str_ceiling, str_floor)
         )
         ROUTE_CEILING_INDEX.set(int_ceiling)
+        ROUTE_CLASSIFIER_LABEL.set(None)
         if pin is not None:
             # Early return: the pin decides the route; nothing is classified.
             return self._pin_tier(pin), ROUTE_METHOD_MODEL_PIN, None
@@ -1027,28 +1160,43 @@ class AiRouterCompletions(AIBaseCompletions):
                 str_operation=str_operation,
                 str_route_id=str_route_id,
             )
-        if self._classifier is None or not str_text.strip():
+        if not self._classifier_attempts or not str_text.strip():
             # Early return: the default route.
             return self._int_default_tier_index, ROUTE_METHOD_DEFAULT, None
-        float_started: float = time.perf_counter()
-        try:
-            decision: AIClassificationResult = await self._aclassify(
-                str_text, str_route_id
-            )
-        except Exception as exception:
-            self._log_classifier_failed(
+        last_decision: AIClassificationResult | None = None
+        # Loop over the classifiers in order until one gives a tier.
+        for int_attempt, attempt in enumerate(self._classifier_attempts):
+            float_started: float = time.perf_counter()
+            try:
+                decision: AIClassificationResult = await self._aclassify(
+                    str_text, str_route_id, attempt
+                )
+            except Exception as exception:
+                self._log_classifier_failed(
+                    str_operation,
+                    str_route_id,
+                    attempt=attempt,
+                    int_attempt=int_attempt,
+                    error=type(exception).__name__,
+                    fallback_reason=getattr(exception, "fallback_reason", None),
+                    float_started=float_started,
+                )
+                continue
+            last_decision = decision
+            pick: tuple[int | None, str] | None = self._pick_for_decision(
+                decision,
+                attempt,
+                int_attempt,
                 str_operation,
                 str_route_id,
-                error=type(exception).__name__,
-                fallback_reason=getattr(exception, "fallback_reason", None),
-                float_started=float_started,
+                float_started,
             )
-            # Early return: the classifier failed, so the default route.
-            return self._int_default_tier_index, ROUTE_METHOD_DEFAULT, None
-        # Normal return with the classified tier, or the default route.
-        return self._tier_for_decision(
-            decision, str_operation, str_route_id, float_started
-        )
+            if pick is not None:
+                ROUTE_CLASSIFIER_LABEL.set(attempt.label)
+                # Early return with the classified tier.
+                return *pick, decision
+        # Normal return: no classifier gave a tier, so the default route.
+        return self._int_default_tier_index, ROUTE_METHOD_DEFAULT, last_decision
 
     # ── Dispatch ────────────────────────────────────────────────────────────
 
@@ -1428,6 +1576,7 @@ class AiRouterCompletions(AIBaseCompletions):
                 "tier": self._tier_label(int_index),
                 "tier_index": int_index,
                 "method": str_method,
+                "classifier": ROUTE_CLASSIFIER_LABEL.get(),
                 "classifier_engine": (
                     decision.provider_engine if decision is not None else None
                 ),
@@ -1478,33 +1627,41 @@ class AiRouterCompletions(AIBaseCompletions):
         str_operation: str,
         str_route_id: str,
         *,
+        attempt: _ClassifierAttempt,
+        int_attempt: int,
         error: str,
         fallback_reason: Any,
         float_started: float,
         decision: AIClassificationResult | None = None,
     ) -> None:
+        bool_has_next: bool = int_attempt + 1 < len(self._classifier_attempts)
+        str_routed_to: str = (
+            f"classifier {self._classifier_attempts[int_attempt + 1].label}"
+            if bool_has_next
+            else self._tier_label(self._int_default_tier_index)
+        )
         _LOGGER.warning(
-            "ROUTER: classifier failed on %s (%s); routing to %s.",
+            "ROUTER: classifier %s failed on %s (%s); %s %s.",
+            attempt.label,
             str_operation,
             error,
-            self._tier_label(self._int_default_tier_index),
+            "trying" if bool_has_next else "routing to",
+            str_routed_to,
             extra={
                 "ai_router_event": ROUTER_EVENT_CLASSIFIER_FAILED,
                 "route_id": str_route_id,
                 "operation": str_operation,
+                "classifier": attempt.label,
+                "classifier_position": int_attempt,
                 "classifier_engine": (
                     decision.provider_engine
                     if decision is not None
-                    else (
-                        self._classifier._resolve_observability_provider_engine()
-                        if self._classifier is not None
-                        else None
-                    )
+                    else attempt.classifier._resolve_observability_provider_engine()
                 ),
                 "classifier_model": (
                     decision.model_name
                     if decision is not None
-                    else (self._classifier.model_name if self._classifier else None)
+                    else attempt.classifier.model_name
                 ),
                 "error": error,
                 "fallback_reason": (
@@ -1513,7 +1670,16 @@ class AiRouterCompletions(AIBaseCompletions):
                     else fallback_reason
                 ),
                 "latency_ms": (time.perf_counter() - float_started) * 1000.0,
-                "routed_to": self._tier_label(self._int_default_tier_index),
+                "routed_to": (
+                    "next_classifier"
+                    if bool_has_next
+                    else self._tier_label(self._int_default_tier_index)
+                ),
+                "next_classifier": (
+                    self._classifier_attempts[int_attempt + 1].label
+                    if bool_has_next
+                    else None
+                ),
             },
         )
 
@@ -1727,6 +1893,7 @@ class AiRouterCompletions(AIBaseCompletions):
                 else self._thinking_level
             ),
             candidates=candidates,
+            classifier=ROUTE_CLASSIFIER_LABEL.get(),
             classifier_usd=classifier_usd or Decimal("0"),
             config_id=self.config_id,
         )

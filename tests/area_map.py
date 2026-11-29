@@ -58,6 +58,9 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_models_config.py": ("core", "completions", "embeddings", "images"),
     "test_models_env_overlay.py": ("core", "completions", "embeddings"),
     "test_factory_config_errors.py": ("core", "completions", "embeddings", "images"),
+    "test_classifier_fallbacks.py": ("core", "completions", "classification"),
+    "test_jev_classifier.py": ("core", "classification", "pricing"),
+    "test_jev_classifier_nonmock.py": ("core", "classification"),
     "test_per_call_credentials.py": (
         "core",
         "completions",

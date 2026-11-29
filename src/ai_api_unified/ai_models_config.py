@@ -42,7 +42,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .completions.ai_fallback_cooldown import AIFallbackCooldownPolicy
 from .routing.config_checks import AIConfigRequirements
 from .thinking import parse_thinking_level
-from .routing.router_config import AIRouterClassifierConfig, AIRouterConfig
+from .routing.router_config import (
+    AIRouterClassifierConfig,
+    AIRouterClassifierFallback,
+    AIRouterConfig,
+)
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -178,6 +182,9 @@ class AIClassifierSelection(BaseModel):
     # Thinking level for classifiers that run on a completions model;
     # default off, since a classification is one short label.
     thinking: str | None = None
+    # Router only: classifiers tried in order when the one before gives no
+    # tier; see AIRouterClassifierConfig.fallbacks.
+    fallbacks: list[AIRouterClassifierFallback] = Field(default_factory=list)
 
     @field_validator("thinking", mode="before")
     @classmethod
@@ -482,7 +489,8 @@ def _classifier_pair(config: AIModelsConfig) -> str | None:
 def _router_with_classifier(config: AIModelsConfig) -> AIRouterConfig | None:
     """
     The router for COMPLETIONS_ROUTER_CONFIG, carrying the `classifier`
-    section's base_url, timeout, instructions, and min_confidence when the
+    section's base_url, timeout, instructions, min_confidence, and fallbacks
+    when the
     router names no
     classifier of its own (engine and model travel as
     COMPLETIONS_ROUTER_CLASSIFIER).
@@ -497,6 +505,7 @@ def _router_with_classifier(config: AIModelsConfig) -> AIRouterConfig | None:
         and selection.timeout_seconds is None
         and selection.instructions is None
         and selection.min_confidence is None
+        and not selection.fallbacks
     ):
         # Early return: nothing to carry over.
         return router
@@ -505,6 +514,7 @@ def _router_with_classifier(config: AIModelsConfig) -> AIRouterConfig | None:
         "model": selection.model,
         "base_url": selection.base_url,
         "instructions": selection.instructions,
+        "fallbacks": list(selection.fallbacks),
     }
     if selection.timeout_seconds is not None:
         dict_classifier["timeout_seconds"] = selection.timeout_seconds

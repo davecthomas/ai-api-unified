@@ -1,4 +1,4 @@
-# ai-api-unified 3.32.0
+# ai-api-unified 3.33.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -1489,6 +1489,7 @@ bills every input token.
 | Engine | How it classifies | Models |
 | ------ | ----------------- | ------ |
 | `openai-decisions` | OpenAI's Decisions API (`POST /v1/decisions`). Native choice, predicate, and score answers with probabilities. About ten times faster than a chat completion. Bills input tokens only, at $0.10 per 1M. | `gpt-6-luna` (public beta) |
+| `jev` | TypeSafe's Jev model through its System One API (`POST https://api.typesafe.ai/v1/systemone`). Choice answers with confidence and probabilities; writes no text. Bills input tokens only, at $0.042 per 1M. Needs `TYPESAFE_API_KEY`; `TYPESAFE_BASE_URL_OVERRIDE` points it elsewhere. Predicate and score questions are not offered yet. | `jev-latest` (default; moves to new versions), `jev-1.14.0`, `jev-1.13.0`. Pin a version where thresholds must stay stable. |
 | `openai`, `openai-responses`, `openai-compatible` | Structured output (a one-field enum schema) | Every model the engine lists |
 | `claude` | Structured output | Every model the engine lists |
 | `google-gemini` | Structured output | Every model the engine lists |
@@ -1969,6 +1970,53 @@ the classifier's input rate is at or above the cheapest tier primary's,
 it logs `classifier_costly` once, since classifying then costs about as
 much as sending every request to that tier. A per-call check is not
 possible: the routed call's cost is only known after it returns.
+
+#### Classifier fallbacks
+
+`classifier.fallbacks` lists classifiers to try, in order, when the one
+before gives no tier, so routing keeps working through one provider's
+outage:
+
+```json
+"classifier": {
+  "engine": "openai-decisions",
+  "fallbacks": [
+    {"engine": "claude", "model": "claude-haiku-5-5"},
+    {"engine": "google-gemini", "model": "gemini-3.8-flash", "timeout_seconds": 3}
+  ]
+}
+```
+
+- **When the next one runs:** the classifier before it raised, timed out,
+  refused, or named no known tier. Those are the cases that otherwise send
+  a request to the default route. An answer below `min_confidence` is still
+  an answer: it goes one tier up, as without fallbacks.
+- **When none gives a tier,** the request goes to `default_tier` (method
+  `default`).
+- **Settings per fallback:** `engine` (required), `model`, `base_url`,
+  `timeout_seconds` and `min_confidence`. An unset timeout or threshold
+  takes the main classifier's. `model` is required except on
+  `openai-decisions` and `jev`, which have defaults of their own: the other
+  engines classify through a completions model.
+- **Turned off with the classifier:** `engine: "none"` (or
+  `COMPLETIONS_ROUTER_CLASSIFIER=none`) builds no fallbacks either.
+- **One provider each.** A fallback on the same provider as the main
+  classifier, or as a fallback before it, is refused when the config loads,
+  since one outage would stop both. `claude` and the Bedrock `anthropic`
+  engine count as different providers.
+- **Building:** a fallback is left out with a warning when the allow/deny
+  list denies it, the configured-model check finds it missing or
+  unreachable (`strict` mode raises), it is on the same provider as the
+  main classifier that actually runs (after an override or the factory's
+  own resolution), or it cannot be built (no key, missing extra). The rest
+  still run.
+- **What it records:** `AIRouteDecision.classifier` and the `routed` log
+  name the classifier that picked the tier, as `engine:model`, and are
+  `None` when none did. `classifier_usd` sums every attempt. Each failure
+  logs `classifier_failed` with the next classifier it passes to.
+
+The top-level `classifier` section of `models.json` takes the same
+`fallbacks` list. Without `fallbacks` the router behaves as before.
 
 ### Thinking per tier
 
@@ -2526,7 +2574,7 @@ Every section of `models.json` is documented in
 ### What stays in `.env`
 
 Secrets only: `OPENAI_API_KEY`, `OPENAI_COMPATIBLE_API_KEY`,
-`ANTHROPIC_API_KEY`, `ANTHROPIC_ADMIN_KEY`, `GOOGLE_GEMINI_API_KEY`,
+`TYPESAFE_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_ADMIN_KEY`, `GOOGLE_GEMINI_API_KEY`,
 `GOOGLE_APPLICATION_CREDENTIALS`, `VOYAGE_API_KEY`, the AWS credentials,
 `ELEVEN_LABS_API_KEY`, and `MICROSOFT_COGNITIVE_SERVICES_API_KEY`; plus
 `AI_MODELS_CONFIG`, which names the file (a path to `models.json`/`.yaml`,

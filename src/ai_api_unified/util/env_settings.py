@@ -55,6 +55,7 @@ class EnvSettings(BaseSettings):
     MICROSOFT_COGNITIVE_SERVICES_API_KEY: str | None = None
     MICROSOFT_COGNITIVE_SERVICES_REGION: str | None = None
     ELEVEN_LABS_API_KEY: str | None = None
+    TYPESAFE_API_KEY: str | None = None
     IS_HEX_ENABLED: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", extra="allow", frozen=False)

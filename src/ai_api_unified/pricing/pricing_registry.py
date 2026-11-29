@@ -53,6 +53,7 @@ _SRC_BEDROCK_PRICING_API: str = (
 )
 _SRC_ANTHROPIC: str = "https://platform.claude.com/docs/en/about-claude/models/overview"
 _SRC_VOYAGE: str = "https://docs.voyageai.com/docs/pricing"
+_SRC_TYPESAFE: str = "https://docs.typesafe.ai/models"
 _SRC_OPENAI_DEP: str = "https://developers.openai.com/api/docs/deprecations"
 _SRC_OPENAI_DECISIONS: str = "https://developers.openai.com/api/docs/guides/decisions"
 _SRC_ANTHROPIC_PRICING: str = "https://platform.claude.com/docs/en/about-claude/pricing"
@@ -69,6 +70,7 @@ PROVIDER_GOOGLE: str = "google"
 PROVIDER_BEDROCK: str = "bedrock"
 PROVIDER_ANTHROPIC: str = "anthropic"
 PROVIDER_VOYAGE: str = "voyage"
+PROVIDER_TYPESAFE: str = "typesafe"
 
 
 def _tok(
@@ -636,6 +638,43 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             PROVIDER_OPENAI,
             "text-embedding-ada-002",
             _tok("0.10", None, None, _SRC_OPENAI),
+        ),
+        # ── TypeSafe Jev classification (input only) ───────────────────────
+        _info(
+            PROVIDER_TYPESAFE,
+            "jev-latest",
+            _tok(
+                "0.042",
+                "0",
+                None,
+                _SRC_TYPESAFE,
+                effective=_EFFECTIVE_NOV,
+                notes="Alias of the newest Jev version; input tokens only, output free.",
+            ),
+        ),
+        _info(
+            PROVIDER_TYPESAFE,
+            "jev-1.14.0",
+            _tok(
+                "0.042",
+                "0",
+                None,
+                _SRC_TYPESAFE,
+                effective=_EFFECTIVE_NOV,
+                notes="Input tokens only; output tokens are free.",
+            ),
+        ),
+        _info(
+            PROVIDER_TYPESAFE,
+            "jev-1.13.0",
+            _tok(
+                "0.042",
+                "0",
+                None,
+                _SRC_TYPESAFE,
+                effective=_EFFECTIVE_NOV,
+                notes="Input tokens only; output tokens are free.",
+            ),
         ),
         # ── Voyage AI embeddings (input only) ───────────────────────────────
         _info(
