@@ -4,6 +4,35 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.33.0
+
+### Added
+
+- Router classifier fallbacks. `AIRouterClassifierConfig.fallbacks` (and
+  `fallbacks` in the `classifier` section of `models.json`) lists classifiers
+  tried in order when the one before raises, times out, refuses, or names no
+  known tier. Each takes `engine`, `model`, `base_url`, `timeout_seconds`, and
+  `min_confidence`. When none gives a tier, the request goes to
+  `default_tier`, as before. A fallback on the same provider as a classifier
+  before it is refused at load. Both `AiRouterCompletions` and
+  `AiRouteClassifier` (`AIFactory.get_route_classifier`) use them.
+- `AIRouteDecision.classifier` and the `routed` log name the classifier that
+  picked the tier (`engine:model`), or `None` when none did.
+  `classifier_usd` sums every attempt. `classifier_failed` logs name the next
+  classifier tried.
+- The `jev` classification engine: TypeSafe's Jev model through its System
+  One API, with `TYPESAFE_API_KEY`. Choice questions with confidence and
+  probabilities; `jev-latest`, `jev-1.14.0`, and `jev-1.13.0` priced at
+  $0.042 per 1M input tokens. A `typesafe` extra names its only dependency,
+  httpx, which is already a core dependency.
+
+### Fixed
+
+- A classifier fallback with no `model` uses its own engine's default. It no
+  longer inherits the main classifier's `classifier.model`.
+
+Without `fallbacks`, the router behaves as in 3.32.0.
+
 ## 3.32.0
 
 ### Added

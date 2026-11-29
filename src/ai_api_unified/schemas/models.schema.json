@@ -188,6 +188,13 @@
           ],
           "default": null,
           "title": "Thinking"
+        },
+        "fallbacks": {
+          "items": {
+            "$ref": "#/$defs/AIRouterClassifierFallback"
+          },
+          "title": "Fallbacks",
+          "type": "array"
         }
       },
       "title": "AIClassifierSelection",
@@ -729,7 +736,7 @@
       "type": "object"
     },
     "AIRouterClassifierConfig": {
-      "description": "Which classifier the router uses.\n\nAttributes:\n    engine: Classification engine token, or \"none\" to route without a\n        classifier. None means the factory's own resolution\n        (CLASSIFIER_ENGINE, then openai-decisions when OPENAI_API_KEY is set).\n    model: Classification model; None means the engine's default.\n    base_url: Optional API base-URL override.\n    timeout_seconds: Per-call classifier timeout.\n    instructions: Prose prepended to the built-in routing instructions.\n    min_confidence: When the classifier reports a confidence below this\n        (0 to 1), the request goes one tier above the classifier's pick.\n        None turns the check off; a classifier that reports no\n        confidence keeps its pick.",
+      "description": "Which classifier the router uses.\n\nAttributes:\n    engine: Classification engine token, or \"none\" to route without a\n        classifier. None means the factory's own resolution\n        (CLASSIFIER_ENGINE, then openai-decisions when OPENAI_API_KEY is set).\n    model: Classification model; None means the engine's default.\n    base_url: Optional API base-URL override.\n    timeout_seconds: Per-call classifier timeout.\n    instructions: Prose prepended to the built-in routing instructions.\n    min_confidence: When the classifier reports a confidence below this\n        (0 to 1), the request goes one tier above the classifier's pick.\n        None turns the check off; a classifier that reports no\n        confidence keeps its pick.\n    fallbacks: Classifiers tried in order when the one before raises,\n        times out, refuses, or names no known tier. When none gives a\n        tier, the request goes to default_tier, as with one classifier.\n        Each must be on a different provider from the main classifier\n        and from every fallback before it, since one outage would stop\n        both. Empty (the default) keeps the router as it was.",
       "properties": {
         "engine": {
           "anyOf": [
@@ -797,9 +804,81 @@
           ],
           "default": null,
           "title": "Min Confidence"
+        },
+        "fallbacks": {
+          "items": {
+            "$ref": "#/$defs/AIRouterClassifierFallback"
+          },
+          "title": "Fallbacks",
+          "type": "array"
         }
       },
       "title": "AIRouterClassifierConfig",
+      "type": "object"
+    },
+    "AIRouterClassifierFallback": {
+      "description": "One classifier the router tries when the one before it gives no tier.\n\nAttributes:\n    engine: Classification engine token (openai-decisions, claude,\n        google-gemini, ...).\n    model: Classification model; None means the engine's default.\n    base_url: Optional API base-URL override.\n    timeout_seconds: Per-call timeout; None means the main classifier's.\n    min_confidence: The unsure threshold for this classifier's answers;\n        None means the main classifier's.",
+      "properties": {
+        "engine": {
+          "title": "Engine",
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "base_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Url"
+        },
+        "timeout_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Seconds"
+        },
+        "min_confidence": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Confidence"
+        }
+      },
+      "required": [
+        "engine"
+      ],
+      "title": "AIRouterClassifierFallback",
       "type": "object"
     },
     "AIRouterConfig": {

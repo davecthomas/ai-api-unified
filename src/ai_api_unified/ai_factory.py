@@ -44,6 +44,7 @@ from .completions.ai_route_classifier import AiRouteClassifier
 from .completions.ai_router_completions import AiRouterCompletions
 from .routing.router_config import (
     AIRouterClassifierConfig,
+    AIRouterClassifierFallback,
     AIRouterConfig,
     load_router_config,
     prune_router_config,
@@ -801,6 +802,9 @@ class AIFactory:
             fallback_on=router_config.fallback_on or frozenset_reasons,
             str_classifier_unavailable_reason=str_unavailable,
             cooldown=policy_cooldown,
+            classifier_fallbacks=AIFactory._build_classifier_fallbacks(
+                env_settings=env_settings, router_config=router_config, policy=policy
+            ),
         )
         _stamp_identity(router_client)
         # Normal return with the routing client over the default route.
@@ -865,6 +869,9 @@ class AIFactory:
         return AiRouteClassifier(
             config=router_config,
             classifier=classifier,
+            classifier_fallbacks=AIFactory._build_classifier_fallbacks(
+                env_settings=env_settings, router_config=router_config, policy=policy
+            ),
             str_classifier_unavailable_reason=str_unavailable,
             config_id=compute_config_id(
                 {
@@ -1293,6 +1300,74 @@ class AIFactory:
             return None
         # Normal return with the parsed config.
         return load_router_config(str_value)
+
+    @staticmethod
+    def _build_classifier_fallbacks(
+        *,
+        env_settings: EnvSettings,
+        router_config: AIRouterConfig,
+        policy: AIModelPolicy,
+    ) -> list[tuple[AIRouterClassifierFallback, AIBaseClassifier]]:
+        """
+        Builds the router's classifier fallbacks, in order.
+
+        A fallback the allow/deny policy denies, or one that cannot be built
+        (no key for its provider, a missing extra), is left out with a
+        warning, so the router still has the rest. Like the main classifier,
+        a fallback never fails the factory call.
+
+        Returns:
+            (configured entry, built classifier) for each usable fallback.
+        """
+        list_configured: list[AIRouterClassifierFallback] = (
+            list(router_config.classifier.fallbacks)
+            if router_config.classifier is not None
+            else []
+        )
+        list_built: list[tuple[AIRouterClassifierFallback, AIBaseClassifier]] = []
+        # Loop over the fallbacks in order, keeping each one that builds.
+        for fallback in list_configured:
+            str_denied: str | None = policy.denial_reason(
+                fallback.engine, fallback.model or ""
+            )
+            if str_denied is not None:
+                _LOGGER.warning(
+                    "Router classifier fallback %s is %s and will be ignored.",
+                    fallback.label,
+                    str_denied,
+                    extra={
+                        "ai_model_policy_event": MODEL_POLICY_EVENT_DENIED,
+                        "engine": fallback.engine,
+                        "model": fallback.model,
+                    },
+                )
+                continue
+            try:
+                list_built.append(
+                    (
+                        fallback,
+                        AIFactory._build_classifier_client(
+                            env_settings=env_settings,
+                            classifier_engine=fallback.engine,
+                            # Blank, not None: None would read the main
+                            # classifier's CLASSIFIER_MODEL_NAME, which names
+                            # another engine's model. Blank is the engine's
+                            # own default.
+                            model_name=fallback.model or "",
+                            base_url=fallback.base_url,
+                        ),
+                    )
+                )
+            except (ValueError, AiProviderError) as exception:
+                _LOGGER.warning(
+                    "Router classifier fallback %s is unavailable (%s: %s) and will "
+                    "be ignored.",
+                    fallback.label,
+                    type(exception).__name__,
+                    exception,
+                )
+        # Normal return with the usable fallbacks.
+        return list_built
 
     @staticmethod
     def _resolve_router_classifier(

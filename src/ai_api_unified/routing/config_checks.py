@@ -55,6 +55,7 @@ DICT_PROVIDER_BY_TOKEN: dict[str, str] = {
     "openai": "openai",
     "openai-responses": "openai",
     "openai-decisions": "openai",
+    "jev": "typesafe",
     "claude": "anthropic",
     "google-gemini": "google",
     "anthropic": "aws-bedrock",

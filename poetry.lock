@@ -5330,6 +5330,7 @@ middleware-pii-redaction-large = ["presidio-analyzer", "presidio-anonymizer", "s
 middleware-pii-redaction-small = ["presidio-analyzer", "presidio-anonymizer", "spacy", "usaddress"]
 openai = ["openai"]
 similarity-score = ["numpy"]
+typesafe = ["httpx"]
 video-frames = ["Pillow", "imageio", "imageio-ffmpeg"]
 voice = ["audioop-lts", "pydub"]
 voyage = ["voyageai"]
@@ -5337,4 +5338,4 @@ voyage = ["voyageai"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "c6341ba419612889240af146df54cad1827bae2c0c9aadff6d03d741b8753e87"
+content-hash = "417f77318100ccef69ca5d5f541f93ecd6ce441a55b1b551321faae095615f9b"

@@ -77,6 +77,7 @@ from .completions.ai_router_completions import AiRouterCompletions
 from .routing.route_decision import AIRouteDecision
 from .routing.router_config import (
     AIRouterClassifierConfig,
+    AIRouterClassifierFallback,
     AIRouterConfig,
     AIRouterTier,
     load_router_config,
@@ -141,6 +142,7 @@ __all__: list[str] = [
     "AIRouteDecision",
     "AiRouterCompletions",
     "AIRouterClassifierConfig",
+    "AIRouterClassifierFallback",
     "AIRouterConfig",
     "AIRouterTier",
     "load_router_config",
