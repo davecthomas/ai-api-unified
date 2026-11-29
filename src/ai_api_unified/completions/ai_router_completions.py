@@ -155,11 +155,13 @@ class _ClassifierAttempt:
 def classifier_label(
     classifier: AIBaseClassifier, str_engine: str | None, str_model: str | None
 ) -> str:
-    """engine:model for a classifier: the configured token, the model it runs."""
+    """engine:model for a classifier: the engine and model it actually runs."""
+    # The built client's own token first: an override can run a different
+    # engine from the one the config names.
     engine: Any = (
-        str_engine
-        or getattr(classifier, "str_engine", None)
+        getattr(classifier, "str_engine", None)
         or getattr(classifier, "PROVIDER_ENGINE_TOKEN", None)
+        or str_engine
     )
     if not engine:
         try:

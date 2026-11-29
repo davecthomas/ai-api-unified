@@ -14,7 +14,10 @@ version lives in `pyproject.toml` (see the README release section).
   known tier. Each takes `engine`, `model`, `base_url`, `timeout_seconds`, and
   `min_confidence`. When none gives a tier, the request goes to
   `default_tier`, as before. A fallback on the same provider as a classifier
-  before it is refused at load. Both `AiRouterCompletions` and
+  before it is refused at load, and one on the provider of the main
+  classifier that actually runs is left out at build. Fallbacks go through
+  the configured-model check, need a `model` except on `openai-decisions`
+  and `jev`, and are not built when classification is turned off. Both `AiRouterCompletions` and
   `AiRouteClassifier` (`AIFactory.get_route_classifier`) use them.
 - `AIRouteDecision.classifier` and the `routed` log name the classifier that
   picked the tier (`engine:model`), or `None` when none did.

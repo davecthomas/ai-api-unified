@@ -74,6 +74,7 @@ from .routing.config_checks import (
     compute_config_id,
     enforce_requirements,
     parse_config_requirements,
+    provider_of,
 )
 from .completions.ai_fallback_cooldown import (
     AIFallbackCooldownPolicy,
@@ -803,7 +804,10 @@ class AIFactory:
             str_classifier_unavailable_reason=str_unavailable,
             cooldown=policy_cooldown,
             classifier_fallbacks=AIFactory._build_classifier_fallbacks(
-                env_settings=env_settings, router_config=router_config, policy=policy
+                env_settings=env_settings,
+                router_config=router_config,
+                policy=policy,
+                main_classifier=classifier,
             ),
         )
         _stamp_identity(router_client)
@@ -870,7 +874,10 @@ class AIFactory:
             config=router_config,
             classifier=classifier,
             classifier_fallbacks=AIFactory._build_classifier_fallbacks(
-                env_settings=env_settings, router_config=router_config, policy=policy
+                env_settings=env_settings,
+                router_config=router_config,
+                policy=policy,
+                main_classifier=classifier,
             ),
             str_classifier_unavailable_reason=str_unavailable,
             config_id=compute_config_id(
@@ -1307,25 +1314,91 @@ class AIFactory:
         env_settings: EnvSettings,
         router_config: AIRouterConfig,
         policy: AIModelPolicy,
+        main_classifier: AIBaseClassifier | None = None,
     ) -> list[tuple[AIRouterClassifierFallback, AIBaseClassifier]]:
         """
         Builds the router's classifier fallbacks, in order.
 
-        A fallback the allow/deny policy denies, or one that cannot be built
-        (no key for its provider, a missing extra), is left out with a
-        warning, so the router still has the rest. Like the main classifier,
-        a fallback never fails the factory call.
+        None are built when classification is turned off (`classifier.engine`
+        or COMPLETIONS_ROUTER_CLASSIFIER set to "none"). A fallback is left
+        out, with a warning, when the allow/deny policy denies it, when the
+        configured-model check finds it missing or unreachable (strict mode
+        raises instead, as for the main classifier), when it is on the same
+        provider as the classifier that actually runs before it, or when it
+        cannot be built. Like the main classifier, a fallback never fails the
+        factory call outside strict mode.
+
+        Args:
+            env_settings: The call's settings.
+            router_config: The router config, whose classifier lists them.
+            policy: The allow/deny policy.
+            main_classifier: The main classifier as built, or None. Its
+                engine is compared with the fallbacks' providers, since an
+                override or the factory's own resolution can put it on a
+                provider the config does not name.
 
         Returns:
             (configured entry, built classifier) for each usable fallback.
+
+        Raises:
+            ValueError: model_check.mode is strict and a fallback model is
+                missing or unreachable.
         """
         list_configured: list[AIRouterClassifierFallback] = (
             list(router_config.classifier.fallbacks)
             if router_config.classifier is not None
             else []
         )
+        if not list_configured:
+            # Early return: nothing configured.
+            return []
+        str_override: str = str(
+            env_settings.get_setting(COMPLETIONS_ROUTER_CLASSIFIER_KEY, "") or ""
+        ).strip()
+        bool_disabled: bool = (
+            str_override.partition(":")[0].strip().lower() == "none"
+            if str_override
+            else (
+                router_config.classifier is not None
+                and router_config.classifier.disabled
+            )
+        )
+        if bool_disabled:
+            _LOGGER.info(
+                "Router classification is off; its %d classifier fallback(s) are "
+                "not built.",
+                len(list_configured),
+            )
+            # Early return: an explicit opt-out covers the fallbacks too.
+            return []
+        str_mode: str = resolve_model_check_mode(
+            env_settings.get_setting(AI_MODEL_CHECK_KEY, "")
+        )
+        checker: AiModelChecker | None = None
+        if str_mode != MODEL_CHECK_MODE_OFF:
+            raw_timeout: object = env_settings.get_setting(
+                AI_MODEL_CHECK_TIMEOUT_SECONDS_KEY, ""
+            )
+            checker = (
+                AiModelChecker(float_timeout_seconds=float(str(raw_timeout)))
+                if str(raw_timeout or "").strip()
+                else AiModelChecker()
+            )
+        credentials: AICredentials | None = _call_scope(env_settings)[1]
+        list_seen_providers: list[tuple[str, str]] = []
+        if main_classifier is not None:
+            str_main_engine: str | None = AIFactory._classifier_engine_token(
+                main_classifier
+            )
+            if str_main_engine:
+                list_seen_providers.append(
+                    (
+                        provider_of(AIFallbackCandidate(engine=str_main_engine)),
+                        f"the main classifier ({str_main_engine})",
+                    )
+                )
         list_built: list[tuple[AIRouterClassifierFallback, AIBaseClassifier]] = []
-        # Loop over the fallbacks in order, keeping each one that builds.
+        # Loop over the fallbacks in order, keeping each one that passes.
         for fallback in list_configured:
             str_denied: str | None = policy.denial_reason(
                 fallback.engine, fallback.model or ""
@@ -1342,21 +1415,60 @@ class AIFactory:
                     },
                 )
                 continue
-            try:
-                list_built.append(
-                    (
-                        fallback,
-                        AIFactory._build_classifier_client(
-                            env_settings=env_settings,
-                            classifier_engine=fallback.engine,
-                            # Blank, not None: None would read the main
-                            # classifier's CLASSIFIER_MODEL_NAME, which names
-                            # another engine's model. Blank is the engine's
-                            # own default.
-                            model_name=fallback.model or "",
-                            base_url=fallback.base_url,
-                        ),
+            str_provider: str = provider_of(
+                AIFallbackCandidate(engine=fallback.engine, base_url=fallback.base_url)
+            )
+            str_clash: str | None = next(
+                (label for seen, label in list_seen_providers if seen == str_provider),
+                None,
+            )
+            if str_clash is not None:
+                _LOGGER.warning(
+                    "Router classifier fallback %s is on provider %r, the same as "
+                    "%s, so one outage would stop both; it will be ignored. Pick a "
+                    "classifier on another provider.",
+                    fallback.label,
+                    str_provider,
+                    str_clash,
+                )
+                continue
+            if checker is not None and fallback.model:
+                candidate = AIFallbackCandidate(
+                    engine=fallback.engine,
+                    model=fallback.model,
+                    base_url=fallback.base_url,
+                )
+                result: AiModelCheckResult = (
+                    checker.check(candidate)
+                    if credentials is None
+                    else checker.check(candidate, credentials)
+                )
+                if not result.keeps_model:
+                    if str_mode == MODEL_CHECK_MODE_STRICT:
+                        raise ValueError(
+                            "model_check.mode=strict: classifier fallback "
+                            f"{fallback.label} is {result.status.value} "
+                            f"({result.detail})."
+                        )
+                    _LOGGER.warning(
+                        "Router classifier fallback %s is %s (%s) and will be "
+                        "ignored.",
+                        fallback.label,
+                        result.status.value,
+                        result.detail,
+                        extra={"ai_model_check_event": "classifier_fallback_pruned"},
                     )
+                    continue
+            try:
+                built: AIBaseClassifier = AIFactory._build_classifier_client(
+                    env_settings=env_settings,
+                    classifier_engine=fallback.engine,
+                    # Blank, not None: None would read the main classifier's
+                    # CLASSIFIER_MODEL_NAME, which names another engine's
+                    # model. A structured-output engine needs a model, which
+                    # the config check requires.
+                    model_name=fallback.model or "",
+                    base_url=fallback.base_url,
                 )
             except (ValueError, AiProviderError) as exception:
                 _LOGGER.warning(
@@ -1366,8 +1478,20 @@ class AIFactory:
                     type(exception).__name__,
                     exception,
                 )
+                continue
+            list_built.append((fallback, built))
+            list_seen_providers.append((str_provider, fallback.label))
         # Normal return with the usable fallbacks.
         return list_built
+
+    @staticmethod
+    def _classifier_engine_token(classifier: AIBaseClassifier) -> str | None:
+        """The engine token a built classifier runs on, or None."""
+        str_engine: object = getattr(classifier, "str_engine", None) or getattr(
+            classifier, "PROVIDER_ENGINE_TOKEN", None
+        )
+        # Normal return with the token, lowercased.
+        return str(str_engine).strip().lower() if str_engine else None
 
     @staticmethod
     def _resolve_router_classifier(

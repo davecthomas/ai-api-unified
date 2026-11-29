@@ -1995,13 +1995,20 @@ outage:
   `default`).
 - **Settings per fallback:** `engine` (required), `model`, `base_url`,
   `timeout_seconds` and `min_confidence`. An unset timeout or threshold
-  takes the main classifier's.
+  takes the main classifier's. `model` is required except on
+  `openai-decisions` and `jev`, which have defaults of their own: the other
+  engines classify through a completions model.
+- **Turned off with the classifier:** `engine: "none"` (or
+  `COMPLETIONS_ROUTER_CLASSIFIER=none`) builds no fallbacks either.
 - **One provider each.** A fallback on the same provider as the main
   classifier, or as a fallback before it, is refused when the config loads,
   since one outage would stop both. `claude` and the Bedrock `anthropic`
   engine count as different providers.
-- **Building:** a fallback the allow/deny list denies, or one that cannot
-  be built (no key, missing extra), is left out with a warning. The rest
+- **Building:** a fallback is left out with a warning when the allow/deny
+  list denies it, the configured-model check finds it missing or
+  unreachable (`strict` mode raises), it is on the same provider as the
+  main classifier that actually runs (after an override or the factory's
+  own resolution), or it cannot be built (no key, missing extra). The rest
   still run.
 - **What it records:** `AIRouteDecision.classifier` and the `routed` log
   name the classifier that picked the tier, as `engine:model`, and are

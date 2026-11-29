@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -348,7 +349,11 @@ class TestConfigCheck:
                     "engine": OPENAI,
                     "fallbacks": [
                         {"engine": "claude", "model": "claude-haiku-5-5"},
-                        {"engine": "google-gemini", "timeout_seconds": 2},
+                        {
+                            "engine": "google-gemini",
+                            "model": "gemini-3.8-flash",
+                            "timeout_seconds": 2,
+                        },
                     ],
                 },
             }
@@ -386,6 +391,12 @@ class TestModelsJson:
 
 
 class TestFactory:
+    @pytest.fixture(autouse=True)
+    def _no_live_probes(self) -> Any:
+        """The model check off unless a test turns it on with a fake probe."""
+        with patch.dict(os.environ, {"AI_MODEL_CHECK": "off"}):
+            yield
+
     def _harness(self, *fallbacks: AIRouterClassifierFallback) -> AIRouterConfig:
         return AIRouterConfig(
             tiers=[
@@ -543,3 +554,116 @@ class TestFactory:
                 ),
             )
         assert constructor.call_args.kwargs["classifier_fallbacks"] == ["sentinel"]
+
+    def _build_all(self, config: AIRouterConfig, **env: str) -> AiRouteClassifier:
+        main = _named(_FakeClassifier("standard"), "gpt-6-luna")
+        main.PROVIDER_ENGINE_TOKEN = OPENAI  # type: ignore[attr-defined]
+        with (
+            patch.dict(os.environ, env),
+            patch.object(AIFactory, "get_ai_classifier_client", return_value=main),
+            patch.object(
+                AIFactory,
+                "_build_classifier_client",
+                side_effect=lambda **kwargs: _named(
+                    _FakeClassifier("complex"), kwargs["model_name"] or "default"
+                ),
+            ),
+        ):
+            return AIFactory.get_route_classifier(router=config)
+
+    def test_classification_turned_off_builds_no_fallbacks(self) -> None:
+        config = AIRouterConfig(
+            tiers=self._harness().tiers,
+            default_tier="standard",
+            classifier=AIRouterClassifierConfig(
+                engine="none",
+                fallbacks=[
+                    AIRouterClassifierFallback(engine=CLAUDE, model="claude-haiku-5-5")
+                ],
+            ),
+        )
+        with patch.object(
+            AIFactory,
+            "_build_classifier_client",
+            side_effect=AssertionError("classification is off"),
+        ):
+            classifier = AIFactory.get_route_classifier(router=config)
+        assert classifier.classifiers == []
+        assert classifier.classify_route(STR_TASK).method == "default"
+
+    def test_the_override_turned_off_builds_no_fallbacks(self) -> None:
+        classifier = self._build_all(
+            self._harness(
+                AIRouterClassifierFallback(engine=CLAUDE, model="claude-haiku-5-5")
+            ),
+            COMPLETIONS_ROUTER_CLASSIFIER="none",
+        )
+        assert "claude:claude-haiku-5-5" not in classifier.classifiers
+
+    def test_a_fallback_on_the_running_main_classifiers_provider_is_left_out(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # The config leaves the main engine to the factory, which resolves it
+        # to openai-decisions, so the config check could not see the clash.
+        config = AIRouterConfig(
+            tiers=self._harness().tiers,
+            default_tier="standard",
+            classifier=AIRouterClassifierConfig(
+                fallbacks=[
+                    AIRouterClassifierFallback(engine="openai", model="gpt-6-luna"),
+                    AIRouterClassifierFallback(engine=CLAUDE, model="claude-haiku-5-5"),
+                ]
+            ),
+        )
+        with caplog.at_level(logging.WARNING):
+            classifier = self._build_all(config)
+        assert classifier.classifiers == [
+            "openai-decisions:gpt-6-luna",
+            "claude:claude-haiku-5-5",
+        ]
+        assert any(
+            "one outage would stop both" in r.getMessage() for r in caplog.records
+        )
+
+    def test_a_missing_fallback_model_is_pruned_and_strict_raises(self) -> None:
+        from ai_api_unified.util.ai_model_checker import AiModelChecker
+        from ai_api_unified.util.ai_model_checker import AiModelCheckStatus as S
+
+        saved = dict(AiModelChecker._DICT_PROBE_BY_ENGINE)
+        AiModelChecker.reset_cache()
+        AiModelChecker.register_probe(
+            CLAUDE,
+            lambda model, base_url, **_: (
+                (S.MISSING, "fake 404") if "gone" in model else (S.AVAILABLE, "ok")
+            ),
+        )
+        try:
+            config = self._harness(
+                AIRouterClassifierFallback(engine=CLAUDE, model="claude-gone-1")
+            )
+            classifier = self._build_all(config, AI_MODEL_CHECK="prune")
+            assert classifier.classifiers == ["openai-decisions:gpt-6-luna"]
+            with pytest.raises(ValueError, match="strict: classifier fallback"):
+                self._build_all(config, AI_MODEL_CHECK="strict")
+        finally:
+            AiModelChecker._DICT_PROBE_BY_ENGINE.clear()
+            AiModelChecker._DICT_PROBE_BY_ENGINE.update(saved)
+            AiModelChecker.reset_cache()
+
+
+class TestCopilotFindings:
+    def test_a_structured_output_fallback_needs_a_model(self) -> None:
+        with pytest.raises(ValueError, match="needs a model"):
+            AIRouterClassifierFallback(engine=CLAUDE)
+        # Native classifiers have defaults of their own.
+        AIRouterClassifierFallback(engine=OPENAI)
+        AIRouterClassifierFallback(engine="jev")
+
+    def test_the_label_names_the_engine_that_runs(self) -> None:
+        from ai_api_unified.completions.ai_router_completions import (
+            classifier_label,
+        )
+
+        structured = _named(_FakeClassifier("easy"), "claude-haiku-5-5")
+        structured.str_engine = CLAUDE  # type: ignore[attr-defined]
+        assert classifier_label(structured, OPENAI, None) == "claude:claude-haiku-5-5"

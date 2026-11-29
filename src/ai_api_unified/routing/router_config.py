@@ -52,6 +52,12 @@ STR_ROUTER_CLASSIFIER_NONE: str = "none"
 
 DEFAULT_ROUTER_CLASSIFIER_TIMEOUT_SECONDS: float = 5.0
 
+# Classification engines with a default model of their own; every other
+# engine classifies through a completions model and needs one named.
+FROZENSET_NATIVE_CLASSIFIER_ENGINES: frozenset[str] = frozenset(
+    {"openai-decisions", "jev"}
+)
+
 
 class AIRouterTier(BaseModel):
     """
@@ -177,6 +183,26 @@ class AIRouterClassifierFallback(BaseModel):
             )
         # Normal return with the normalized token.
         return str_engine
+
+    @model_validator(mode="after")
+    def _model_for_structured_engines(self) -> "AIRouterClassifierFallback":
+        """
+        Requires a model on an engine that classifies through a completions
+        model. Without one that engine would run the process's
+        COMPLETIONS_MODEL_NAME, which usually names another provider's model.
+        """
+        if (
+            self.engine not in FROZENSET_NATIVE_CLASSIFIER_ENGINES
+            and not (self.model or "").strip()
+        ):
+            raise ValueError(
+                f"Classifier fallback {self.engine!r} needs a model: it classifies "
+                "through a completions model, and without one it would use "
+                "COMPLETIONS_MODEL_NAME. Set `model`, for example "
+                "claude-haiku-5-5 for claude."
+            )
+        # Normal return with the checked entry.
+        return self
 
     @property
     def label(self) -> str:
