@@ -118,6 +118,9 @@ LIST_MODELS_FAILURE_TTL_SECONDS: float = 60.0
 #  - Gemini 2.5 Flash-Lite: $0.10 / 1M input tokens → 0.00010 / 1k
 # Context window and status only. Pricing now lives in the pricing registry
 # (single source of truth); lifecycle (deprecated/retired) is enforced there.
+# Context window assumed for a model GEMINI_MODEL_SPECS does not list.
+UNLISTED_MODEL_CONTEXT_TOKENS: int = 128_000
+
 GEMINI_MODEL_SPECS: dict[str, dict[str, Any]] = {
     # Gemini 4 (GA Oct-Nov 2026): Carbon is the top reasoning tier, Argon the
     # efficient reasoning tier, Hydrogen the Flash-equivalent. One 1,048,576
@@ -225,14 +228,16 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         # retired model fails fast instead of being silently swapped.
         enforce_model_lifecycle(PROVIDER_GOOGLE, self.completions_model)
 
-        # Fallback to a known working model if the specified one isn't available
+        # A model the catalog does not list is sent as given, as the OpenAI
+        # and Claude engines do, with a conservative context window. Gemini
+        # answers an id it does not serve with an error the caller sees.
         if self.completions_model not in GEMINI_MODEL_SPECS:
-            _LOGGER.warning(
-                "Model %s not in known specs, falling back to %s",
+            _LOGGER.info(
+                "Model %s is not in the Gemini catalog; sending it as given "
+                "with a %d-token context window.",
                 self.completions_model,
-                DEFAULT_FALLBACK_MODEL,
+                UNLISTED_MODEL_CONTEXT_TOKENS,
             )
-            self.completions_model = DEFAULT_FALLBACK_MODEL
 
         AIBaseCompletions.__init__(self, model=self.completions_model, **kwargs)
 
@@ -410,9 +415,15 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
     @property
     def max_context_tokens(self) -> int:
         """Return the maximum context window size for the current model."""
-        return GEMINI_MODEL_SPECS.get(
-            self.completions_model, GEMINI_MODEL_SPECS[DEFAULT_FALLBACK_MODEL]
-        )["max_context_tokens"]
+        dict_spec: dict[str, Any] | None = GEMINI_MODEL_SPECS.get(
+            self.completions_model
+        )
+        # Normal return: the cataloged window, or the conservative default.
+        return (
+            int(dict_spec["max_context_tokens"])
+            if dict_spec is not None
+            else UNLISTED_MODEL_CONTEXT_TOKENS
+        )
 
     def send_prompt(
         self,

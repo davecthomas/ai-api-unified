@@ -968,7 +968,9 @@ class AIEmbeddingsCapabilitiesBase(BaseModel):
     max_images_per_request: int | None = None
     max_video_seconds: int | None = None
     max_audio_seconds: int | None = None
-    supports_async: bool = False
+    # Every embeddings engine offers the async variants: an engine without a
+    # native async client runs its synchronous call on a worker thread.
+    supports_async: bool = True
     pricing: AIModelPricing | None = None
 
 
@@ -2267,8 +2269,9 @@ class AIBaseEmbeddings(AIBase):
         self, text: str, *, input_type: str | None = None
     ) -> dict[str, Any]:
         """
-        Async variant of generate_embeddings for engines whose SDK has an
-        async client.
+        Async variant of generate_embeddings. Engines with a native async
+        client override the provider hook; the rest run the synchronous call
+        on a worker thread.
 
         Raises:
             AiProviderCapabilityUnsupportedError: When the configured model
@@ -2285,10 +2288,12 @@ class AIBaseEmbeddings(AIBase):
         """
         Provider hook for async single-text embedding generation.
 
-        The base implementation raises: a provider whose capabilities declare
-        async support must implement this hook.
+        The base implementation runs generate_embeddings on a worker thread.
         """
-        self._raise_capability_unsupported("async embeddings")
+        # Normal return with the embedding.
+        return await asyncio.to_thread(
+            self.generate_embeddings, text, input_type=input_type
+        )
 
     async def agenerate_embeddings_batch(
         self, texts: list[str], *, input_type: str | None = None
@@ -2313,10 +2318,13 @@ class AIBaseEmbeddings(AIBase):
         """
         Provider hook for async batch embedding generation.
 
-        The base implementation raises: a provider whose capabilities declare
-        async support must implement this hook.
+        The base implementation runs generate_embeddings_batch on a worker
+        thread.
         """
-        self._raise_capability_unsupported("async embeddings")
+        # Normal return with the embeddings.
+        return await asyncio.to_thread(
+            self.generate_embeddings_batch, texts, input_type=input_type
+        )
 
     def generate_embeddings_multimodal(
         self,

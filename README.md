@@ -1,4 +1,4 @@
-# ai-api-unified 3.33.0
+# ai-api-unified 3.34.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -493,18 +493,21 @@ text = client.send_prompt(
 All three parameters map to native provider fields on the `claude`,
 `openai`, `openai-responses`, `openai-compatible`, and `google-gemini`
 engines. Bedrock-routed
-engines map `system_prompt` and `max_response_tokens` but raise
-`AiProviderCapabilityUnsupportedError` for `request_timeout_seconds` (boto3
-has no per-call timeout). See the support matrix below.
+engines map `system_prompt` and `max_response_tokens`. boto3 has no per-call
+timeout, so a `request_timeout_seconds` call runs on a runtime client built
+with that botocore `read_timeout`, kept for reuse (up to eight distinct
+timeouts). An engine built with a caller-supplied `bedrock_client` cannot be
+rebuilt that way and raises `AiProviderCapabilityUnsupportedError` for the
+parameter. See the support matrix below.
 
 #### Feature support by engine
 
 | Feature | `claude` | `openai` | `openai-responses` | `openai-compatible` | `google-gemini` | Bedrock-routed |
 |---|---|---|---|---|---|---|
-| `send_prompt` extended params | yes | yes | yes | yes | yes | partial (no per-call timeout) |
+| `send_prompt` extended params | yes | yes | yes | yes | yes | yes (timeout through a per-timeout client) |
 | `send_structured_output` | yes | yes | yes | yes (`json_schema` or `json_object` mode) | yes | per-model: Claude 4.5 and Opus 4.6, DeepSeek V3.2, Qwen3, GLM |
 | `send_conversation` tool loop | yes | yes | yes | yes | yes | Nova, Claude, DeepSeek V3.2, Qwen3, GLM (not DeepSeek R1) |
-| Async variants (`asend_*`) | yes | yes | yes | yes | yes | no (boto3 has no official async client) |
+| Async variants (`asend_*`) | yes | yes | yes | yes | yes | yes (the boto3 call runs on a worker thread) |
 | `retry_policy` / `AiProviderRequestError` | yes | yes | yes | yes | yes | yes (engine loop; SDK retries via `AWS_MAX_ATTEMPTS`) |
 
 Unsupported combinations raise the typed `AiProviderCapabilityUnsupportedError`
@@ -739,8 +742,8 @@ same signatures: `asend_prompt`, `asend_structured_output`, and
 `asend_conversation`. Support is declared via `capabilities.supports_async`:
 `claude` (lazy `AsyncAnthropic`), `openai`, `openai-responses`, and
 `openai-compatible` (lazy `AsyncOpenAI`), and `google-gemini` (`client.aio`)
-implement all three;
-Bedrock does not (boto3 has no official async client). Gemini async calls
+implement all three; Bedrock implements them by running the synchronous
+boto3 call on a worker thread, since boto3 has no async client. Gemini async calls
 run a single attempt — the engine backoff loop is synchronous — so pair them
 with caller-owned backoff on `AiProviderRequestError`. Sync methods are
 unchanged.
@@ -1204,9 +1207,9 @@ Anthropic serves none.
   the `voyage` engine forwards it to the API; other engines ignore it.
 - Batching: `generate_embeddings_batch(texts)` accepts any list length; the
   `voyage` engine chunks internally at the provider's 128-text request cap.
-- Async: `agenerate_embeddings` / `agenerate_embeddings_batch` on engines
-  whose capabilities declare `supports_async` (currently `voyage`); others
-  raise `AiProviderCapabilityUnsupportedError`.
+- Async: `agenerate_embeddings` / `agenerate_embeddings_batch` on every
+  engine. `voyage` uses its native async client; `openai`, `google-gemini`,
+  and `titan` run the synchronous call on a worker thread.
 - The `voyage` engine honors `retry_policy="none"` (constructor or
   `completions.retry_policy`) and wraps provider failures in
   `AiProviderRequestError` carrying `status_code`, matching the completions
@@ -1649,9 +1652,9 @@ that hangs under load as an outage. It only helps with a short deadline:
 set `request_timeout_seconds` on the call and `retry_policy="none"`, since
 the Anthropic and OpenAI SDKs default to a 600-second timeout and retry a
 timeout twice before the error reaches the fallback layer. The worst case
-for one call is then the sum of the deadlines across the chain. Bedrock has
-no per-call timeout, so its `TIMEOUT` comes from the botocore `read_timeout`
-configured at client construction.
+for one call is then the sum of the deadlines across the chain. On Bedrock
+the deadline becomes the botocore `read_timeout` of a runtime client built
+for that timeout.
 
 `QUOTA_EXHAUSTED` and `AUTH_REJECTED` are usually account-level failures:
 every model on that provider's account fails the same way; the client skips
@@ -2615,9 +2618,10 @@ behind the newest cataloged model. Gemini images generate through
 on Gemini images applies only in Vertex AI mode; the Gemini Developer API
 rejects it.
 
-An uncataloged model name passes through to the provider on the OpenAI and
-Claude engines (with a conservative default context window); the
-`google-gemini` engine falls back to its default model and logs a warning.
+An uncataloged model name passes through to the provider on the OpenAI,
+Claude, and `google-gemini` engines, with a conservative default context
+window (128K tokens on Gemini). A name the provider does not serve fails
+with the provider's error.
 Deprecated models warn once per process with a sunset date and replacement;
 retired models fail fast (see the pricing registry).
 

@@ -150,7 +150,7 @@ class TestRequirements:
         )
         assert problems == [
             "route easy: primary bedrock:amazon.nova-lite-v1:0 lacks "
-            "structured_output, async"
+            "structured_output"
         ]
 
     def test_unknown_engine_or_default_model_is_not_a_failure(

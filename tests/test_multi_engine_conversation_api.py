@@ -917,23 +917,74 @@ class TestBedrockConversation:
             GRAPH_SCHEMA
         )
 
-    def test_timeout_and_async_stay_unimplemented(self):
+    def test_per_call_timeout_uses_a_client_with_that_read_timeout(self):
         client = _build_bedrock_client()
+        timeout_client = Mock()
+        timeout_client.converse.return_value = _converse_response([{"text": "ok"}])
+        client._create_runtime_client = Mock(return_value=timeout_client)
+        for _ in range(2):
+            client.send_conversation(
+                "sys",
+                [{"role": "user", "content": [{"text": "hi"}]}],
+                request_timeout_seconds=5.0,
+            )
+        # One client per distinct timeout, reused, and the engine's own
+        # client is not called.
+        client._create_runtime_client.assert_called_once()
+        config = client._create_runtime_client.call_args.kwargs["config"]
+        assert config.read_timeout == 5.0
+        assert timeout_client.converse.call_count == 2
+        client.client.converse.assert_not_called()
+
+    def test_timeout_clients_are_bounded(self):
+        client = _build_bedrock_client()
+        client._create_runtime_client = Mock(side_effect=lambda config: Mock())
+        for int_seconds in range(1, client.INT_MAX_TIMEOUT_CLIENTS + 3):
+            client._client_for_call(float(int_seconds))
+        assert len(client._dict_timeout_clients) == client.INT_MAX_TIMEOUT_CLIENTS
+
+    def test_timeout_on_an_injected_client_raises(self):
+        client = AiBedrockCompletions(
+            model="amazon.nova-lite-v1:0", bedrock_client=Mock()
+        )
         with pytest.raises(
-            AiProviderCapabilityUnsupportedError, match="request_timeout_seconds"
+            AiProviderCapabilityUnsupportedError, match="bedrock_client"
         ):
             client.send_conversation(
                 "sys",
                 [{"role": "user", "content": [{"text": "hi"}]}],
                 request_timeout_seconds=5.0,
             )
-        assert client.capabilities.supports_async is False
+
+    def test_non_positive_timeout_is_rejected(self):
+        client = _build_bedrock_client()
+        with pytest.raises(ValueError, match="positive"):
+            client._client_for_call(0)
 
     @pytest.mark.asyncio
-    async def test_async_gate_raises(self):
+    async def test_async_prompt_runs_on_a_worker_thread(self):
+        import threading
+
         client = _build_bedrock_client()
-        with pytest.raises(AiProviderCapabilityUnsupportedError):
-            await client.asend_prompt("hi")
+        list_threads: list[int] = []
+
+        def _converse(**_kwargs):
+            list_threads.append(threading.get_ident())
+            return _converse_response([{"text": "hello"}])
+
+        client.client.converse.side_effect = _converse
+        assert client.capabilities.supports_async is True
+        assert await client.asend_prompt("hi") == "hello"
+        assert list_threads and list_threads[0] != threading.get_ident()
+
+    @pytest.mark.asyncio
+    async def test_async_conversation_turn(self):
+        client = _build_bedrock_client()
+        client.client.converse.return_value = _converse_response([{"text": "done"}])
+        turn = await client.asend_conversation(
+            "sys", [{"role": "user", "content": [{"text": "hi"}]}]
+        )
+        assert turn.text == "done"
 
     def test_client_error_wrapped_with_status(self):
         from botocore.exceptions import ClientError as BotoClientError

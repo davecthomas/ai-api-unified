@@ -85,14 +85,20 @@ class AIBedrockBase(AIBase):
             else self._create_runtime_client()
         )
 
-    def _create_runtime_client(self) -> Any:
+    def _create_runtime_client(self, config: Any | None = None) -> Any:
         """
         Instantiate the Bedrock runtime client using boto3.
+
+        Args:
+            config: Optional botocore Config, for example one carrying the
+                read_timeout of a per-call timeout client.
         """
+        dict_kwargs: dict[str, Any] = {} if config is None else {"config": config}
         try:
             return boto3.client(
                 service_name="bedrock-runtime",
                 region_name=self.region,
+                **dict_kwargs,
             )
         except Exception as client_error:  # pragma: no cover - network side effects
             raise RuntimeError(
