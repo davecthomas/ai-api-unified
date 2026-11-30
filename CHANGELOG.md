@@ -4,6 +4,37 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.34.0
+
+### Added
+
+- Async on Bedrock completions. `asend_prompt`, `asend_structured_output`,
+  and `asend_conversation` (and the `asend_prompt_with_result` envelope)
+  work on the `bedrock` engine; boto3 has no async client, so each runs the
+  synchronous call on a worker thread. `capabilities.supports_async` is now
+  `True` for Bedrock models, so an async fallback chain or router tier no
+  longer skips them, and `completions.require` with `async` accepts them.
+- Per-call timeouts on Bedrock. `request_timeout_seconds` on `send_prompt`,
+  `send_structured_output`, and `send_conversation` runs the call on a
+  runtime client built with that botocore `read_timeout`. Each distinct
+  timeout gets one client, kept for reuse, at most eight per engine. An
+  engine built with a caller-supplied `bedrock_client` still raises
+  `AiProviderCapabilityUnsupportedError` for the parameter.
+- Async embeddings on every engine. `agenerate_embeddings` and
+  `agenerate_embeddings_batch` work on `openai`, `google-gemini`, and
+  `titan`, running the synchronous call on a worker thread; `voyage` keeps
+  its native async client. `AIEmbeddingsCapabilitiesBase.supports_async`
+  now defaults to `True`.
+
+### Changed
+
+- The `google-gemini` completions engine sends a model the catalog does not
+  list as given, as the OpenAI and Claude engines do, with a conservative
+  128K-token context window. Before, it replaced the model with
+  `gemini-3.8-flash` and logged a warning, so a typo or a new model id was
+  answered by another model. A name Gemini does not serve now fails with
+  Gemini's error.
+
 ## 3.33.0
 
 ### Added

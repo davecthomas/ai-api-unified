@@ -1,8 +1,11 @@
 # ai_bedrock_completions.py
 
+import asyncio
 import itertools
 import json
 import logging
+import threading
+from collections import OrderedDict
 from collections.abc import Iterator
 from typing import Any, ClassVar, Type
 
@@ -40,6 +43,7 @@ from ..ai_base import (
     normalize_retry_policy,
     resolve_retry_policy,
 )
+from botocore.config import Config
 from botocore.exceptions import ReadTimeoutError
 
 from ..ai_bedrock_base import AIBedrockBase, BotoCoreError, ClientError
@@ -183,8 +187,8 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         normalized_name: str = model_name.strip().lower()
         # Tool use and structured output are per-model on Bedrock: toolConfig
         # is mapped for Nova and Claude families; outputConfig structured
-        # output only for the models AWS supports. Async stays False — boto3
-        # has no official async client.
+        # output only for the models AWS supports. boto3 has no async client,
+        # so the async variants run the synchronous call on a worker thread.
         bool_supports_tool_use: bool = any(
             marker in normalized_name for marker in cls.TUPLE_TOOL_USE_MODEL_MARKERS
         )
@@ -214,6 +218,7 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
             ),
             supported_data_types=list_data_types,
             supports_streaming=True,
+            supports_async=True,
             supports_token_counting=not bool_open_weight,
             supports_tool_use=bool_supports_tool_use,
             supports_structured_output=bool_supports_structured_output,
@@ -272,6 +277,11 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         )
         AIBedrockBase.__init__(self, model=resolved_model, **kwargs)
         AIBaseCompletions.__init__(self, model=resolved_model, **kwargs)
+        # A caller-supplied client cannot be rebuilt with another timeout.
+        self._bool_injected_client: bool = kwargs.get("bedrock_client") is not None
+        # Runtime clients per per-call timeout; see _client_for_call.
+        self._dict_timeout_clients: OrderedDict[float, Any] = OrderedDict()
+        self._lock_timeout_clients: threading.Lock = threading.Lock()
         # Reuse the existing retry schedule from the base but allow overrides via kwargs
         custom_backoff: list[float] | None = kwargs.get("backoff_delays")
         if custom_backoff is not None:
@@ -853,9 +863,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         other_params: AICompletionsPromptParamsBase | None = None,
     ) -> str:
-        # boto3 has no per-call timeout; that parameter stays unimplemented on
-        # this engine and raises the typed capability error when supplied.
-        self._reject_bedrock_timeout(request_timeout_seconds)
+        call_client: Any = self._client_for_call(request_timeout_seconds)
         prompt = self.pii_middleware.process_input(prompt)
         # AWS Bedrock expects messages in this format for the Converse API
         user_content: list[dict[str, Any]] = self._build_user_content(
@@ -894,7 +902,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             # Loop through Bedrock text retries while preserving existing backoff behavior.
             for attempt, delay in enumerate(self.backoff_delays, start=1):
                 try:
-                    response = self.client.converse(
+                    response = call_client.converse(
                         modelId=self.model,
                         messages=messages,
                         system=self._build_converse_system(
@@ -1453,8 +1461,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         return raw_json
 
     # ── Conversation and structured output (Converse API, 2.15.0) ───────────
-    # Async variants and per-call timeouts stay unimplemented on this engine:
-    # boto3 has no official async client and no per-call timeout override.
+    # boto3 has no async client and no per-call timeout override. The async
+    # variants run the synchronous call on a worker thread, and a per-call
+    # timeout uses a runtime client built with that read timeout.
 
     DICT_FINISH_REASON_MAP: ClassVar[dict[str, AIFinishReason]] = {
         "end_turn": AIFinishReason.COMPLETE,
@@ -1467,17 +1476,130 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
 
     PROVIDER_ENGINE_TOKEN: ClassVar[str] = "bedrock"
 
-    def _reject_bedrock_timeout(self, request_timeout_seconds: float | None) -> None:
+    # Distinct per-call timeouts whose clients are kept; the oldest is dropped.
+    INT_MAX_TIMEOUT_CLIENTS: ClassVar[int] = 8
+
+    def _client_for_call(self, request_timeout_seconds: float | None) -> Any:
         """
-        Rejects per-call timeouts, which boto3 does not support.
+        The runtime client for one call: the engine's own client, or one
+        built with the call's timeout as its botocore read timeout.
+
+        boto3 has no per-call timeout, so each distinct timeout gets its own
+        client, kept for reuse (at most INT_MAX_TIMEOUT_CLIENTS of them).
+
+        Raises:
+            ValueError: The timeout is not positive.
+            AiProviderCapabilityUnsupportedError: The engine was built with a
+                caller-supplied bedrock_client, which cannot be rebuilt with
+                another timeout.
         """
         if request_timeout_seconds is None:
-            # Normal return because no unsupported parameter was supplied.
-            return None
-        raise AiProviderCapabilityUnsupportedError(
-            f"{type(self).__name__} model '{self.model_name}' does not support "
-            "request_timeout_seconds: boto3 has no per-call timeout. Configure "
-            "botocore read_timeout at client construction instead."
+            # Normal return with the engine's own client.
+            return self.client
+        float_timeout: float = float(request_timeout_seconds)
+        if float_timeout <= 0:
+            raise ValueError("request_timeout_seconds must be positive.")
+        if getattr(self, "_bool_injected_client", False):
+            raise AiProviderCapabilityUnsupportedError(
+                f"{type(self).__name__} model '{self.model_name}' was built with "
+                "a caller-supplied bedrock_client, which cannot take a per-call "
+                "timeout. Configure botocore read_timeout on that client, or "
+                "build the engine without bedrock_client."
+            )
+        dict_clients: OrderedDict[float, Any] | None = getattr(
+            self, "_dict_timeout_clients", None
+        )
+        if dict_clients is None:
+            # An instance built without __init__ (tests) starts its cache here.
+            dict_clients = self._dict_timeout_clients = OrderedDict()
+            self._lock_timeout_clients = threading.Lock()
+        with self._lock_timeout_clients:
+            client: Any = dict_clients.get(float_timeout)
+            if client is None:
+                client = self._create_runtime_client(
+                    config=Config(
+                        read_timeout=float_timeout,
+                        connect_timeout=min(float_timeout, 60.0),
+                    )
+                )
+                dict_clients[float_timeout] = client
+                while len(dict_clients) > self.INT_MAX_TIMEOUT_CLIENTS:
+                    dict_clients.popitem(last=False)
+            else:
+                dict_clients.move_to_end(float_timeout)
+        # Normal return with the timeout's client.
+        return client
+
+    async def _asend_prompt_provider(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        other_params: AICompletionsPromptParamsBase | None,
+    ) -> str:
+        """Async twin of send_prompt; runs the boto3 call on a worker thread."""
+        # Normal return with the response text.
+        return await asyncio.to_thread(
+            self.send_prompt,
+            prompt,
+            system_prompt=system_prompt,
+            max_response_tokens=max_response_tokens,
+            request_timeout_seconds=request_timeout_seconds,
+            other_params=other_params,
+        )
+
+    async def _asend_structured_output_provider(
+        self,
+        *,
+        response_schema: dict[str, Any],
+        system_prompt: str | None,
+        prompt: str | None,
+        messages: list[dict[str, Any]] | None,
+        max_response_tokens: int,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None = None,
+    ) -> AIStructuredOutputResult:
+        """Async twin of the structured-output hook, on a worker thread."""
+        # Normal return with the structured result.
+        return await asyncio.to_thread(
+            self._send_structured_output_provider,
+            response_schema=response_schema,
+            system_prompt=system_prompt,
+            prompt=prompt,
+            messages=messages,
+            max_response_tokens=max_response_tokens,
+            request_timeout_seconds=request_timeout_seconds,
+            provider_options=provider_options,
+            prompt_cache=prompt_cache,
+        )
+
+    async def _asend_conversation_provider(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[AITool],
+        tool_choice: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None = None,
+    ) -> AITurnResult:
+        """Async twin of the conversation hook, on a worker thread."""
+        # Normal return with the turn.
+        return await asyncio.to_thread(
+            self._send_conversation_provider,
+            system_prompt=system_prompt,
+            messages=messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            max_response_tokens=max_response_tokens,
+            request_timeout_seconds=request_timeout_seconds,
+            provider_options=provider_options,
+            prompt_cache=prompt_cache,
         )
 
     def _raise_request_error(self, exception: Exception) -> None:
@@ -1801,7 +1923,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         """
         Sends one conversation turn via the Converse API with toolConfig.
         """
-        self._reject_bedrock_timeout(request_timeout_seconds)
+        call_client: Any = self._client_for_call(request_timeout_seconds)
         if tool_choice is not None and any(
             marker in self.model.lower()
             for marker in AICompletionsCapabilitiesBedrock.TUPLE_NO_FORCED_TOOL_CHOICE_MODEL_MARKERS
@@ -1847,7 +1969,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
 
         def _execute_turn() -> AiApiObservedCompletionsResultModel[AITurnResult]:
             dict_response: dict[str, Any] = self._execute_converse_with_retries(
-                lambda: self.client.converse(**dict_request_kwargs),
+                lambda: call_client.converse(**dict_request_kwargs),
                 retry_override=str_retry_override,
             )
             # Normal return with the observed conversation turn.
@@ -2161,7 +2283,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         Reachable only on models whose capabilities flag structured-output
         support (AWS's supported-model list; see the capabilities class).
         """
-        self._reject_bedrock_timeout(request_timeout_seconds)
+        call_client: Any = self._client_for_call(request_timeout_seconds)
         dict_merge_options, str_retry_override = self._split_provider_options(
             provider_options
         )
@@ -2215,7 +2337,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             AiApiObservedCompletionsResultModel[AIStructuredOutputResult]
         ):
             dict_response: dict[str, Any] = self._execute_converse_with_retries(
-                lambda: self.client.converse(**dict_request_kwargs),
+                lambda: call_client.converse(**dict_request_kwargs),
                 retry_override=str_retry_override,
             )
             str_stop_reason: str = str(

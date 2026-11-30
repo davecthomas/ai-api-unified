@@ -17,7 +17,6 @@ import pytest
 
 from ai_api_unified.ai_base import AIBaseEmbeddings
 from ai_api_unified.ai_provider_exceptions import (
-    AiProviderCapabilityUnsupportedError,
     AiProviderDependencyUnavailableError,
     AiProviderRequestError,
 )
@@ -200,21 +199,30 @@ class TestAsync:
         assert async_client.embed.call_count == 2
 
     @pytest.mark.asyncio
-    async def test_async_gate_on_engines_without_support(self):
+    async def test_engines_without_an_async_client_run_on_a_worker_thread(self):
+        import threading
+
+        list_threads: list[int] = []
+
         class _SyncOnlyEmbeddings(AIBaseEmbeddings):
             @property
             def list_model_names(self) -> list[str]:
                 return ["sync-only"]
 
             def generate_embeddings(self, text, *, input_type=None):
-                return {}
+                list_threads.append(threading.get_ident())
+                return {"embedding": [1.0], "input_type": input_type}
 
             def generate_embeddings_batch(self, texts, *, input_type=None):
-                return []
+                list_threads.append(threading.get_ident())
+                return [{"embedding": [1.0]} for _ in texts]
 
         sync_only = _SyncOnlyEmbeddings(model="sync-only", dimensions=3)
-        with pytest.raises(AiProviderCapabilityUnsupportedError):
-            await sync_only.agenerate_embeddings("hello")
+        assert sync_only.capabilities.supports_async is True
+        single = await sync_only.agenerate_embeddings("hello", input_type="query")
+        assert single == {"embedding": [1.0], "input_type": "query"}
+        assert len(await sync_only.agenerate_embeddings_batch(["a", "b"])) == 2
+        assert all(ident != threading.get_ident() for ident in list_threads)
 
 
 class TestErrorsAndRetries:

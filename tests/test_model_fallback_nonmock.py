@@ -7,9 +7,8 @@ id on the primary, so the chain here starts on a Claude model that does not
 exist, turns on MODEL_UNAVAILABLE (off by default), and expects OpenAI to
 serve the call. That exercises the engine's live error classification, the
 lazy build of the fallback through the factory, and a real second request.
-Claude is the primary because the Anthropic engine sends the model id as
-given; the Gemini engine replaces an unknown id with its default model, so
-it cannot produce this failure.
+Claude is the primary here; since 3.34.0 the Gemini engine also sends an
+unknown model id as given.
 
 Run with:
 

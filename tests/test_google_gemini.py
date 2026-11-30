@@ -305,6 +305,34 @@ class TestGoogleGeminiModules:
                     assert hasattr(client, "generate_embeddings")
                     assert hasattr(client, "generate_embeddings_batch")
 
+    def test_unlisted_gemini_model_is_sent_as_given(self):
+        """A model the catalog does not list keeps its id (3.34.0)."""
+        completions_module = _import_google_gemini_completions_module()
+        with (
+            patch.object(completions_module, "genai") as mock_genai,
+            patch.object(completions_module, "gerr"),
+            patch.object(completions_module, "EnvSettings") as mock_env,
+        ):
+            mock_env_instance = Mock()
+            mock_env_instance.get_setting.side_effect = lambda key, default: default
+            mock_env.return_value = mock_env_instance
+            mock_genai.Client.return_value = Mock()
+            mock_genai.types = Mock()
+
+            from ai_api_unified.completions.ai_google_gemini_completions import (
+                GEMINI_MODEL_SPECS,
+                UNLISTED_MODEL_CONTEXT_TOKENS,
+                GoogleGeminiCompletions,
+            )
+
+            str_unlisted: str = "gemini-9-preview-unlisted"
+            assert str_unlisted not in GEMINI_MODEL_SPECS
+            client = GoogleGeminiCompletions(model=str_unlisted)
+
+            assert client.completions_model == str_unlisted
+            assert client.model_name == str_unlisted
+            assert client.max_context_tokens == UNLISTED_MODEL_CONTEXT_TOKENS
+
     def test_gemini_completions_module_structure(self):
         """Test that Google Gemini completions module has expected structure."""
         completions_module = _import_google_gemini_completions_module()
