@@ -27,6 +27,7 @@ from ai_api_unified.ai_provider_exceptions import (
     classify_fallback_reason_by_status,
 )
 from ai_api_unified.util.env_settings import EnvSettings
+from ai_api_unified.util.log_safety import describe_exception
 
 GOOGLE_BASE_URL_OVERRIDE_SETTING: str = "GOOGLE_GEMINI_BASE_URL_OVERRIDE"
 GOOGLE_CREDENTIALS_FILE_SETTING: str = "GOOGLE_APPLICATION_CREDENTIALS"
@@ -581,7 +582,7 @@ class AIGoogleBase:
                     "%s retries exhausted after %d attempts: %s",
                     exhaustion_context,
                     effective_max_retries,
-                    exception,
+                    describe_exception(exception),
                 )
                 raise RuntimeError(
                     f"{exhaustion_context} retries exhausted after {effective_max_retries} attempts: {exception}"
@@ -598,7 +599,7 @@ class AIGoogleBase:
                 warning_context,
                 attempt_index + 1,
                 effective_max_retries,
-                exception,
+                describe_exception(exception),
                 sleep_seconds,
             )
             time.sleep(sleep_seconds)
@@ -619,7 +620,7 @@ class AIGoogleBase:
                 _LOGGER.error(
                     "Non-retryable Google API error%s: %s",
                     f" ({status_code})" if status_code is not None else "",
-                    exc,
+                    describe_exception(exc),
                 )
                 raise RuntimeError(
                     f"Google API error{f' ({status_code})' if status_code is not None else ''}: {exc}"
@@ -650,7 +651,7 @@ class AIGoogleBase:
                 if status_code == 403:
                     _LOGGER.error(
                         "Google access forbidden (403): %s. Check IAM permissions and that the relevant API is enabled.",
-                        api_error,
+                        describe_exception(api_error),
                     )
                     raise RuntimeError(
                         "Access forbidden (403) when calling Google API. Verify IAM permissions and API enablement."
@@ -671,7 +672,7 @@ class AIGoogleBase:
                 _LOGGER.error(
                     "Non-retryable Google API error%s: %s",
                     f" ({status_code})" if status_code is not None else "",
-                    api_error,
+                    describe_exception(api_error),
                 )
                 raise RuntimeError(
                     f"Google API error{f' ({status_code})' if status_code is not None else ''}: {api_error}"
@@ -691,7 +692,7 @@ class AIGoogleBase:
                 if status_code == 403:
                     _LOGGER.error(
                         "Google Gemini access forbidden (403): %s. Possibly due to the Vertex AI API not being enabled or insufficient IAM permissions.",
-                        gemini_error,
+                        describe_exception(gemini_error),
                     )
                     raise RuntimeError(
                         "Access forbidden (403) when calling Google Gemini. Verify IAM permissions and API enablement."
@@ -720,7 +721,7 @@ class AIGoogleBase:
                 _LOGGER.error(
                     "Non-retryable Google Gemini error%s: %s%s",
                     f" ({status_code})" if status_code is not None else "",
-                    gemini_error,
+                    describe_exception(gemini_error),
                     str_hint,
                 )
                 raise RuntimeError(
@@ -750,7 +751,7 @@ class AIGoogleBase:
                 _LOGGER.error(
                     "Non-retryable Google Gemini API error%s: %s",
                     f" ({status_code_api})" if status_code_api is not None else "",
-                    gemini_api_error,
+                    describe_exception(gemini_api_error),
                 )
                 raise RuntimeError(
                     f"Google Gemini API error{f' ({status_code_api})' if status_code_api is not None else ''}: {gemini_api_error}"
@@ -758,7 +759,10 @@ class AIGoogleBase:
 
             # --- Anything else: non-retryable ---
             except Exception as unexpected:
-                _LOGGER.error("Unexpected non-retryable error: %s", unexpected)
+                _LOGGER.error(
+                    "Unexpected non-retryable error: %s",
+                    describe_exception(unexpected),
+                )
                 raise
 
     @staticmethod

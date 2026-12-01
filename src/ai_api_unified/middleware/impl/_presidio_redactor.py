@@ -34,6 +34,7 @@ from .custom_recognizer_factory import (
 )
 from .presidio_log_control import configure_presidio_log_noise_filter
 from ..redaction_exceptions import PiiRedactionRuntimeError
+from ...util.log_safety import describe_exception
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -1327,7 +1328,7 @@ class PiiRedactor(BaseRedactorLayer):
                 usaddress.parse(str_text)
             )
         except Exception as exception:
-            logger.debug("usaddress parse failed with exception: %s", exception)
+            logger.debug("usaddress parse failed: %s", describe_exception(exception))
             # Early return because token parsing failed.
             return []
 
@@ -1811,7 +1812,9 @@ class PiiRedactor(BaseRedactorLayer):
             return redaction_result
 
         except Exception as exception:
-            logger.exception(REDACTION_RUNTIME_ERROR_MESSAGE)
+            logger.error(
+                "%s %s", REDACTION_RUNTIME_ERROR_MESSAGE, describe_exception(exception)
+            )
             raise PiiRedactionRuntimeError(
                 REDACTION_RUNTIME_ERROR_MESSAGE
             ) from exception

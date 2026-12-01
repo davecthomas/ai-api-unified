@@ -30,6 +30,9 @@ from .ai_voice_base import (
 from .audio_models import AudioFormat
 from ..util import is_hex_enabled
 from ..util.env_settings import EnvSettings
+from ..util.log_safety import describe_exception
+
+_LOGGER: logging.Logger = logging.getLogger(__name__)
 
 
 class AIVoiceSelectionOpenAI(AIVoiceSelectionBase):
@@ -361,15 +364,17 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             # Normal return with the provider audio bytes for the completed synthesis request.
             return response_content
         except OpenAIError as error:
-            logging.error(
+            _LOGGER.error(
                 "OpenAI TTS API error: model=%s voice=%s error=%s",
                 model_id,
                 voice.voice_id,
-                error,
+                describe_exception(error),
             )
             raise RuntimeError(f"Text-to-speech failed (API error): {error}") from error
         except Exception as error:
-            logging.exception("Unexpected error in text_to_voice")
+            _LOGGER.error(
+                "Unexpected error in text_to_voice: %s", describe_exception(error)
+            )
             raise RuntimeError(
                 f"Text-to-speech failed (unexpected): {error}"
             ) from error
@@ -504,10 +509,10 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         # get_CouldntDecodeError() is evaluated only while handling the
         # exception, so importing this module never pulls in pydub.
         except get_CouldntDecodeError() as exc:
-            logger.error("Failed to decode audio: %s", exc)
+            logger.error("Failed to decode audio: %s", describe_exception(exc))
             raise ValueError(f"Could not decode audio: {exc}") from exc
         except Exception as exc:
-            logger.error("Unexpected error loading audio: %s", exc)
+            logger.error("Unexpected error loading audio: %s", describe_exception(exc))
             raise RuntimeError(f"Unexpected error loading audio: {exc}") from exc
 
         total_ms = len(audio)
@@ -528,7 +533,9 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
                 buf.seek(0)
                 buf.name = f"audio_{start}_{end}.wav"
             except OSError as exc:
-                logger.error("Failed to export audio segment: %s", exc)
+                logger.error(
+                    "Failed to export audio segment: %s", describe_exception(exc)
+                )
                 raise RuntimeError(f"Failed to export audio segment: {exc}") from exc
 
             max_retries = 3
@@ -548,12 +555,17 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
                     )
                     break
                 except BadRequestError as exc:
-                    logger.error("OpenAI bad request error: %s", exc)
+                    logger.error(
+                        "OpenAI bad request error: %s", describe_exception(exc)
+                    )
                     raise RuntimeError(f"OpenAI bad request error: {exc}") from exc
                 except RateLimitError as exc:
                     attempt += 1
                     if attempt > max_retries:
-                        logger.error("Exceeded retry limit due to rate limit: %s", exc)
+                        logger.error(
+                            "Exceeded retry limit due to rate limit: %s",
+                            describe_exception(exc),
+                        )
                         raise RuntimeError(
                             f"Exceeded retry limit ({max_retries}) due to rate limit: {exc}"
                         ) from exc
@@ -567,10 +579,13 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
                     buf.seek(0)
                     continue
                 except OpenAIError as exc:
-                    logger.error("OpenAI API error: %s", exc)
+                    logger.error("OpenAI API error: %s", describe_exception(exc))
                     raise RuntimeError(f"OpenAI API error: {exc}") from exc
                 except Exception as exc:
-                    logger.error("Unexpected error during transcription: %s", exc)
+                    logger.error(
+                        "Unexpected error during transcription: %s",
+                        describe_exception(exc),
+                    )
                     raise RuntimeError(
                         f"Unexpected error during transcription: {exc}"
                     ) from exc

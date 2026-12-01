@@ -9,6 +9,7 @@ providers directly from their implementation modules when needed.
 
 from __future__ import annotations
 
+import logging as _logging
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 
@@ -129,6 +130,9 @@ from .pricing import (
 from .voice.ai_voice_base import AIVoiceBase, AIVoiceCapabilities, AIVoiceSelectionBase
 from .voice.ai_voice_factory import AIVoiceFactory
 from .voice.audio_models import AudioFormat
+
+# The application owns handlers and levels; the library configures neither.
+_logging.getLogger(__name__).addHandler(_logging.NullHandler())
 
 __all__: list[str] = [
     "__version__",

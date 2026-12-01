@@ -1,4 +1,4 @@
-# ai-api-unified 3.34.0
+# ai-api-unified 3.35.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -3022,6 +3022,55 @@ per conversation turn and `AIStructuredOutputResult.usage` per structured call
 — so billing attribution does not require parsing logs.
 
 See [`docs/observability_middleware_example.yaml`](docs/observability_middleware_example.yaml) and [`docs/observability_middleware_design.md`](docs/observability_middleware_design.md).
+
+#### Logging and structured fields
+
+The library does not configure logging. It adds a `NullHandler` to the
+`ai_api_unified` logger, and the application sets handlers and levels. An
+application that configures nothing sees no library log output.
+
+To export events through OpenTelemetry or a JSON formatter, turn on
+structured fields:
+
+```json
+"middleware": [
+  {"name": "observability", "enabled": true,
+   "settings": {
+     "structured_fields": true,
+     "structured_field_allowlist": ["caller_id", "tag_run_id"]
+   }}
+]
+```
+
+With `structured_fields` on, for observability and cost events:
+
+- The message is only the event name, such as `ai_api_call_output`.
+  OpenTelemetry's logging handler also uses `otel.event.name` as the record's
+  event name.
+- Safe values become `ai_api_unified.*` fields, such as
+  `ai_api_unified.model_name`. Null values are left out, and costs stay
+  strings so they keep their precision.
+- Caller, session, and workflow ids, tags, organization names, and any
+  metadata key not known to be safe are left out. To export one, add its
+  payload field name to `structured_field_allowlist`. `caller_id` also covers
+  `originating_caller_id`.
+- `record.args` is still `(event_name, payload)` with the full payload, so
+  in-process handlers keep working. Do not export `record.args`.
+
+The router, response cache, and guardrails attach ids to their own events.
+The allowlist applies to those ids too. With `structured_fields` off, which is
+the default, observability, cost, router, cache, and guardrail events are
+unchanged. Middleware timing and audit events always carry their fields, which
+hold only counts and fixed labels.
+
+In both modes, logs for failed provider calls, response validation, redaction,
+and audio processing give the exception type and any status, code, request id,
+and raise location. They leave out the message and traceback, which can quote
+a prompt or response. Raised exceptions are unchanged. Configuration, startup,
+and model or voice listing errors keep their detail.
+
+These settings cover logs only. The library does not create OpenTelemetry
+spans or metrics, and the fields do not use the `gen_ai.*` names.
 
 #### Cost tracking (financial-ops)
 

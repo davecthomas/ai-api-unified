@@ -7,10 +7,14 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
+
+from .structured_logging import build_structured_extra
 
 AUDIT_LOGGER_NAME: str = "ai_api_unified.middleware.audit"
 METRICS_LOGGER_NAME: str = "ai_api_unified.middleware.metrics"
+SECURITY_CONTROL_AUDIT_EVENT: str = "security_control_applied"
+MIDDLEWARE_TIMING_EVENT: str = "middleware_execution_timing"
 SECURITY_CONTROL_AUDIT_EVENT_LOG_MESSAGE: str = (
     "security_control_applied control=%s direction=%s redaction_count=%s "
     "categories=%s"
@@ -121,6 +125,14 @@ def log_middleware_observability_events(
     str_ms_per_redaction: str = "none"
     if int_security_action_count > 0:
         str_ms_per_redaction = f"{float_elapsed_ms / int_security_action_count:.3f}"
+    # These events hold only counts and fixed labels, so their fields are
+    # attached whether or not structured mode is on.
+    dict_fields: dict[str, Any] = {
+        "middleware": str_middleware_name,
+        "direction": str_direction,
+        "redaction_count": int_security_action_count,
+        "categories": tuple_str_categories,
+    }
     if bool_security_control_applied:
         resolved_audit_logger.info(
             SECURITY_CONTROL_AUDIT_EVENT_LOG_MESSAGE,
@@ -128,6 +140,7 @@ def log_middleware_observability_events(
             str_direction,
             int_security_action_count,
             tuple_str_categories,
+            extra=build_structured_extra(SECURITY_CONTROL_AUDIT_EVENT, dict_fields),
         )
     resolved_metrics_logger.info(
         MIDDLEWARE_TIMING_EVENT_LOG_MESSAGE,
@@ -137,6 +150,10 @@ def log_middleware_observability_events(
         int_security_action_count,
         str_ms_per_redaction,
         tuple_str_categories,
+        extra=build_structured_extra(
+            MIDDLEWARE_TIMING_EVENT,
+            {**dict_fields, "elapsed_ms": round(float_elapsed_ms, 3)},
+        ),
     )
     # Normal return after metadata-only observability logging.
     return None

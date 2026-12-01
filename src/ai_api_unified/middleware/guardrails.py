@@ -655,6 +655,7 @@ def _log(
     str_operation: str,
     error: BaseException | None = None,
 ) -> None:
+    from .observability import filter_log_identifiers
     from .observability_runtime import get_observability_context
 
     context: Any = get_observability_context()
@@ -672,6 +673,7 @@ def _log(
         "source": finding.source if finding is not None else None,
         "tool_call_ids": (list(finding.tool_call_ids) if finding is not None else None),
     }
+    dict_extra = filter_log_identifiers(dict_extra)
     str_where: str = str_direction
     if finding is not None and finding.source == SOURCE_TOOL_RESULT:
         str_where = f"tool results {', '.join(finding.tool_call_ids)} in the input"

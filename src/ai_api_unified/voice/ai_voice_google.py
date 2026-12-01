@@ -29,6 +29,7 @@ from ai_api_unified.util._lazy_pydub import (
     get_CouldntDecodeError,
 )
 from ai_api_unified.util.env_settings import EnvSettings
+from ai_api_unified.util.log_safety import describe_exception
 from ai_api_unified.voice.ai_voice_base import (
     AiApiObservedTtsResultModel,
     AIVoiceBase,
@@ -628,8 +629,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                     status_code,
                     prompt_char_count,
                     int_emotion_prompt_char_count,
-                    api_error,
-                    exc_info=True,
+                    describe_exception(api_error),
                 )
                 raise
             except Exception as exc:
@@ -639,8 +639,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                     voice.voice_id,
                     prompt_char_count,
                     int_emotion_prompt_char_count,
-                    exc,
-                    exc_info=True,
+                    describe_exception(exc),
                 )
                 raise
 
@@ -655,8 +654,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                 voice.voice_id,
                 prompt_char_count,
                 int_emotion_prompt_char_count,
-                runtime_error,
-                exc_info=True,
+                describe_exception(runtime_error),
             )
             raise
         except Exception as exc:
@@ -666,8 +664,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                 voice.voice_id,
                 prompt_char_count,
                 int_emotion_prompt_char_count,
-                exc,
-                exc_info=True,
+                describe_exception(exc),
             )
             raise RuntimeError(f"Gemini TTS API call failed: {exc}") from exc
         converted_audio_bytes: bytes = self._convert_audio_bytes(
@@ -783,7 +780,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         # get_CouldntDecodeError() is evaluated only while handling the
         # exception, so importing this module never pulls in pydub.
         except get_CouldntDecodeError() as exc:
-            logger.error("Audio decode failed: %s", exc)
+            logger.error("Audio decode failed: %s", describe_exception(exc))
             raise ValueError(f"Could not decode audio: {exc}") from exc
 
         speech_client: speech.SpeechClient = self._create_stt_client()

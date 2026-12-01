@@ -39,6 +39,12 @@ from ai_api_unified.middleware.request_cost import (
     reported_call_cost,
     resolve_call_pricing,
 )
+from ai_api_unified.middleware.structured_logging import (
+    EVENT_LOG_MESSAGE,
+    FROZENSET_IDENTIFIER_FIELDS,
+    is_field_allowed,
+    log_event,
+)
 from ai_api_unified.pricing.model_pricing import AIModelPricing
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -54,7 +60,7 @@ OBSERVABILITY_MIDDLEWARE_NAME: str = "observability"
 OBSERVABILITY_LOG_FAILURE_WARNING_MESSAGE: str = (
     "observability_log_failed stage=%s error_type=%s"
 )
-OBSERVABILITY_EVENT_LOG_MESSAGE: str = "%s %s"
+OBSERVABILITY_EVENT_LOG_MESSAGE: str = EVENT_LOG_MESSAGE
 OBSERVABILITY_ERROR_LOG_LEVEL: int = logging.ERROR
 OBSERVABILITY_MIDDLEWARE_TIMING_LOG_LEVEL: int = logging.INFO
 OBSERVABILITY_METADATA_COLLISION_PREFIX: str = "meta_"
@@ -204,6 +210,24 @@ class AiApiObservabilityMiddleware(ABC):
         """
         # Normal return because the default implementation ignores billed errors.
         return None
+
+    def filter_identifier_fields(
+        self, dict_extra: Mapping[str, object]
+    ) -> dict[str, object]:
+        """
+        Filters correlation identifiers out of another module's log fields.
+
+        Not abstract, so external middleware keeps working. The logger-backed
+        implementation applies `structured_field_allowlist`.
+
+        Args:
+            dict_extra: Log record fields another module is about to attach.
+
+        Returns:
+            The fields to attach; the default keeps them all.
+        """
+        # Normal return because the default implementation filters nothing.
+        return dict(dict_extra)
 
 
 class NoOpObservabilityMiddleware(AiApiObservabilityMiddleware):
@@ -514,9 +538,9 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
             dict_event_fields=dict_cost_fields,
             call_context=call_context,
         )
-        self.cost_logger.log(
+        self._log_event(
+            self.cost_logger,
             self.int_log_level,
-            OBSERVABILITY_EVENT_LOG_MESSAGE,
             OBSERVABILITY_EVENT_COST,
             dict_cost_fields,
         )
@@ -537,9 +561,9 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
         if not self.observability_settings.emit_cost:
             # Early return because cost enrichment is disabled.
             return None
-        self.cost_logger.log(
+        self._log_event(
+            self.cost_logger,
             self.int_log_level,
-            OBSERVABILITY_EVENT_LOG_MESSAGE,
             OBSERVABILITY_EVENT_REQUEST_COST,
             report.to_event_fields(),
         )
@@ -635,9 +659,9 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
             call_context=call_context
         )
         self._apply_input_metadata_filters(dict_event_fields=dict_event_fields)
-        self.event_logger.log(
+        self._log_event(
+            self.event_logger,
             self.int_log_level,
-            OBSERVABILITY_EVENT_LOG_MESSAGE,
             OBSERVABILITY_EVENT_INPUT,
             dict_event_fields,
         )
@@ -677,9 +701,9 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
             dict_event_fields=dict_event_fields,
             call_context=call_context,
         )
-        self.event_logger.log(
+        self._log_event(
+            self.event_logger,
             self.int_log_level,
-            OBSERVABILITY_EVENT_LOG_MESSAGE,
             OBSERVABILITY_EVENT_OUTPUT,
             dict_event_fields,
         )
@@ -712,13 +736,69 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
         )
         dict_event_fields["provider_elapsed_ms"] = round(float_elapsed_ms, 3)
         dict_event_fields["exception_type"] = exception.__class__.__name__
-        self.event_logger.log(
+        self._log_event(
+            self.event_logger,
             OBSERVABILITY_ERROR_LOG_LEVEL,
-            OBSERVABILITY_EVENT_LOG_MESSAGE,
             OBSERVABILITY_EVENT_ERROR,
             dict_event_fields,
         )
         # Normal return after error event logging.
+        return None
+
+    def filter_identifier_fields(
+        self, dict_extra: Mapping[str, object]
+    ) -> dict[str, object]:
+        """
+        Drops correlation identifiers that structured mode does not allow.
+
+        Args:
+            dict_extra: Log record fields another module is about to attach.
+
+        Returns:
+            Every field when structured mode is off, otherwise the fields
+            without any identifier missing from the allowlist.
+        """
+        if not self.observability_settings.structured_fields:
+            # Early return: structured mode is off, so the event is unchanged.
+            return dict(dict_extra)
+        # Normal return with only the allowed identifiers kept.
+        return {
+            str_field: value
+            for str_field, value in dict_extra.items()
+            if str_field not in FROZENSET_IDENTIFIER_FIELDS
+            or is_field_allowed(
+                str_field, self.observability_settings.structured_field_allowlist
+            )
+        }
+
+    def _log_event(
+        self,
+        logger: logging.Logger,
+        int_level: int,
+        str_event_name: str,
+        dict_event_fields: Mapping[str, object],
+    ) -> None:
+        """
+        Logs one event in the configured mode.
+
+        Args:
+            logger: Logger for the event.
+            int_level: Log level.
+            str_event_name: Event name.
+            dict_event_fields: Full event payload.
+
+        Returns:
+            None after the event is logged.
+        """
+        log_event(
+            logger,
+            int_level,
+            str_event_name,
+            dict_event_fields,
+            bool_structured=self.observability_settings.structured_fields,
+            allowlist=self.observability_settings.structured_field_allowlist,
+        )
+        # Normal return after event logging.
         return None
 
     def _build_shared_event_fields(
@@ -1043,6 +1123,41 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
         )
         # Normal return with the capability allow-list decision.
         return bool_capability_enabled
+
+
+def filter_log_identifiers(
+    dict_extra: Mapping[str, object],
+    callable_get_middleware: Callable[[], AiApiObservabilityMiddleware] | None = None,
+) -> dict[str, object]:
+    """
+    Applies the structured-mode identifier policy to one event's log fields.
+
+    Args:
+        dict_extra: Log record fields about to be attached.
+        callable_get_middleware: Source of the middleware, such as a client's
+            cached instance. Defaults to reading the current configuration.
+
+    Returns:
+        The fields to attach. If the policy cannot be read, every correlation
+        identifier is dropped, so a failure never exports one.
+    """
+    try:
+        # Normal return with the configured policy applied.
+        return (
+            callable_get_middleware or get_observability_middleware
+        )().filter_identifier_fields(dict_extra)
+    except Exception as exception:
+        _LOGGER.warning(
+            OBSERVABILITY_LOG_FAILURE_WARNING_MESSAGE,
+            "filter_identifier_fields",
+            exception.__class__.__name__,
+        )
+        # Early return: logging must not fail the call, so drop identifiers.
+        return {
+            str_field: value
+            for str_field, value in dict_extra.items()
+            if str_field not in FROZENSET_IDENTIFIER_FIELDS
+        }
 
 
 def get_observability_middleware() -> AiApiObservabilityMiddleware:
