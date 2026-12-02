@@ -450,7 +450,7 @@ deployment name.
 
 | Setting | Meaning |
 | --- | --- |
-| `endpoint` (`AZURE_OPENAI_ENDPOINT`) | The resource URL. `/openai/v1/` is appended, and https is required. |
+| `endpoint` (`AZURE_OPENAI_ENDPOINT`) | The resource URL. `/openai/v1/` is appended. https is required, except for a loopback host such as a local test proxy. |
 | `AZURE_OPENAI_API_KEY` | The key, for key auth (the default). |
 | `auth` (`AZURE_OPENAI_AUTH`) | `api_key`, or `entra_id` for `DefaultAzureCredential` (needs the `azure_openai` extra). The SDK asks for a fresh token before each request. |
 | `token_scope` (`AZURE_OPENAI_TOKEN_SCOPE`) | The Entra ID scope; default `https://cognitiveservices.azure.com/.default`. |

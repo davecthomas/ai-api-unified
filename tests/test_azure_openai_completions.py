@@ -124,10 +124,19 @@ class TestAuth:
         monkeypatch.setattr(azure, "_entra_token_provider", _provider)
         client = _build(AZURE_OPENAI_API_KEY="", AZURE_OPENAI_AUTH="entra_id")
         assert list_scopes == [azure.DEFAULT_TOKEN_SCOPE]
-        # The SDK asks the provider for a token before each request.
-        assert client.client._refresh_api_key() == "entra-token"
+        # The SDK asks the provider for a token before each request. Older
+        # SDK releases return None from the refresh, so the key is read after.
+        client.client._refresh_api_key()
+        assert client.client.api_key == "entra-token"
         # The async client gets an async provider over the same token source.
-        assert asyncio.run(client.async_client._refresh_api_key()) == "entra-token"
+        asyncio.run(client.async_client._refresh_api_key())
+        assert client.async_client.api_key == "entra-token"
+
+    def test_route_preview_prices_a_mapped_deployment(self) -> None:
+        client = _build()
+        preview = client.preview_route("Hello", max_response_tokens=100)
+        assert preview.usd_input is not None and preview.usd_input > 0
+        assert preview.usd_max is not None and preview.usd_max > preview.usd_input
 
     def test_entra_id_without_azure_identity_names_the_extra(
         self, monkeypatch: pytest.MonkeyPatch
