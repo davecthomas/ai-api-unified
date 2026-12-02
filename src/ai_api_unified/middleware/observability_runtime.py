@@ -4,6 +4,7 @@ Shared observability runtime objects, request context helpers, and wrapper utili
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from types import MappingProxyType
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 
+from ai_api_unified.middleware.otel_instrumentation import OtelCallSpan
 from ai_api_unified.middleware.request_cost import (
     current_request_cost_scope,
     record_call_line_item,
@@ -464,9 +466,13 @@ def execute_observed_call(
             ),
         )
 
+    otel_span: OtelCallSpan | None = _start_otel_span(
+        observability_middleware, call_context, bool_observe=bool_observe
+    )
     float_started_at: float = time.perf_counter()
     try:
-        provider_result: ProviderCallReturnType = callable_execute()
+        with _otel_active(otel_span):
+            provider_result: ProviderCallReturnType = callable_execute()
     except Exception as exception:
         caught_exception: Exception = exception
         provider_elapsed_ms: float = (time.perf_counter() - float_started_at) * 1000.0
@@ -493,7 +499,16 @@ def execute_observed_call(
                 exception=caught_exception,
                 float_elapsed_ms=provider_elapsed_ms,
             )
+        _end_otel_error(otel_span, caught_exception, provider_elapsed_ms)
         # Early return via re-raise because provider exception behavior must remain unchanged.
+        raise
+    except BaseException as base_exception:
+        # Cancellation and interrupts skip the hooks above but end the span.
+        _end_otel_error(
+            otel_span,
+            base_exception,
+            (time.perf_counter() - float_started_at) * 1000.0,
+        )
         raise
 
     provider_elapsed_ms = (time.perf_counter() - float_started_at) * 1000.0
@@ -510,8 +525,12 @@ def execute_observed_call(
             "build_result_summary",
             exception.__class__.__name__,
         )
+        if otel_span is not None:
+            otel_span.end_ok(None)
         # Normal return because result-summary construction failed and observability must fail open.
         return provider_result
+    if otel_span is not None:
+        otel_span.end_ok(call_result_summary)
     record_call_line_item(
         call_context=call_context,
         call_result_summary=call_result_summary,
@@ -584,9 +603,13 @@ async def execute_observed_async_call(
             ),
         )
 
+    otel_span: OtelCallSpan | None = _start_otel_span(
+        observability_middleware, call_context, bool_observe=bool_observe
+    )
     float_started_at: float = time.perf_counter()
     try:
-        provider_result: ProviderCallReturnType = await callable_execute()
+        with _otel_active(otel_span):
+            provider_result: ProviderCallReturnType = await callable_execute()
     except Exception as exception:
         caught_exception: Exception = exception
         provider_elapsed_ms: float = (time.perf_counter() - float_started_at) * 1000.0
@@ -613,7 +636,16 @@ async def execute_observed_async_call(
                 exception=caught_exception,
                 float_elapsed_ms=provider_elapsed_ms,
             )
+        _end_otel_error(otel_span, caught_exception, provider_elapsed_ms)
         # Early return via re-raise because provider exception behavior must remain unchanged.
+        raise
+    except BaseException as base_exception:
+        # Cancellation and interrupts skip the hooks above but end the span.
+        _end_otel_error(
+            otel_span,
+            base_exception,
+            (time.perf_counter() - float_started_at) * 1000.0,
+        )
         raise
 
     provider_elapsed_ms = (time.perf_counter() - float_started_at) * 1000.0
@@ -630,8 +662,12 @@ async def execute_observed_async_call(
             "build_result_summary",
             exception.__class__.__name__,
         )
+        if otel_span is not None:
+            otel_span.end_ok(None)
         # Normal return because result-summary construction failed and observability must fail open.
         return provider_result
+    if otel_span is not None:
+        otel_span.end_ok(call_result_summary)
     record_call_line_item(
         call_context=call_context,
         call_result_summary=call_result_summary,
@@ -707,10 +743,16 @@ def execute_observed_streaming_call(
             ),
         )
 
+    otel_span: OtelCallSpan | None = _start_otel_span(
+        observability_middleware,
+        call_context,
+        bool_observe=bool_observe,
+        bool_streaming=True,
+    )
     float_started_at: float = time.perf_counter()
     bool_output_event_emitted: bool = False
 
-    def _emit_output_event() -> None:
+    def _emit_output_event(bool_interrupted: bool = False) -> None:
         """Emits the after-call summary exactly once per stream lifecycle."""
         nonlocal bool_output_event_emitted
         if bool_output_event_emitted:
@@ -728,8 +770,12 @@ def execute_observed_streaming_call(
                 "build_result_summary",
                 exception.__class__.__name__,
             )
+            if otel_span is not None:
+                otel_span.end_ok(None, bool_interrupted=bool_interrupted)
             # Early return because result-summary construction failed and observability fails open.
             return None
+        if otel_span is not None:
+            otel_span.end_ok(call_result_summary, bool_interrupted=bool_interrupted)
         record_call_line_item(
             call_context=call_context,
             call_result_summary=call_result_summary,
@@ -751,12 +797,23 @@ def execute_observed_streaming_call(
         return None
 
     try:
+        # The span is current only while the provider is called, never across
+        # a yield, so the caller's code between chunks is not its child.
+        with _otel_active(otel_span):
+            iterator_chunks: Iterator[str] = iter(callable_open_stream())
         # Loop through provider chunks so callers stream output while observability accrues.
-        for str_chunk in callable_open_stream():
+        while True:
+            with _otel_active(otel_span):
+                try:
+                    str_chunk: str = next(iterator_chunks)
+                except StopIteration:
+                    break
+            if otel_span is not None:
+                otel_span.note_chunk(str_chunk)
             yield str_chunk
     except GeneratorExit:
         # The caller abandoned the stream; summarize what was consumed so far.
-        _emit_output_event()
+        _emit_output_event(bool_interrupted=True)
         raise
     except Exception as exception:
         caught_exception: Exception = exception
@@ -785,7 +842,22 @@ def execute_observed_streaming_call(
                 exception=caught_exception,
                 float_elapsed_ms=provider_elapsed_ms,
             )
+        _end_otel_error(
+            otel_span,
+            caught_exception,
+            provider_elapsed_ms,
+            callable_build_result_summary,
+        )
         # Early return via re-raise because provider exception behavior must remain unchanged.
+        raise
+    except BaseException as base_exception:
+        # Cancellation and interrupts skip the hooks above but end the span.
+        _end_otel_error(
+            otel_span,
+            base_exception,
+            (time.perf_counter() - float_started_at) * 1000.0,
+            callable_build_result_summary,
+        )
         raise
 
     _emit_output_event()
@@ -828,6 +900,95 @@ def _emit_billed_error(
         ),
     )
     # Normal return after the billed-error hook.
+    return None
+
+
+def _start_otel_span(
+    observability_middleware: AiApiObservabilityMiddleware,
+    call_context: AiApiCallContextModel,
+    *,
+    bool_observe: bool,
+    bool_streaming: bool = False,
+) -> OtelCallSpan | None:
+    """
+    Starts the call's OpenTelemetry span when the middleware records them.
+
+    Args:
+        observability_middleware: Effective observability middleware.
+        call_context: Provider-boundary call metadata.
+        bool_observe: Whether observability is on for this call.
+        bool_streaming: True for a streaming call.
+
+    Returns:
+        The span handle, or None when spans are off or starting one failed.
+    """
+    callable_start: Callable[..., OtelCallSpan | None] | None = getattr(
+        observability_middleware, "start_otel_span", None
+    )
+    if not bool_observe or callable_start is None:
+        # Early return: no observability, or a middleware without spans.
+        return None
+    try:
+        otel_span: object = callable_start(call_context, bool_streaming=bool_streaming)
+        # Normal return with the handle; anything else, such as a test
+        # double's return value, counts as no span.
+        return otel_span if isinstance(otel_span, OtelCallSpan) else None
+    except Exception as exception:
+        _LOGGER.warning(
+            OBSERVABILITY_CONTEXT_HOOK_FAILURE_LOG_MESSAGE,
+            "start_otel_span",
+            exception.__class__.__name__,
+        )
+        # Early return: a span failure never reaches the call.
+        return None
+
+
+def _otel_active(
+    otel_span: OtelCallSpan | None,
+) -> contextlib.AbstractContextManager[None]:
+    """Makes the span current, or does nothing when there is no span."""
+    # Normal return with the span's context or an empty one.
+    return otel_span.activate() if otel_span is not None else contextlib.nullcontext()
+
+
+def _end_otel_error(
+    otel_span: OtelCallSpan | None,
+    exception: BaseException,
+    float_elapsed_ms: float,
+    callable_partial_summary: (
+        Callable[[float], AiApiCallResultSummaryModel] | None
+    ) = None,
+) -> None:
+    """
+    Ends the span of a failed call, with any usage the provider billed.
+
+    Args:
+        otel_span: The call's span handle, or None.
+        exception: The failure, including cancellation.
+        float_elapsed_ms: Elapsed provider time before the failure.
+        callable_partial_summary: For a stream, builds the summary of what
+            arrived before the failure. Used only when the exception carries
+            no usage, so the two are never added together.
+
+    Returns:
+        None after the span ends.
+    """
+    if otel_span is None:
+        # Early return: no span for this call.
+        return None
+    summary: AiApiCallResultSummaryModel | None = None
+    if isinstance(exception, Exception):
+        try:
+            summary = summary_from_exception_usage(exception, float_elapsed_ms)
+        except Exception:
+            summary = None
+    if summary is None and callable_partial_summary is not None:
+        try:
+            summary = callable_partial_summary(float_elapsed_ms)
+        except Exception:
+            summary = None
+    otel_span.end_error(exception, summary)
+    # Normal return after ending the span.
     return None
 
 

@@ -36,7 +36,7 @@
 [project]
 name = "ai_api_unified"
 
-version = "3.35.0" # keep in sync with src/ai_api_unified/__version__.py and the README.md title
+version = "3.36.0" # keep in sync with src/ai_api_unified/__version__.py and the README.md title
 description = "Unified access layer for AI completions (LLM), embedding (semantic), image, video, and voice services"
 authors = [{ name = "Dave Thomas", email = "davidcthomas@gmail.com" }]
 license = "MIT"
@@ -92,7 +92,10 @@ Changelog = "https://github.com/davecthomas/ai-api-unified/blob/main/CHANGELOG.m
 Issues = "https://github.com/davecthomas/ai-api-unified/issues"
 
 [project.optional-dependencies]
-dev = ["pytest>=8.4.0,<9.0.0", "pytest-asyncio>=0.24.0,<1.0.0", "ruff>=0.4.4,<1.0.0", "black>=24.4.2,<25.0.0"]
+dev = ["pytest>=8.4.0,<9.0.0", "pytest-asyncio>=0.24.0,<1.0.0", "ruff>=0.4.4,<1.0.0", "black>=24.4.2,<25.0.0", "opentelemetry-sdk>=1.27.0,<2.0.0"]
+# OpenTelemetry spans and metrics (observability setting `opentelemetry`).
+# The API only: the application installs the SDK and exporters.
+otel = ["opentelemetry-api>=1.27.0,<2.0.0"]
 openai = ["openai>=2.0.0,<3.0.0"]
 anthropic = ["anthropic>=0.116.0,<1.0.0"]
 azure_tts = [

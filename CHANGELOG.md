@@ -4,6 +4,22 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.36.0
+
+### Added
+
+- OpenTelemetry spans and metrics. With the new `otel` extra and
+  `opentelemetry: true` in the observability settings, each provider call
+  gets a `CLIENT` span and GenAI semantic convention metrics
+  (semantic-conventions-genai v0.1.0): inference, embeddings, or generic
+  duration; per-call token histograms; token counters; and streaming time to
+  first chunk. Failed and canceled calls set `error.type` and log the spec's
+  exception event with the exception type only. No prompt, response, or
+  exception message is recorded. Off by default. The application owns the
+  SDK and exporters.
+- `otel` extra: `opentelemetry-api` only. The `dev` extra adds
+  `opentelemetry-sdk` for the tests.
+
 ## 3.35.0
 
 ### Added

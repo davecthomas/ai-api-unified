@@ -39,6 +39,11 @@ from ai_api_unified.middleware.request_cost import (
     reported_call_cost,
     resolve_call_pricing,
 )
+from ai_api_unified.middleware.otel_instrumentation import (
+    OtelCallSpan,
+    OtelInstrumentation,
+    get_otel_instrumentation,
+)
 from ai_api_unified.middleware.structured_logging import (
     EVENT_LOG_MESSAGE,
     FROZENSET_IDENTIFIER_FIELDS,
@@ -229,6 +234,28 @@ class AiApiObservabilityMiddleware(ABC):
         # Normal return because the default implementation filters nothing.
         return dict(dict_extra)
 
+    def start_otel_span(
+        self,
+        call_context: AiApiCallContextModel,
+        *,
+        bool_streaming: bool = False,
+    ) -> OtelCallSpan | None:
+        """
+        Starts the OpenTelemetry span for one provider call.
+
+        Not abstract, so external middleware keeps working. The logger-backed
+        implementation starts one when `opentelemetry` is on.
+
+        Args:
+            call_context: Provider-boundary call metadata.
+            bool_streaming: True for a streaming call.
+
+        Returns:
+            The span handle, or None; the default records nothing.
+        """
+        # Normal return because the default implementation records no spans.
+        return None
+
 
 class NoOpObservabilityMiddleware(AiApiObservabilityMiddleware):
     """
@@ -339,6 +366,8 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
             observability_settings.log_level,
             logging.INFO,
         )
+        # Tests set this to use their own providers; None uses the global ones.
+        self.otel_instrumentation: OtelInstrumentation | None = None
 
     @property
     def bool_enabled(self) -> bool:
@@ -770,6 +799,47 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
                 str_field, self.observability_settings.structured_field_allowlist
             )
         }
+
+    def start_otel_span(
+        self,
+        call_context: AiApiCallContextModel,
+        *,
+        bool_streaming: bool = False,
+    ) -> OtelCallSpan | None:
+        """
+        Starts the call's OpenTelemetry span when `opentelemetry` is on.
+
+        Args:
+            call_context: Provider-boundary call metadata.
+            bool_streaming: True for a streaming call.
+
+        Returns:
+            The span handle, or None when off, not installed, or failing.
+        """
+        if not self.observability_settings.opentelemetry:
+            # Early return: OpenTelemetry is off in settings.
+            return None
+        try:
+            instrumentation: OtelInstrumentation | None = (
+                self.otel_instrumentation or get_otel_instrumentation()
+            )
+            if instrumentation is None:
+                # Early return: the OpenTelemetry API is not installed.
+                return None
+            # Normal return with the started span.
+            return instrumentation.start(
+                call_context,
+                bool_streaming=bool_streaming,
+                allowlist=self.observability_settings.structured_field_allowlist,
+            )
+        except Exception as exception:
+            _LOGGER.warning(
+                OBSERVABILITY_LOG_FAILURE_WARNING_MESSAGE,
+                "start_otel_span",
+                exception.__class__.__name__,
+            )
+            # Early return: a span failure never reaches the call.
+            return None
 
     def _log_event(
         self,

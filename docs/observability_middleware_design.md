@@ -548,6 +548,8 @@ Shipped runtime behavior for these settings:
 - `structured_fields` reduces each event's message to its name and adds safe
   values as record fields; `record.args` keeps the full payload
 - `structured_field_allowlist` names more payload fields to export
+- `opentelemetry` records a GenAI-convention span and metrics per provider
+  call through the OpenTelemetry API (`otel` extra); see the README
 - `direction` gates input and output event emission
 - `capabilities` acts as an allow-list
 - `emit_error_events` gates error events
