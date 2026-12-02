@@ -1,4 +1,4 @@
-# ai-api-unified 3.39.0
+# ai-api-unified 3.40.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -2617,7 +2617,7 @@ Every section of `models.json` is documented in
 | `providers.openai_compatible.context_window` | Input token limit for the client-side context guard |
 | `providers.openai_compatible.thinking_control` | `reasoning_effort`, `enable_thinking`, or `none` (default); see [Thinking levels](#thinking-levels) |
 | `providers.azure_speech.region` | Azure speech region |
-| `providers.<openai, anthropic, google, openai_compatible>.credential_ref` | Where an application keeps this provider's key for the caller the document belongs to: a secret's name, never the key. The library carries it and does not resolve it; see [Per-caller keys and documents](#per-caller-keys-and-documents) |
+| `providers.<openai, anthropic, google, openai_compatible, azure_openai, azure_speech, aws, voyage, elevenlabs, typesafe>.credential_ref` | Where an application keeps this provider's key for the caller the document belongs to: a secret's name, never the key. The library carries it and does not resolve it; see [Per-caller keys and documents](#per-caller-keys-and-documents) |
 
 ### What stays in `.env`
 
