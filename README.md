@@ -1,4 +1,4 @@
-# ai-api-unified 3.36.0
+# ai-api-unified 3.37.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -53,6 +53,7 @@ models is a configuration change: set the capability's engine and model in
 | Completions | Amazon Bedrock: Qwen (Alibaba) | `bedrock` | `qwen.qwen3-next-80b-a3b`, `qwen.qwen3-235b-a22b-2507-v1:0`, `qwen.qwen3-coder-next`, `qwen.qwen3-32b-v1:0` |
 | Completions | Amazon Bedrock: GLM (Z.ai) | `bedrock` | `zai.glm-5`, `zai.glm-4.7`, `zai.glm-4.7-flash` |
 | Completions | Any OpenAI-compatible server (vLLM, Ollama, LiteLLM, ...) | `openai-compatible` | any model the server hosts (`completions.model`) |
+| Completions | Azure OpenAI | `azure-openai` | any deployment on the resource (`completions.model` is the deployment name) |
 | Embeddings | OpenAI | `openai` | `text-embedding-3-small` (default), `text-embedding-3-large`, `text-embedding-ada-002` |
 | Embeddings | Google | `google-gemini` | `gemini-embedding-001` (default), `gemini-embedding-2` (multimodal) |
 | Embeddings | Voyage AI | `voyage` | `voyage-4-large`, `voyage-4`, `voyage-4-lite`, `voyage-code-4`, `voyage-3.5`, `voyage-3.5-lite`, `voyage-3-lite`, `voyage-3` (default), `voyage-3-large`, `voyage-code-3`, `voyage-finance-2`, `voyage-law-2` |
@@ -109,7 +110,7 @@ The public entry points are the stable base interfaces and factories:
 
 | Capability  | Stable interface    | Engines                                                                                                                       | Required extra(s)                                    |
 | ----------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| Completions | `AIBaseCompletions` | `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, Bedrock-routed aliases such as `nova`, `anthropic`, `llama`, `mistral`, `cohere`, `ai21`, `rerank` | `openai`, `anthropic`, `google_gemini`, `bedrock`    |
+| Completions | `AIBaseCompletions` | `openai`, `openai-responses`, `openai-compatible`, `azure-openai`, `claude`, `google-gemini`, Bedrock-routed aliases such as `nova`, `anthropic`, `llama`, `mistral`, `cohere`, `ai21`, `rerank` | `openai`, `anthropic`, `google_gemini`, `bedrock`    |
 | Embeddings  | `AIBaseEmbeddings`  | `openai`, `titan`, `google-gemini`, `voyage`                                                                                  | `openai`, `bedrock`, `google_gemini`, `voyage`       |
 | Classification | `AIBaseClassifier` | `openai-decisions`, and `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` through structured output | `openai`, `anthropic`, `google_gemini`, `bedrock` |
 | Images      | `AIBaseImages`      | `openai`, `google-gemini`, `nova-canvas` and Bedrock image aliases                                                            | `openai`, `google_gemini`, `bedrock`                 |
@@ -195,6 +196,7 @@ poetry install --all-extras --with dev
 | -------------------------------- | ---------------------------------------------------------------------- |
 | `openai`                         | OpenAI completions, embeddings, images, and voice                      |
 | `anthropic`                      | Anthropic Claude completions via the native Anthropic API (`claude` engine) |
+| `azure_openai`                   | Azure OpenAI completions (`azure-openai` engine): the OpenAI SDK and `azure-identity` for Entra ID |
 | `google_gemini`                  | Google Gemini completions, embeddings, images, and Google voice        |
 | `bedrock`                        | AWS Bedrock completions, Titan embeddings, Bedrock image providers, and Bedrock video providers |
 | `voyage`                         | Voyage AI embeddings (the `voyage` embeddings engine; `VOYAGE_API_KEY`) |
@@ -428,6 +430,49 @@ attributes (API key and base-URL settings, default endpoint, model
 catalog, context windows, image and reasoning models, structured-output
 mode, and the pricing-registry label) instead of reading them from the
 environment.
+
+### Azure OpenAI
+
+The `azure-openai` engine calls an Azure OpenAI resource through Azure's v1
+API, with the plain OpenAI client. Chat completions, tools, structured
+output, streaming, and async all work. `completions.model` is the
+deployment name.
+
+```json
+"completions": {"engine": "azure-openai", "model": "prod-gpt"},
+"providers": {
+  "azure_openai": {
+    "endpoint": "https://my-resource.openai.azure.com",
+    "deployments": {"prod-gpt": "gpt-6.1"}
+  }
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `endpoint` (`AZURE_OPENAI_ENDPOINT`) | The resource URL. `/openai/v1/` is appended, and https is required. |
+| `AZURE_OPENAI_API_KEY` | The key, for key auth (the default). |
+| `auth` (`AZURE_OPENAI_AUTH`) | `api_key`, or `entra_id` for `DefaultAzureCredential` (needs the `azure_openai` extra). The SDK asks for a fresh token before each request. |
+| `token_scope` (`AZURE_OPENAI_TOKEN_SCOPE`) | The Entra ID scope; default `https://cognitiveservices.azure.com/.default`. |
+| `deployments` | Deployment name to the OpenAI model it runs. Also accepted as `AZURE_OPENAI_DEPLOYMENTS=prod-gpt=gpt-6.1,batch=gpt-6-luna`. |
+
+- **Pricing.** A deployment is priced as its mapped model, at the
+  `azure_openai` registry price when there is one and OpenAI's list price
+  otherwise. Its lifecycle warnings follow that model. An unmapped
+  deployment runs unpriced, and the engine logs a warning once.
+- **Request shape.** Token limits go in `max_completion_tokens`, and no
+  `reasoning_effort` is sent, because a deployment may not be a reasoning
+  model.
+- **Model check.** Azure cannot list a resource's deployments, so the
+  configured-model check reports `unverifiable`. A missing endpoint or key
+  is `unreachable`.
+- **Per-call keys.** Pass `api_keys={"azure_openai": "<key>"}` with a
+  `credential_id`. `providers.azure_openai.credential_ref` names where an
+  application keeps the key. Entra ID stays process-wide.
+- **Observability.** Cost events name the vendor `azure_openai`, and
+  OpenTelemetry spans use the provider name `azure.ai.openai`.
+- **Not supported yet:** the Responses API, embeddings, and images on
+  Azure.
 
 ### Anthropic Claude engines
 

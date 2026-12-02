@@ -4,6 +4,18 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.37.0
+
+### Added
+
+- Azure OpenAI completions: the `azure-openai` engine on Azure's v1 API,
+  with key or Entra ID auth (`azure_openai` extra), deployment-to-model
+  pricing from `providers.azure_openai.deployments`, per-call keys under the
+  `azure_openai` credential provider, and a model check that reports a
+  deployment as unverifiable.
+- `register_pricing_alias` in the pricing registry prices and catalogs a
+  name, such as a deployment, as another cataloged model.
+
 ## 3.36.0
 
 ### Added
