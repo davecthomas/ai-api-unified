@@ -290,11 +290,16 @@ class AIGoogleProviderSettings(BaseModel):
 
 
 class AIAwsProviderSettings(BaseModel):
-    """`providers.aws`: Bedrock. Credentials stay in the AWS credential chain."""
+    """
+    `providers.aws`: Bedrock. Credentials come from the AWS credential chain,
+    or per call from `api_keys["aws"]`.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     region: str | None = None
+    # See CREDENTIAL_REF_NOTE; the secret it names holds AIAwsCredentials.
+    credential_ref: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class AIOpenAICompatibleProviderSettings(BaseModel):
@@ -379,6 +384,7 @@ class AIProvidersSelection(BaseModel):
             "openai_compatible",
             "azure_openai",
             "azure_speech",
+            "aws",
         ):
             str_ref: str | None = getattr(self, str_provider).credential_ref
             if str_ref:

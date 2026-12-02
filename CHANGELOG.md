@@ -4,6 +4,19 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.39.0
+
+### Added
+
+- Per-call AWS credentials for the Bedrock engines: completions (every
+  Bedrock token), Titan embeddings, Nova Canvas images, and Nova Reel
+  videos. `api_keys["aws"]` is `AIAwsCredentials` or a dict of its fields.
+  The engine builds every AWS client from one session made from them, never
+  the process's credential chain, and the model check probes with them.
+- `AIAwsCredentials`, exported from `ai_api_unified.ai_credentials`; its
+  repr shows no value and it refuses pickling.
+- `providers.aws.credential_ref`.
+
 ## 3.38.0
 
 ### Added

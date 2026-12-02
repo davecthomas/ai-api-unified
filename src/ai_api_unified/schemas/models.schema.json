@@ -62,7 +62,7 @@
     },
     "AIAwsProviderSettings": {
       "additionalProperties": false,
-      "description": "`providers.aws`: Bedrock. Credentials stay in the AWS credential chain.",
+      "description": "`providers.aws`: Bedrock. Credentials come from the AWS credential chain,\nor per call from `api_keys[\"aws\"]`.",
       "properties": {
         "region": {
           "anyOf": [
@@ -75,6 +75,20 @@
           ],
           "default": null,
           "title": "Region"
+        },
+        "credential_ref": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential Ref"
         }
       },
       "title": "AIAwsProviderSettings",

@@ -18,6 +18,7 @@ from pydantic import PrivateAttr
 
 from .ai_credentials import (
     DICT_KEY_SETTING_BY_PROVIDER,
+    AIAwsCredentials,
     AICredentials,
     credential_provider_for_engine,
     resolve_credentials,
@@ -1758,7 +1759,13 @@ class AIFactory:
             # Early return: the engine reads the process settings.
             return dict_kwargs
         try:
-            dict_kwargs["api_key"] = credentials.require_key_for_engine(str_engine)
+            object_key: Any = credentials.require_key_for_engine(str_engine)
+            # A Bedrock engine takes the caller's AWS credentials, any other
+            # engine its key.
+            if isinstance(object_key, AIAwsCredentials):
+                dict_kwargs["aws_credentials"] = object_key
+            else:
+                dict_kwargs["api_key"] = object_key
         except AiProviderConfigurationError as exception:
             raise AIFactory._construction_config_error(
                 exception, str_capability, str_engine
@@ -1774,6 +1781,7 @@ class AIFactory:
         base_url: str | None,
         *,
         api_key: str | None = None,
+        aws_credentials: AIAwsCredentials | None = None,
         credential_id: str | None = None,
     ) -> AIBaseCompletions:
         """
@@ -1785,6 +1793,8 @@ class AIFactory:
             base_url: Optional API base-URL override.
             api_key: Optional per-call provider key; the engine then reads
                 no key from the settings.
+            aws_credentials: Optional per-call AWS credentials for a Bedrock
+                engine, in place of the AWS credential chain.
             credential_id: Non-secret label of the per-call credentials,
                 recorded on the client.
 
@@ -1822,6 +1832,8 @@ class AIFactory:
                         f"Engine {str_engine!r} does not take a per-call API key."
                     )
                 dict_client_kwargs["api_key"] = api_key
+            if aws_credentials is not None:
+                dict_client_kwargs["aws_credentials"] = aws_credentials
             completions_client: AIBaseCompletions = class_completions_client(
                 **dict_client_kwargs
             )
@@ -2294,13 +2306,14 @@ class AIFactory:
             if model_name is not None
             else str(env_settings.get_setting(CLASSIFIER_MODEL_NAME_KEY, "") or "")
         )
-        # Resolved before the build so a missing key reads as what it is.
-        str_api_key: str | None = (
-            AIFactory._credential_kwargs(
+        # Resolved before the build so a missing key reads as what it is:
+        # `api_key`, or `aws_credentials` for a Bedrock engine.
+        dict_key_kwargs: dict[str, Any] = (
+            AIFactory._key_kwargs(
                 credentials, str_engine, AI_PROVIDER_CAPABILITY_CLASSIFICATION
-            )["api_key"]
+            )
             if credentials is not None
-            else None
+            else {}
         )
         try:
             ai_provider_spec: AiProviderSpec = AIFactory._lookup_provider_spec(
@@ -2317,7 +2330,7 @@ class AIFactory:
             if base_url is not None:
                 dict_client_kwargs["base_url"] = base_url
             if credentials is not None:
-                dict_client_kwargs["api_key"] = str_api_key
+                dict_client_kwargs.update(dict_key_kwargs)
                 if _accepts_argument(class_classifier_client, "credential_id"):
                     dict_client_kwargs["credential_id"] = credentials.credential_id
             if (

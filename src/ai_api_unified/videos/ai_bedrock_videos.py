@@ -5,7 +5,6 @@ import logging
 from pathlib import Path
 from typing import Any, ClassVar
 
-import boto3
 from pydantic import BaseModel, Field, model_validator
 
 from ai_api_unified.ai_base import (
@@ -101,7 +100,8 @@ class AINovaReelVideos(AIBedrockBase, AIBaseVideos):
         AIBedrockBase.__init__(self, model=resolved_model, **kwargs)
         AIBaseVideos.__init__(self, model=resolved_model)
         self.video_model_name: str = resolved_model
-        self.s3_client = boto3.client("s3", region_name=self.region)
+        # The output bucket is read with the same credentials as the job.
+        self.s3_client = self._aws_client("s3", region_name=self.region)
 
     def model_name(self) -> str:
         return self.video_model_name

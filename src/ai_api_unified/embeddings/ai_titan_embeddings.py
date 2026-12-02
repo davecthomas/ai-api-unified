@@ -20,6 +20,7 @@ from ..pricing.pricing_registry import (
     enforce_model_lifecycle,
     get_model_pricing,
 )
+from ..ai_credentials import AIAwsCredentials
 from ..util.env_settings import EnvSettings
 from ..util.log_safety import describe_exception
 
@@ -62,18 +63,37 @@ class AiTitanEmbeddings(AIBaseEmbeddings):
 
     MAX_EMBEDDING_WORKERS = 32  # Max number of parallel embedding requests
 
-    def __init__(self, model: str = "", dimensions: int = 0):
+    def __init__(
+        self,
+        model: str = "",
+        dimensions: int = 0,
+        aws_credentials: AIAwsCredentials | None = None,
+    ):
         """
         Args:
             model (str): Titan v2 model ID, e.g. 'amazon.titan-embed-text-v2:0'.
             dimensions (int): The desired embedding size: 1024 (default), 512, or 256.
+            aws_credentials: Optional per-call AWS credentials; the client is
+                then built from them, never the process's credential chain.
         """
         settings = EnvSettings()  # Load settings from the EnvSettings class
 
         self.embedding_model = model if model else "amazon.titan-embed-text-v2:0"
         enforce_model_lifecycle(PROVIDER_BEDROCK, self.embedding_model)
         self.dimensions = dimensions if dimensions else 1024
-        self.region_name = settings.get("AWS_REGION", "us-east-1")
+        self.region_name = (
+            aws_credentials.region if aws_credentials is not None else None
+        ) or settings.get("AWS_REGION", "us-east-1")
+        client_source: Any = (
+            boto3.Session(
+                aws_access_key_id=aws_credentials.access_key_id,
+                aws_secret_access_key=aws_credentials.secret_access_key,
+                aws_session_token=aws_credentials.session_token,
+                region_name=self.region_name,
+            )
+            if aws_credentials is not None
+            else boto3
+        )
 
         try:
             # Config and create the Bedrock runtime client, ensuring things don't hang forever (the default behavior).
@@ -82,12 +102,10 @@ class AiTitanEmbeddings(AIBaseEmbeddings):
                 read_timeout=30,  # max 30s to receive any data
                 retries={"max_attempts": 3},  # optional: auto-retry at HTTP level
             )
-            self.client = boto3.client(
+            self.client = client_source.client(
                 service_name="bedrock-runtime",
                 region_name=self.region_name,
                 config=bedrock_cfg,
-                # aws_access_key_id=aws_access_key,
-                # aws_secret_access_key=aws_secret_key,
             )
         except Exception as e:
             raise RuntimeError(

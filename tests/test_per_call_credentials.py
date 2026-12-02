@@ -158,6 +158,10 @@ class TestCredentialsObject:
 
     def test_unknown_provider_is_refused_without_echoing_the_key(self) -> None:
         with pytest.raises(ValueError, match="unknown provider") as caught:
+            AICredentials(credential_id="u", api_keys={"bogus": USER_OPENAI_KEY})
+        _assert_no_key(str(caught.value))
+        # A string where AWS credentials belong is refused, also without it.
+        with pytest.raises(ValueError, match="aws entry") as caught:
             AICredentials(credential_id="u", api_keys={"aws": USER_OPENAI_KEY})
         _assert_no_key(str(caught.value))
 
@@ -184,7 +188,9 @@ class TestCredentialsObject:
         assert credential_provider_for_engine("openai-compatible") == (
             "openai_compatible"
         )
-        assert credential_provider_for_engine("nova") is None
+        # The Bedrock tokens take per-call AWS credentials from 3.39.0.
+        assert credential_provider_for_engine("nova") == "aws"
+        assert credential_provider_for_engine("no-such-engine") is None
 
     def test_missing_reason_names_the_provider_and_the_id(self) -> None:
         credentials = AICredentials(
@@ -193,7 +199,10 @@ class TestCredentialsObject:
         assert credentials.missing_reason("openai") is None
         str_reason = credentials.missing_reason("claude") or ""
         assert "anthropic" in str_reason and "user-9" in str_reason
-        assert "does not take a per-call" in (credentials.missing_reason("nova") or "")
+        assert "does not take a per-call" in (
+            credentials.missing_reason("no-such-engine") or ""
+        )
+        assert "'aws'" in (credentials.missing_reason("nova") or "")
         with pytest.raises(AiProviderConfigurationError, match="never uses"):
             credentials.require_key_for_engine("claude")
 
