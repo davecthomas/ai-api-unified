@@ -80,6 +80,75 @@
       "title": "AIAwsProviderSettings",
       "type": "object"
     },
+    "AIAzureOpenAIProviderSettings": {
+      "additionalProperties": false,
+      "description": "`providers.azure_openai`: the `azure-openai` engine.",
+      "properties": {
+        "endpoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Endpoint"
+        },
+        "auth": {
+          "anyOf": [
+            {
+              "enum": [
+                "api_key",
+                "entra_id"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Auth"
+        },
+        "token_scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Token Scope"
+        },
+        "deployments": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Deployments",
+          "type": "object"
+        },
+        "credential_ref": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential Ref"
+        }
+      },
+      "title": "AIAzureOpenAIProviderSettings",
+      "type": "object"
+    },
     "AIAzureSpeechProviderSettings": {
       "additionalProperties": false,
       "description": "`providers.azure_speech`: the Azure voice engine.",
@@ -730,6 +799,9 @@
         },
         "azure_speech": {
           "$ref": "#/$defs/AIAzureSpeechProviderSettings"
+        },
+        "azure_openai": {
+          "$ref": "#/$defs/AIAzureOpenAIProviderSettings"
         }
       },
       "title": "AIProvidersSelection",

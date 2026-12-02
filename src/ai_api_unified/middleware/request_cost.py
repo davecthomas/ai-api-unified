@@ -66,6 +66,10 @@ LINE_ITEM_OUTCOME_OK: str = "ok"
 LINE_ITEM_OUTCOME_ERROR: str = "error"
 REQUEST_STATUS_OK: str = "ok"
 REQUEST_STATUS_ERROR: str = "error"
+# Call metadata naming the cataloged provider and model a call is priced as,
+# for an engine whose model name is not cataloged (an Azure deployment).
+PRICING_PROVIDER_METADATA_KEY: str = "pricing_provider"
+PRICING_MODEL_METADATA_KEY: str = "pricing_model"
 
 DECIMAL_ZERO: Decimal = Decimal("0")
 
@@ -312,9 +316,16 @@ def resolve_call_pricing(call_context: AiApiCallContextModel) -> AIModelPricing 
     if call_context.model_name is None:
         # Early return because a model is required to resolve pricing.
         return None
-    pricing: AIModelPricing | None = get_model_pricing(
-        call_context.provider_vendor, call_context.model_name
+    # An engine whose model name is not cataloged, such as an Azure OpenAI
+    # deployment, names the cataloged model it is priced as on the call.
+    metadata: Mapping[str, Any] = call_context.dict_metadata
+    str_provider: str = str(
+        metadata.get(PRICING_PROVIDER_METADATA_KEY) or call_context.provider_vendor
     )
+    str_model: str = str(
+        metadata.get(PRICING_MODEL_METADATA_KEY) or call_context.model_name
+    )
+    pricing: AIModelPricing | None = get_model_pricing(str_provider, str_model)
     if pricing is None or pricing.token_rates is None:
         # Early return because this model has no token pricing on record.
         return None

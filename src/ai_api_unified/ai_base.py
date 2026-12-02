@@ -4713,9 +4713,11 @@ class AIBaseCompletions(AIBase):
                 else None
             ),
         )
+        # A model name the registry does not catalog, such as an Azure
+        # deployment, is priced by the client's own resolved capabilities.
         pricing: Any = get_model_pricing(
             client._resolve_observability_provider_vendor(), client.model_name
-        )
+        ) or getattr(client.capabilities, "pricing", None)
         rates: Any = getattr(pricing, "token_rates", None)
         usd_input: Decimal | None = None
         usd_max: Decimal | None = None

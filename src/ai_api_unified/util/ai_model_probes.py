@@ -80,6 +80,11 @@ TUPLE_OPENAI_COMPATIBLE_CREDENTIAL_SETTINGS: tuple[str, ...] = (
     "OPENAI_COMPATIBLE_BASE_URL",
     "OPENAI_COMPATIBLE_API_KEY",
 )
+TUPLE_AZURE_OPENAI_CREDENTIAL_SETTINGS: tuple[str, ...] = (
+    "AZURE_OPENAI_ENDPOINT",
+    "AZURE_OPENAI_API_KEY",
+    "AZURE_OPENAI_AUTH",
+)
 TUPLE_ANTHROPIC_CREDENTIAL_SETTINGS: tuple[str, ...] = (
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL_OVERRIDE",
@@ -225,6 +230,39 @@ def probe_openai_decisions(
         )
     # Normal return with the catalog answer for the id.
     return probe_openai(str_id, base_url, api_key=api_key)
+
+
+def probe_azure_openai(
+    str_model: str, base_url: str | None, *, api_key: str | None = None
+) -> TypeProbeAnswer:
+    """
+    Azure's data plane cannot list a resource's deployments, so a configured
+    deployment is unverifiable; the probe reports only a missing endpoint or
+    key, which would stop every call.
+    """
+    env: EnvSettings = EnvSettings()
+    if not (
+        base_url or str(env.get_setting("AZURE_OPENAI_ENDPOINT", "") or "").strip()
+    ):
+        # Early return: no resource to call.
+        return _unreachable("AZURE_OPENAI_ENDPOINT not set")
+    str_auth: str = str(env.get_setting("AZURE_OPENAI_AUTH", "") or "").strip()
+    str_key: str = (
+        api_key.strip()
+        if api_key is not None
+        else str(env.get_setting("AZURE_OPENAI_API_KEY", "") or "").strip()
+    )
+    if str_auth.lower() != "entra_id" and not str_key:
+        # Early return: key auth without a key.
+        return _unreachable("AZURE_OPENAI_API_KEY not set")
+    if str_auth.lower() == "entra_id":
+        try:
+            import azure.identity  # noqa: F401
+        except ImportError:
+            # Early return: Entra ID cannot get a token without its extra.
+            return _unreachable("azure_openai extra not installed")
+    # Normal return: the deployment cannot be listed.
+    return _unverifiable("Azure OpenAI cannot list deployments")
 
 
 def probe_openai_compatible(
@@ -545,6 +583,11 @@ def register_default_probes() -> None:
         "openai-compatible",
         probe_openai_compatible,
         TUPLE_OPENAI_COMPATIBLE_CREDENTIAL_SETTINGS,
+    )
+    AiModelChecker.register_probe(
+        "azure-openai",
+        probe_azure_openai,
+        TUPLE_AZURE_OPENAI_CREDENTIAL_SETTINGS,
     )
     AiModelChecker.register_probe(
         "claude", probe_anthropic, TUPLE_ANTHROPIC_CREDENTIAL_SETTINGS

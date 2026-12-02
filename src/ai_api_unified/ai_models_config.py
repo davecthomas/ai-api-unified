@@ -315,6 +315,24 @@ class AIOpenAICompatibleProviderSettings(BaseModel):
     credential_ref: str | None = Field(default=None, min_length=1, max_length=256)
 
 
+class AIAzureOpenAIProviderSettings(BaseModel):
+    """`providers.azure_openai`: the `azure-openai` engine."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Resource URL, such as https://<resource>.openai.azure.com; the engine
+    # appends /openai/v1/.
+    endpoint: str | None = None
+    # api_key (AZURE_OPENAI_API_KEY) or entra_id (DefaultAzureCredential).
+    auth: Literal["api_key", "entra_id"] | None = None
+    # Entra ID token scope.
+    token_scope: str | None = None
+    # Deployment name -> the OpenAI model it runs, for pricing and lifecycle.
+    deployments: dict[str, str] = Field(default_factory=dict)
+    # See CREDENTIAL_REF_NOTE.
+    credential_ref: str | None = Field(default=None, min_length=1, max_length=256)
+
+
 class AIAzureSpeechProviderSettings(BaseModel):
     """`providers.azure_speech`: the Azure voice engine."""
 
@@ -344,12 +362,21 @@ class AIProvidersSelection(BaseModel):
     azure_speech: AIAzureSpeechProviderSettings = Field(
         default_factory=AIAzureSpeechProviderSettings
     )
+    azure_openai: AIAzureOpenAIProviderSettings = Field(
+        default_factory=AIAzureOpenAIProviderSettings
+    )
 
     def credential_refs(self) -> dict[str, str]:
         """Provider name -> its `credential_ref`, for the providers that set one."""
         dict_refs: dict[str, str] = {}
         # Loop over the providers that can carry a reference.
-        for str_provider in ("openai", "anthropic", "google", "openai_compatible"):
+        for str_provider in (
+            "openai",
+            "anthropic",
+            "google",
+            "openai_compatible",
+            "azure_openai",
+        ):
             str_ref: str | None = getattr(self, str_provider).credential_ref
             if str_ref:
                 dict_refs[str_provider] = str_ref
@@ -631,6 +658,18 @@ DICT_SETTING_GETTERS: dict[str, Callable[[AIModelsConfig], Any]] = {
         lambda c: c.providers.openai_compatible.thinking_control
     ),
     "MICROSOFT_COGNITIVE_SERVICES_REGION": lambda c: c.providers.azure_speech.region,
+    "AZURE_OPENAI_ENDPOINT": lambda c: c.providers.azure_openai.endpoint,
+    "AZURE_OPENAI_AUTH": lambda c: c.providers.azure_openai.auth,
+    "AZURE_OPENAI_TOKEN_SCOPE": lambda c: c.providers.azure_openai.token_scope,
+    # No .env key ever held this; it is served from the file only, as JSON
+    # text, since settings values travel as strings.
+    "AZURE_OPENAI_DEPLOYMENTS": (
+        lambda c: (
+            json.dumps(c.providers.azure_openai.deployments)
+            if c.providers.azure_openai.deployments
+            else None
+        )
+    ),
     "BEDROCK_VIDEO_OUTPUT_S3_URI": lambda c: c.videos.bedrock_output_s3_uri,
     "AI_STRICT_DEPRECATIONS": lambda c: c.strict_deprecations,
 }

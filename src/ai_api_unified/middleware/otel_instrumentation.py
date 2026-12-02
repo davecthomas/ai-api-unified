@@ -72,6 +72,7 @@ DICT_PROVIDER_NAME_BY_VENDOR: dict[str, str] = {
     "anthropic": "anthropic",
     "bedrock": "aws.bedrock",
     "google": "gcp.gen_ai",
+    "azure_openai": "azure.ai.openai",
 }
 
 # Operations that are not inference: provider token counting, and fetching a

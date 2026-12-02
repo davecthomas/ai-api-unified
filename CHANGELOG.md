@@ -4,6 +4,21 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.37.0
+
+### Added
+
+- Azure OpenAI completions: the `azure-openai` engine on Azure's v1 API,
+  with key or Entra ID auth (`azure_openai` extra), deployment-to-model
+  pricing from `providers.azure_openai.deployments`, per-call keys under the
+  `azure_openai` credential provider, and a model check that reports a
+  deployment as unverifiable.
+- Call metadata `pricing_provider` and `pricing_model` name the cataloged
+  model a call is priced as, for an engine whose model name is not
+  cataloged. Cost events and request reports read them. The Azure engine
+  sets them per client, so a configuration change never reprices an
+  existing client's calls.
+
 ## 3.36.0
 
 ### Added

@@ -120,6 +120,21 @@ DICT_TUPLE_AI_PROVIDER_REGISTRY: dict[TypeAiProviderRegistryKey, AiProviderSpec]
     ),
     (
         AI_PROVIDER_CAPABILITY_COMPLETIONS,
+        "azure-openai",
+    ): AiProviderSpec(
+        str_capability=AI_PROVIDER_CAPABILITY_COMPLETIONS,
+        str_engine="azure-openai",
+        str_module_path=("ai_api_unified.completions.ai_azure_openai_completions"),
+        str_class_name="AiAzureOpenAICompletions",
+        # Key auth needs only the OpenAI SDK; the azure_openai extra adds
+        # azure-identity for Entra ID.
+        str_required_extra="azure_openai",
+        str_consumer_install_command=("poetry add 'ai-api-unified[azure_openai]'"),
+        str_local_install_command='poetry install --extras "azure_openai"',
+        set_str_dependency_roots={"openai"},
+    ),
+    (
+        AI_PROVIDER_CAPABILITY_COMPLETIONS,
         "google-gemini",
     ): AiProviderSpec(
         str_capability=AI_PROVIDER_CAPABILITY_COMPLETIONS,
