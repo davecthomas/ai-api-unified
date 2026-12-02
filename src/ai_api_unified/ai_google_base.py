@@ -3,6 +3,7 @@ from __future__ import (
 )  # Keep annotations as strings to avoid import-order issues.
 
 import logging
+import os
 import secrets
 import time
 from typing import Any, Callable, ClassVar, TypeVar
@@ -28,6 +29,10 @@ from ai_api_unified.ai_provider_exceptions import (
 )
 from ai_api_unified.util.env_settings import EnvSettings
 from ai_api_unified.util.log_safety import describe_exception
+from ai_api_unified.util.sdk_http import (
+    TUPLE_HTTP_TIMEOUT_ERRORS,
+    TUPLE_HTTP_TRANSPORT_ERRORS,
+)
 
 GOOGLE_BASE_URL_OVERRIDE_SETTING: str = "GOOGLE_GEMINI_BASE_URL_OVERRIDE"
 GOOGLE_CREDENTIALS_FILE_SETTING: str = "GOOGLE_APPLICATION_CREDENTIALS"
@@ -38,6 +43,10 @@ GOOGLE_CLOUD_PLATFORM_SCOPE: str = "https://www.googleapis.com/auth/cloud-platfo
 # while models.get still answers 200 (probed 2026-10-21, issue #45).
 GOOGLE_LOCATION_GLOBAL: str = "global"
 DEFAULT_GOOGLE_LOCATION: str = GOOGLE_LOCATION_GLOBAL
+# The Gemini Developer API version the client pins, the default before
+# google-genai 3.0.0. The SDK's own variable overrides it.
+GEMINI_DEVELOPER_API_VERSION: str = "v1beta"
+GOOGLE_GENAI_API_VERSION_ENV: str = "GOOGLE_GENAI_API_VERSION"
 
 T = TypeVar("T")
 
@@ -92,12 +101,10 @@ def gemini_init_failure_is_transient(error: Exception) -> bool:
     Returns:
         True for an outage; False for anything that should stop the build.
     """
-    import httpx
-
-    if isinstance(error, httpx.TimeoutException):
+    if isinstance(error, TUPLE_HTTP_TIMEOUT_ERRORS):
         # Early return: the request timed out.
         return True
-    if isinstance(error, httpx.TransportError):
+    if isinstance(error, TUPLE_HTTP_TRANSPORT_ERRORS):
         # Early return: the host could not be reached.
         return True
     if isinstance(error, (gexc.ServiceUnavailable, gexc.DeadlineExceeded)):
@@ -324,10 +331,22 @@ class AIGoogleBase:
             if auth_method == self.GOOGLE_AUTH_METHOD_API_KEY
             else self._load_service_account_credentials(env_settings)
         )
-        dict_client_kwargs: dict[str, Any] = {}
+        dict_http_options: dict[str, Any] = {}
         if str_base_url:
+            dict_http_options["base_url"] = str_base_url
+        if (
+            auth_method == self.GOOGLE_AUTH_METHOD_API_KEY
+            and not os.environ.get(GOOGLE_GENAI_API_VERSION_ENV, "").strip()
+        ):
+            # google-genai 3.0.0 moved the Gemini Developer API default from
+            # v1beta to v1, which lacks preview models, the -latest aliases,
+            # and context caching. Pinning v1beta keeps 2.x behavior on every
+            # SDK version; GOOGLE_GENAI_API_VERSION, read by the SDK, wins.
+            dict_http_options["api_version"] = GEMINI_DEVELOPER_API_VERSION
+        dict_client_kwargs: dict[str, Any] = {}
+        if dict_http_options:
             dict_client_kwargs["http_options"] = genai.types.HttpOptions(
-                base_url=str_base_url
+                **dict_http_options
             )
 
         try:

@@ -18,6 +18,11 @@ from unittest.mock import Mock, patch
 import httpx
 import pytest
 
+try:
+    import httpx2
+except ImportError:  # No SDK here is built on httpx2.
+    httpx2 = None
+
 pytest.importorskip("anthropic")
 pytest.importorskip("openai")
 pytest.importorskip("boto3")
@@ -495,6 +500,16 @@ class TestGemini:
             (httpx.ConnectError("connection refused"), R.UNAVAILABLE),
             (httpx.ReadError("connection reset"), R.UNAVAILABLE),
             (httpx.RemoteProtocolError("peer closed connection"), R.UNAVAILABLE),
+            # google-genai 3.x raises httpx2's errors, which do not subclass
+            # httpx's.
+            *(
+                [
+                    (httpx2.ReadTimeout("read timed out"), R.TIMEOUT),
+                    (httpx2.ConnectError("connection refused"), R.UNAVAILABLE),
+                ]
+                if httpx2 is not None
+                else []
+            ),
         ],
     )
     def test_httpx_transport_errors_are_typed(

@@ -347,9 +347,12 @@ class TestGeminiOverride:
                 mock_genai.types.HttpOptions = lambda **kw: kw
                 base.get_client(model="gemini-2.5-flash")
         kwargs = mock_genai.Client.call_args.kwargs
-        assert kwargs["http_options"] == {"base_url": "https://gw.internal/gemini"}
+        assert kwargs["http_options"] == {
+            "base_url": "https://gw.internal/gemini",
+            "api_version": "v1beta",
+        }
 
-    def test_no_http_options_without_override(self):
+    def test_only_the_api_version_without_override(self):
         base = AIGoogleBase()
         with patch.dict(
             os.environ,
@@ -357,6 +360,27 @@ class TestGeminiOverride:
                 "GOOGLE_GEMINI_API_KEY": "k",
                 "GOOGLE_AUTH_METHOD": "api_key",
                 "GOOGLE_GEMINI_BASE_URL_OVERRIDE": "",
+            },
+        ):
+            os.environ.pop("GOOGLE_GENAI_API_VERSION", None)
+            with patch("ai_api_unified.ai_google_base.genai") as mock_genai:
+                mock_genai.types.HttpOptions = lambda **kw: kw
+                base.get_client(model="gemini-2.5-flash")
+        # google-genai 3.x defaults the Developer API to v1; the engine pins
+        # the v1beta that 2.x used.
+        assert mock_genai.Client.call_args.kwargs["http_options"] == {
+            "api_version": "v1beta"
+        }
+
+    def test_the_sdk_variable_overrides_the_pin(self):
+        base = AIGoogleBase()
+        with patch.dict(
+            os.environ,
+            {
+                "GOOGLE_GEMINI_API_KEY": "k",
+                "GOOGLE_AUTH_METHOD": "api_key",
+                "GOOGLE_GEMINI_BASE_URL_OVERRIDE": "",
+                "GOOGLE_GENAI_API_VERSION": "v1",
             },
         ):
             with patch("ai_api_unified.ai_google_base.genai") as mock_genai:

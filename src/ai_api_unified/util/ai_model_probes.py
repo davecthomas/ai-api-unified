@@ -33,6 +33,7 @@ catch).
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from .ai_model_checker import AiModelChecker, AiModelCheckStatus
@@ -385,6 +386,11 @@ def probe_google_gemini(
     try:
         from google import genai
         from google.genai import errors as gerr
+
+        from ..ai_google_base import (
+            GEMINI_DEVELOPER_API_VERSION,
+            GOOGLE_GENAI_API_VERSION_ENV,
+        )
     except ImportError:
         # Early return: the extra is not installed.
         return _unreachable("google_gemini extra not installed")
@@ -415,8 +421,14 @@ def probe_google_gemini(
         str(env.get_setting("GOOGLE_GEMINI_BASE_URL_OVERRIDE", "") or "").strip()
         or None
     )
+    dict_http_options: dict[str, Any] = {}
     if str_base:
-        dict_kwargs["http_options"] = genai.types.HttpOptions(base_url=str_base)
+        dict_http_options["base_url"] = str_base
+    if not os.environ.get(GOOGLE_GENAI_API_VERSION_ENV, "").strip():
+        # The engine's own API version (ai_google_base.py), so a preview
+        # model served only on v1beta is not reported missing.
+        dict_http_options["api_version"] = GEMINI_DEVELOPER_API_VERSION
+    dict_kwargs["http_options"] = genai.types.HttpOptions(**dict_http_options)
     client: Any = genai.Client(**dict_kwargs)
     try:
         client.models.get(model=str_model)

@@ -5,7 +5,6 @@ import random
 import time
 from typing import Any
 
-import httpx
 from openai import BadRequestError, OpenAI
 from openai.types import CreateEmbeddingResponse, EmbeddingCreateParams
 
@@ -27,6 +26,7 @@ from ..pricing.pricing_registry import (
 )
 from ..util.env_settings import EnvSettings
 from ..util.log_safety import describe_exception
+from ..util.sdk_http import TUPLE_HTTP_STATUS_ERRORS, TUPLE_HTTP_TIMEOUT_ERRORS
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -243,7 +243,7 @@ class AiOpenAIEmbeddings(AIBaseEmbeddings, AIOpenAIBase):
                     )
                     # Normal return with the single embedding result and metadata-only summary inputs.
                     return observed_result
-                except httpx.TimeoutException as exception:
+                except TUPLE_HTTP_TIMEOUT_ERRORS as exception:
                     wait_time: int = self.backoff_delays[attempt]
                     _LOGGER.warning(
                         "OpenAI embeddings attempt %s failed: %s. Retrying in %s seconds.",
@@ -253,7 +253,7 @@ class AiOpenAIEmbeddings(AIBaseEmbeddings, AIOpenAIBase):
                     )
                     time.sleep(wait_time + random.uniform(0, 1))
 
-                except httpx.HTTPStatusError as exception:
+                except TUPLE_HTTP_STATUS_ERRORS as exception:
                     if exception.response.status_code == 429:
                         wait_time = self.backoff_delays[attempt]
                         _LOGGER.warning(
@@ -390,10 +390,13 @@ class AiOpenAIEmbeddings(AIBaseEmbeddings, AIOpenAIBase):
                     # Normal return with the caller-facing batch embeddings payload.
                     return observed_result
 
-                except (httpx.TimeoutException, httpx.HTTPStatusError) as exception:
+                except (
+                    *TUPLE_HTTP_TIMEOUT_ERRORS,
+                    *TUPLE_HTTP_STATUS_ERRORS,
+                ) as exception:
                     wait_time: int = self.backoff_delays[attempt]
                     if (
-                        isinstance(exception, httpx.HTTPStatusError)
+                        isinstance(exception, TUPLE_HTTP_STATUS_ERRORS)
                         and exception.response.status_code != 429
                     ):
                         _LOGGER.error(

@@ -1,4 +1,4 @@
-# ai-api-unified 3.41.0
+# ai-api-unified 3.42.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -2608,7 +2608,7 @@ Every section of `models.json` is documented in
 | `providers.anthropic.base_url` | API base-URL override for the `claude` engine (https required) |
 | `providers.anthropic.admin_base_url` | Separate override for the Anthropic Admin API lookup; the admin key does not follow `base_url` |
 | `providers.anthropic.user` | End-user id for Claude calls |
-| `providers.google.auth_method` | `api_key` (default) or `service_account` (Vertex) |
+| `providers.google.auth_method` | `api_key` (default) or `service_account` (Vertex). With `api_key`, the client uses Gemini API version `v1beta`, the default before google-genai 3.0.0, which serves preview models and the `-latest` aliases; the SDK's `GOOGLE_GENAI_API_VERSION` environment variable overrides it |
 | `providers.google.project_id`, `providers.google.location` | Vertex project and region, for `service_account` |
 | `providers.google.base_url` | API base-URL override for `google-gemini` (https required) |
 | `providers.aws.region` | Bedrock region, used when the environment sets no `AWS_REGION` (default `us-east-1`) |

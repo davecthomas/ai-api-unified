@@ -35,7 +35,6 @@ import time
 from collections.abc import Iterator
 from typing import Any, ClassVar, Type
 
-import httpx
 from google import genai
 from google.genai import errors as gerr
 from google.genai.types import GenerateContentResponse
@@ -80,6 +79,7 @@ from ..middleware.observability_runtime import (
 )
 from ..pricing.pricing_registry import PROVIDER_GOOGLE, enforce_model_lifecycle
 from ..util.env_settings import EnvSettings
+from ..util.sdk_http import TUPLE_HTTP_TIMEOUT_ERRORS, TUPLE_HTTP_TRANSPORT_ERRORS
 from ..util.log_safety import describe_exception
 from .ai_google_gemini_capabilities import (
     AICompletionsCapabilitiesGoogle,
@@ -1240,7 +1240,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                     # Gemini model on the same key can still serve.
                     account_wide=reason is AiFallbackReason.AUTH_REJECTED,
                 ) from exception
-        if isinstance(exception, httpx.TransportError):
+        if isinstance(exception, TUPLE_HTTP_TRANSPORT_ERRORS):
             # The SDK raises its httpx transport errors unwrapped (a timeout,
             # a refused connection, a reset mid-response), so map them the
             # way the other engines' SDKs map theirs to a connection error.
@@ -1250,7 +1250,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 status_code=None,
                 provider_engine=self.PROVIDER_ENGINE_TOKEN,
                 fallback_reason=classify_transport_fallback_reason(
-                    isinstance(exception, httpx.TimeoutException)
+                    isinstance(exception, TUPLE_HTTP_TIMEOUT_ERRORS)
                 ),
             ) from exception
         # Normal return so non-Google exceptions propagate unchanged.
