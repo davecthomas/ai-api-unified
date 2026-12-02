@@ -174,3 +174,24 @@ class TestEmbeddingsClient:
         with pytest.raises(Exception) as raised:
             client.generate_embeddings(TEST_OPENAI_TEXT)
         assert not isinstance(raised.value, AiProviderRequestError)
+
+
+class TestHttpx2Errors:
+    """httpx2, which anthropic 1.0.0 and later use, maps as httpx does."""
+
+    def test_status_and_transport_errors_are_typed(self) -> None:
+        httpx2: Any = pytest.importorskip("httpx2")
+        request: Any = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+        status: Exception = httpx2.HTTPStatusError(
+            "overloaded",
+            request=request,
+            response=httpx2.Response(529, request=request),
+        )
+        typed: AiProviderRequestError | None = map_provider_exception(
+            status, provider_engine="claude"
+        )
+        assert typed is not None and typed.status_code == 529
+        timeout: AiProviderRequestError | None = map_provider_exception(
+            httpx2.ReadTimeout("read timed out"), provider_engine="claude"
+        )
+        assert timeout is not None and timeout.fallback_reason is R.TIMEOUT

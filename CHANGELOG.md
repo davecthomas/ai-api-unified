@@ -4,6 +4,21 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.41.0
+
+### Changed
+
+- The `anthropic` extra allows anthropic SDK 1.x and 2.x
+  (`>=0.116.0,<3.0.0`, was `<1.0.0`). An application that needs a current
+  anthropic SDK can now install the library alongside it. From 1.0.0 the SDK
+  is built on `httpx2`, which installs next to `httpx` under its own import
+  name; the library's other SDKs keep using `httpx`.
+
+### Fixed
+
+- `httpx2` status and transport errors map to `AiProviderRequestError` with
+  their status and fallback reason, as `httpx` errors do.
+
 ## 3.40.0
 
 ### Added

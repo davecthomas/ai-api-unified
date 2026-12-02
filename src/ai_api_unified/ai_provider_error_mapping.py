@@ -168,7 +168,15 @@ def _from_botocore(
 def _from_httpx(
     exception: BaseException, str_engine: str
 ) -> AiProviderRequestError | None:
-    import httpx
+    """
+    Maps an httpx or httpx2 error. httpx2, the fork the anthropic SDK uses
+    from 1.0.0, has the same classes under its own import name.
+    """
+    httpx: Any
+    if _module_of(exception).startswith("httpx2"):
+        import httpx2 as httpx
+    else:
+        import httpx
 
     if isinstance(exception, httpx.HTTPStatusError):
         int_status: int | None = exception.response.status_code
