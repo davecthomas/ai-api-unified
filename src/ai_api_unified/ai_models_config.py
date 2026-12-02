@@ -339,6 +339,8 @@ class AIAzureSpeechProviderSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     region: str | None = None
+    # See CREDENTIAL_REF_NOTE.
+    credential_ref: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class AIProvidersSelection(BaseModel):
@@ -376,6 +378,7 @@ class AIProvidersSelection(BaseModel):
             "google",
             "openai_compatible",
             "azure_openai",
+            "azure_speech",
         ):
             str_ref: str | None = getattr(self, str_provider).credential_ref
             if str_ref:

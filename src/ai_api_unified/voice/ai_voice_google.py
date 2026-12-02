@@ -93,10 +93,16 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
 
     _tts_client: texttospeech.TextToSpeechClient | None = PrivateAttr(default=None)
     _env: EnvSettings | None = PrivateAttr(default=None)
+    # A per-call key, which forces API-key auth for this client alone.
+    _api_key: str | None = PrivateAttr(default=None)
 
-    def __init__(self, engine: str, **kwargs: Any) -> None:
+    def __init__(self, engine: str, api_key: str | None = None, **kwargs: Any) -> None:
         super().__init__(engine=engine, **kwargs)
         self._env = EnvSettings()
+        if api_key is not None:
+            if not api_key.strip():
+                raise RuntimeError("The api_key passed to AIVoiceGoogle is blank.")
+            self._api_key = api_key.strip()
 
         if self._tts_client is None:
             try:
@@ -159,8 +165,12 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
 
     def _get_google_auth_method(self) -> str:
         """
-        Returns the active Google auth method for voice operations.
+        Returns the active Google auth method for voice operations. A
+        per-call key forces API-key auth.
         """
+        if self._api_key is not None:
+            # Early return: the per-call key decides the auth method.
+            return self.GOOGLE_AUTH_METHOD_API_KEY
         return self._resolve_google_auth_method(self._get_env_settings())
 
     def _get_env_settings(self) -> EnvSettings:
@@ -175,6 +185,9 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         """
         Returns the configured Google API key for API-key voice auth.
         """
+        if self._api_key is not None:
+            # Early return with the per-call key; the setting is not read.
+            return self._api_key
         api_key: str | None = self._get_env_settings().get_setting(
             "GOOGLE_GEMINI_API_KEY",
             None,

@@ -1,4 +1,4 @@
-# ai-api-unified 3.37.0
+# ai-api-unified 3.38.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -2896,7 +2896,28 @@ client = AIFactory.get_ai_completions_client(
 ```
 
 `api_keys` maps a provider (`openai`, `anthropic`, `google`,
-`openai_compatible`) to that user's key, at most one key per provider.
+`openai_compatible`, `azure_openai`, `azure_speech`, `voyage`, `elevenlabs`,
+`typesafe`) to that user's key, at most one key per provider.
+
+From 3.38.0 every capability takes the same three arguments:
+`get_ai_embedding_client`, `get_ai_images_client`, `get_ai_video_client`,
+and `get_ai_voice_client`, as well as completions and classification. The
+engines that take a per-call key are listed below; the Bedrock ones do not
+yet.
+
+| Capability | Engines with per-call keys |
+| --- | --- |
+| Completions | `openai`, `openai-responses`, `openai-compatible`, `azure-openai`, `claude`, `google-gemini` |
+| Classification | the completions engines above, `openai-decisions`, `jev` |
+| Embeddings | `openai`, `google-gemini`, `voyage` |
+| Images | `openai`, `google-gemini` |
+| Videos | `openai`, `google-gemini` |
+| Voice | `openai`, `google`, `elevenlabs`, `azure` (the region stays a setting) |
+
+A Google per-call key is an API key and switches that client to API-key
+auth, even when the process uses a service account. An images or videos
+engine that does not take a key raises `TypeError` if one reaches it, so a
+call can never fall back to the environment's key.
 
 - Every client the call builds uses those keys: the primary, each fallback,
   each router tier, and the router's classifier.

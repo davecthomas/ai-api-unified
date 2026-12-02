@@ -91,6 +91,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         engine: str,
         retry_policy: str | None = None,
         base_url: str | None = None,
+        api_key: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(engine=engine, **kwargs)
@@ -98,8 +99,11 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         # elevenlabs do the same), so this runs ahead of the base's ValueError to
         # keep that contract. Strip first: the base treats a whitespace-only key
         # as missing, and this guard must agree or the exception type changes.
-        str_configured_api_key: str = str(
-            EnvSettings().get_setting("OPENAI_API_KEY", "") or ""
+        # A per-call key replaces the setting, which is then never read.
+        str_configured_api_key: str = (
+            api_key
+            if api_key is not None
+            else str(EnvSettings().get_setting("OPENAI_API_KEY", "") or "")
         ).strip()
         if not str_configured_api_key:
             raise RuntimeError("OPENAI_API_KEY is not set")
@@ -111,6 +115,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             self,
             retry_policy=retry_policy,
             base_url=base_url,
+            api_key=api_key,
         )
 
         # Supported formats – all 24 kHz output

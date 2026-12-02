@@ -48,6 +48,10 @@ PROVIDER_ANTHROPIC: str = "anthropic"
 PROVIDER_GOOGLE: str = "google"
 PROVIDER_OPENAI_COMPATIBLE: str = "openai_compatible"
 PROVIDER_AZURE_OPENAI: str = "azure_openai"
+PROVIDER_AZURE_SPEECH: str = "azure_speech"
+PROVIDER_VOYAGE: str = "voyage"
+PROVIDER_ELEVENLABS: str = "elevenlabs"
+PROVIDER_TYPESAFE: str = "typesafe"
 
 # Providers a per-call key can be supplied for; the names match the
 # `providers` section of models.json.
@@ -58,6 +62,10 @@ FROZENSET_CREDENTIAL_PROVIDERS: frozenset[str] = frozenset(
         PROVIDER_GOOGLE,
         PROVIDER_OPENAI_COMPATIBLE,
         PROVIDER_AZURE_OPENAI,
+        PROVIDER_AZURE_SPEECH,
+        PROVIDER_VOYAGE,
+        PROVIDER_ELEVENLABS,
+        PROVIDER_TYPESAFE,
     }
 )
 
@@ -72,6 +80,14 @@ DICT_CREDENTIAL_PROVIDER_BY_ENGINE: dict[str, str] = {
     "google-gemini": PROVIDER_GOOGLE,
     "openai-compatible": PROVIDER_OPENAI_COMPATIBLE,
     "azure-openai": PROVIDER_AZURE_OPENAI,
+    # Engine tokens are shared across capabilities: `openai` and
+    # `google-gemini` cover embeddings, images, videos, and voice too.
+    "voyage": PROVIDER_VOYAGE,
+    "elevenlabs": PROVIDER_ELEVENLABS,
+    # The `azure` and `google` engine tokens are the voice engines.
+    "azure": PROVIDER_AZURE_SPEECH,
+    "google": PROVIDER_GOOGLE,
+    "jev": PROVIDER_TYPESAFE,
 }
 
 # The settings key that holds each provider's process-wide key.
@@ -81,6 +97,10 @@ DICT_KEY_SETTING_BY_PROVIDER: dict[str, str] = {
     PROVIDER_GOOGLE: "GOOGLE_GEMINI_API_KEY",
     PROVIDER_OPENAI_COMPATIBLE: "OPENAI_COMPATIBLE_API_KEY",
     PROVIDER_AZURE_OPENAI: "AZURE_OPENAI_API_KEY",
+    PROVIDER_AZURE_SPEECH: "MICROSOFT_COGNITIVE_SERVICES_API_KEY",
+    PROVIDER_VOYAGE: "VOYAGE_API_KEY",
+    PROVIDER_ELEVENLABS: "ELEVEN_LABS_API_KEY",
+    PROVIDER_TYPESAFE: "TYPESAFE_API_KEY",
 }
 
 # credential_id goes into cache and cooldown keys, so it is kept to a

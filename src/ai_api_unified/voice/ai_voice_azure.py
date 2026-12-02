@@ -58,14 +58,19 @@ class AIVoiceAzure(AIVoiceBase):
         },
     ]
 
-    def __init__(self, *, engine: str, **kwargs: Any) -> None:
+    def __init__(
+        self, *, engine: str, api_key: str | None = None, **kwargs: Any
+    ) -> None:
         super().__init__(engine=engine, **kwargs)
         env_settings: EnvSettings = EnvSettings()
-        object_api_key: object = env_settings.get_setting(
-            "MICROSOFT_COGNITIVE_SERVICES_API_KEY",
-            "",
-        )
-        api_key: str = object_api_key if isinstance(object_api_key, str) else ""
+        # A per-call key replaces the setting; the region stays a setting.
+        if api_key is None:
+            object_api_key: object = env_settings.get_setting(
+                "MICROSOFT_COGNITIVE_SERVICES_API_KEY",
+                "",
+            )
+            api_key = object_api_key if isinstance(object_api_key, str) else ""
+        api_key = api_key.strip()
         if not api_key:
             raise RuntimeError("MICROSOFT_COGNITIVE_SERVICES_API_KEY is not set")
         object_region: object = env_settings.get_setting(

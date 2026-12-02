@@ -110,7 +110,9 @@ class AIGoogleGeminiImages(AIGoogleBase, AIBaseImages):
         "gemini-2.5-flash-image",  # shuts down 2026-10-02
     ]
 
-    def __init__(self, model: str | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self, model: str | None = None, *, api_key: str | None = None, **kwargs: Any
+    ) -> None:
         super().__init__(model=model, **kwargs)
 
         env_settings: EnvSettings = EnvSettings()
@@ -127,7 +129,10 @@ class AIGoogleGeminiImages(AIGoogleBase, AIBaseImages):
 
         self.image_model_name: str = image_model.strip()
         enforce_model_lifecycle(PROVIDER_GOOGLE, self.image_model_name)
-        self.client: genai.Client = self.get_client(model=self.image_model_name)
+        # A per-call key forces API-key auth for this client alone.
+        self.client: genai.Client = self.get_client(
+            model=self.image_model_name, api_key=api_key
+        )
 
     def model_name(self) -> str:
         return self.image_model_name

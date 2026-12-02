@@ -1865,6 +1865,57 @@ class AIFactory:
         )
 
     @staticmethod
+    def _resolve_call(
+        config: AIModelsConfig | Mapping[str, Any] | str | None,
+        api_keys: Mapping[str, str] | None,
+        credential_id: str | None,
+    ) -> tuple[AICredentials | None, EnvSettings, str | None]:
+        """
+        Resolves one factory call's credentials, settings, and credential_id,
+        as get_ai_completions_client does.
+
+        Returns:
+            The per-call credentials or None, the settings the factory reads
+            for this call, and the validated credential_id or None.
+        """
+        credentials: AICredentials | None = resolve_credentials(api_keys, credential_id)
+        document: AIModelsConfig | None = (
+            parse_models_document(config) if config is not None else None
+        )
+        str_credential_id: str | None = (
+            credentials.credential_id
+            if credentials is not None
+            else (validate_credential_id(credential_id) if credential_id else None)
+        )
+        env_settings: EnvSettings = (
+            EnvSettings()
+            if document is None and credentials is None
+            else _CallSettings.for_call(document, credentials)
+        )
+        # Normal return with the call's resolution.
+        return credentials, env_settings, str_credential_id
+
+    @staticmethod
+    def _key_kwargs(
+        credentials: AICredentials | None, str_engine: str, str_capability: str
+    ) -> dict[str, Any]:
+        """
+        The `api_key` argument for one engine's constructor; empty on the
+        process's own credentials.
+
+        Raises:
+            AiProviderConfigurationValueError: The credentials hold no key
+                the engine can use, or the engine takes no per-call key. The
+                environment's key is never used in its place.
+        """
+        dict_kwargs: dict[str, Any] = AIFactory._credential_kwargs(
+            credentials, str_engine, str_capability
+        )
+        dict_kwargs.pop("credential_id", None)
+        # Normal return with the key argument, if any.
+        return dict_kwargs
+
+    @staticmethod
     def _finish_capability_client(
         client: Any,
         *,
@@ -1873,16 +1924,22 @@ class AIFactory:
         str_engine: str,
         str_model: str,
         dict_identity_extra: dict[str, Any] | None = None,
+        credentials: AICredentials | None = None,
+        str_credential_id: str | None = None,
     ) -> None:
         """
         Checks a freshly built embeddings, images, or videos client's model
-        and stamps the configuration identity on it.
+        with the call's credentials, stamps the configuration identity on it,
+        and records the credential_id that keeps its cache entries apart.
         """
+        if str_credential_id is not None:
+            client.credential_id = str_credential_id
         AIFactory._check_capability_model(
             env_settings=env_settings,
             str_capability=str_capability,
             str_engine=str_engine,
             str_model=str_model,
+            credentials=credentials,
         )
         AIFactory._stamp_capability_identity(
             client,
@@ -1902,6 +1959,7 @@ class AIFactory:
         str_capability: str,
         str_engine: str,
         str_model: str,
+        credentials: AICredentials | None = None,
     ) -> None:
         """
         Verifies the configured model of an embeddings, images, or videos
@@ -1941,8 +1999,11 @@ class AIFactory:
             if str(raw_timeout or "").strip()
             else AiModelChecker()
         )
+        # A per-call check probes with the caller's key and is memoized under
+        # its credential_id.
         result: AiModelCheckResult = checker.check(
-            AIFallbackCandidate(engine=str_probe_engine, model=str_model)
+            AIFallbackCandidate(engine=str_probe_engine, model=str_model),
+            credentials,
         )
         str_setting: str = DICT_MODEL_SETTING_BY_CAPABILITY.get(
             str_capability, f"{str_capability}.model"
@@ -2002,6 +2063,10 @@ class AIFactory:
     def get_ai_embedding_client(
         embedding_engine: str | None = None,
         model_name: str | None = None,
+        *,
+        config: AIModelsConfig | Mapping[str, Any] | str | None = None,
+        api_keys: Mapping[str, str] | None = None,
+        credential_id: str | None = None,
     ) -> AIBaseEmbeddings:
         """
         Instantiates the configured embeddings client.
@@ -2009,13 +2074,21 @@ class AIFactory:
         Args:
             embedding_engine: Optional engine override; falls back to environment config.
             model_name: Optional model override; falls back to environment config.
+            config: Optional models document for this call alone, as on
+                get_ai_completions_client.
+            api_keys: Optional provider keys for this call alone; requires
+                `credential_id`. See ai_credentials.py.
+            credential_id: Non-secret label for the keys; cached answers are
+                kept per credential_id.
 
         Returns:
             Concrete AIBaseEmbeddings implementation for the requested engine.
             Raises ValueError for unsupported engines and RuntimeError-derived
             provider exceptions for dependency/runtime loading failures.
         """
-        env_settings: EnvSettings = EnvSettings()
+        credentials, env_settings, str_credential_id = AIFactory._resolve_call(
+            config, api_keys, credential_id
+        )
         str_engine: str = AIFactory._resolve_required_engine(
             env_settings=env_settings,
             str_engine_key=EMBEDDING_ENGINE_KEY,
@@ -2060,6 +2133,9 @@ class AIFactory:
             embeddings_client: AIBaseEmbeddings = class_embeddings_client(
                 model=str_model_name,
                 dimensions=int_dimensions,
+                **AIFactory._key_kwargs(
+                    credentials, str_engine, AI_PROVIDER_CAPABILITY_EMBEDDINGS
+                ),
             )
         except AiProviderConfigurationError as exception:
             raise AIFactory._construction_config_error(
@@ -2077,6 +2153,8 @@ class AIFactory:
             str_engine=str_engine,
             str_model=str_model_name,
             dict_identity_extra={"dimensions": int_dimensions},
+            credentials=credentials,
+            str_credential_id=str_credential_id,
         )
         # Normal return with configured embeddings provider client.
         return embeddings_client
@@ -2276,19 +2354,29 @@ class AIFactory:
     @staticmethod
     def get_ai_images_client(
         image_model: str | None = None,
+        *,
+        config: AIModelsConfig | Mapping[str, Any] | str | None = None,
+        api_keys: Mapping[str, str] | None = None,
+        credential_id: str | None = None,
     ) -> AIBaseImages:
         """
         Instantiates the configured image-generation client.
 
         Args:
             image_model: Optional model override; falls back to environment config.
+            config: Optional models document for this call alone.
+            api_keys: Optional provider keys for this call alone; requires
+                `credential_id`. See ai_credentials.py.
+            credential_id: Non-secret label for the keys.
 
         Returns:
             Concrete AIBaseImages implementation for the requested image engine.
             Raises ValueError for unsupported engines and RuntimeError-derived
             provider exceptions for dependency/runtime loading failures.
         """
-        env_settings: EnvSettings = EnvSettings()
+        credentials, env_settings, str_credential_id = AIFactory._resolve_call(
+            config, api_keys, credential_id
+        )
         str_image_engine: str = AIFactory._resolve_required_engine(
             env_settings=env_settings,
             str_engine_key=IMAGE_ENGINE_KEY,
@@ -2326,7 +2414,10 @@ class AIFactory:
             )
             # Instantiate the resolved class only after lazy-load validation succeeds.
             images_client: AIBaseImages = class_ai_images_client(
-                model=str_image_model_name
+                model=str_image_model_name,
+                **AIFactory._key_kwargs(
+                    credentials, str_image_engine, AI_PROVIDER_CAPABILITY_IMAGES
+                ),
             )
         except AiProviderConfigurationError as exception:
             raise AIFactory._construction_config_error(
@@ -2343,6 +2434,8 @@ class AIFactory:
             str_capability=AI_PROVIDER_CAPABILITY_IMAGES,
             str_engine=str_image_engine,
             str_model=str_image_model_name or "",
+            credentials=credentials,
+            str_credential_id=str_credential_id,
         )
         # Normal return with configured images provider client.
         return images_client
@@ -2351,6 +2444,10 @@ class AIFactory:
     def get_ai_video_client(
         model_name: str | None = None,
         video_engine: str | None = None,
+        *,
+        config: AIModelsConfig | Mapping[str, Any] | str | None = None,
+        api_keys: Mapping[str, str] | None = None,
+        credential_id: str | None = None,
     ) -> AIBaseVideos:
         """
         Instantiates the configured video-generation client.
@@ -2358,11 +2455,17 @@ class AIFactory:
         Args:
             model_name: Optional model override; falls back to environment config.
             video_engine: Optional engine override; falls back to environment config.
+            config: Optional models document for this call alone.
+            api_keys: Optional provider keys for this call alone; requires
+                `credential_id`. See ai_credentials.py.
+            credential_id: Non-secret label for the keys.
 
         Returns:
             Concrete AIBaseVideos implementation for the requested video engine.
         """
-        env_settings: EnvSettings = EnvSettings()
+        credentials, env_settings, str_credential_id = AIFactory._resolve_call(
+            config, api_keys, credential_id
+        )
         str_video_engine: str = AIFactory._resolve_required_engine(
             env_settings=env_settings,
             str_engine_key=VIDEO_ENGINE_KEY,
@@ -2396,7 +2499,12 @@ class AIFactory:
                 ai_provider_spec,
                 AIBaseVideos,
             )
-            video_client: AIBaseVideos = class_ai_video_client(model=str_model_name)
+            video_client: AIBaseVideos = class_ai_video_client(
+                model=str_model_name,
+                **AIFactory._key_kwargs(
+                    credentials, str_video_engine, AI_PROVIDER_CAPABILITY_VIDEOS
+                ),
+            )
         except AiProviderConfigurationError as exception:
             raise AIFactory._construction_config_error(
                 exception, AI_PROVIDER_CAPABILITY_VIDEOS, str_video_engine
@@ -2412,6 +2520,8 @@ class AIFactory:
             str_capability=AI_PROVIDER_CAPABILITY_VIDEOS,
             str_engine=str_video_engine,
             str_model=str_model_name or "",
+            credentials=credentials,
+            str_credential_id=str_credential_id,
         )
         # Normal return with configured video provider client.
         return video_client
@@ -2421,6 +2531,10 @@ class AIFactory:
         voice_engine: str | None = None,
         base_url: str | None = None,
         retry_policy: str | None = None,
+        *,
+        config: AIModelsConfig | Mapping[str, Any] | str | None = None,
+        api_keys: Mapping[str, str] | None = None,
+        credential_id: str | None = None,
     ) -> AIVoiceBase:
         """
         Instantiates the configured voice (text-to-speech) client.
@@ -2432,11 +2546,17 @@ class AIFactory:
             voice_engine: Optional engine override; falls back to AI_VOICE_ENGINE config.
             base_url: Optional API base-URL override for engines whose SDK accepts one.
             retry_policy: Optional retry policy for engines whose SDK accepts one.
+            config: Optional models document for this call alone.
+            api_keys: Optional provider keys for this call alone; requires
+                `credential_id`. See ai_credentials.py.
+            credential_id: Non-secret label for the keys.
 
         Returns:
             Concrete AIVoiceBase implementation for the requested voice engine.
         """
-        env_settings: EnvSettings = EnvSettings()
+        credentials, env_settings, str_credential_id = AIFactory._resolve_call(
+            config, api_keys, credential_id
+        )
         str_voice_engine: str = AIFactory._resolve_required_engine(
             env_settings=env_settings,
             str_engine_key=AI_VOICE_ENGINE_ENV_KEY,
@@ -2445,7 +2565,9 @@ class AIFactory:
 
         # AIVoiceFactory owns the per-engine support check, since it is the
         # layer that accepts and forwards these arguments.
-        dict_provider_kwargs: dict[str, Any] = {}
+        dict_provider_kwargs: dict[str, Any] = AIFactory._key_kwargs(
+            credentials, str_voice_engine, AI_PROVIDER_CAPABILITY_VOICE
+        )
         if base_url is not None:
             dict_provider_kwargs["base_url"] = base_url
         if retry_policy is not None:
@@ -2453,6 +2575,8 @@ class AIFactory:
         voice_client: AIVoiceBase = AIVoiceFactory.create(
             str_voice_engine, **dict_provider_kwargs
         )
+        if str_credential_id is not None:
+            voice_client.credential_id = str_credential_id
         # Voice models are chosen per call, so only the identity is stamped.
         AIFactory._stamp_capability_identity(
             voice_client,

@@ -31,6 +31,11 @@ FROZENSET_AI_OPENAI_BASE_VOICE_ENGINES: frozenset[str] = frozenset({"openai"})
 FROZENSET_AI_OPENAI_BASE_VOICE_KWARGS: frozenset[str] = frozenset(
     {"base_url", "retry_policy"}
 )
+# Every voice engine takes a per-call key; the factory passes `api_key` only
+# when the call carries per-call credentials.
+FROZENSET_API_KEY_VOICE_ENGINES: frozenset[str] = frozenset(
+    {"openai", "google", "azure", "elevenlabs"}
+)
 
 
 class AIVoiceFactory:
@@ -129,9 +134,13 @@ class AIVoiceFactory:
         """
         for str_kwarg_name in sorted(dict_provider_kwargs):
             frozenset_supported: frozenset[str] = (
-                FROZENSET_AI_OPENAI_BASE_VOICE_ENGINES
-                if str_kwarg_name in FROZENSET_AI_OPENAI_BASE_VOICE_KWARGS
-                else frozenset()
+                FROZENSET_API_KEY_VOICE_ENGINES
+                if str_kwarg_name == "api_key"
+                else (
+                    FROZENSET_AI_OPENAI_BASE_VOICE_ENGINES
+                    if str_kwarg_name in FROZENSET_AI_OPENAI_BASE_VOICE_KWARGS
+                    else frozenset()
+                )
             )
             if str_engine in frozenset_supported:
                 continue

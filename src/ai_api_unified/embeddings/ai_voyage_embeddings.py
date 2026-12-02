@@ -141,6 +141,7 @@ class AiVoyageEmbeddings(AIBaseEmbeddings):
         dimensions: int = 0,
         *,
         retry_policy: str | None = None,
+        api_key: str | None = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -154,9 +155,16 @@ class AiVoyageEmbeddings(AIBaseEmbeddings):
             retry_policy: "default" keeps the voyageai SDK's built-in retries;
                 "none" disables them (max_retries=0). Falls back to the
                 COMPLETIONS_RETRY_POLICY environment setting, then "default".
+            api_key: Key for this client alone; VOYAGE_API_KEY is not read.
         """
         self.env: EnvSettings = EnvSettings()
-        self.api_key: str = self.env.get_setting("VOYAGE_API_KEY", "")
+        if api_key is not None and not api_key.strip():
+            raise ValueError("The api_key passed to AiVoyageEmbeddings is blank.")
+        self.api_key: str = (
+            api_key.strip()
+            if api_key is not None
+            else self.env.get_setting("VOYAGE_API_KEY", "")
+        )
         if not self.api_key or not self.api_key.strip():
             raise ValueError("VOYAGE_API_KEY environment variable must be set.")
         resolved_model: str = (

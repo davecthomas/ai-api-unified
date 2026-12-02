@@ -129,7 +129,9 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
     PROVIDER_METADATA_SUBMITTED_AT_UTC_KEY: ClassVar[str] = "job_submitted_at_utc"
     PROVIDER_METADATA_COMPLETED_AT_UTC_KEY: ClassVar[str] = "job_completed_at_utc"
 
-    def __init__(self, model: str | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self, model: str | None = None, *, api_key: str | None = None, **kwargs: Any
+    ) -> None:
         super().__init__(model=model, **kwargs)
         env_settings: EnvSettings = EnvSettings()
         resolved_model: str = (
@@ -140,7 +142,10 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
         resolved_model = resolved_model.strip() or self.DEFAULT_VIDEO_MODEL
         self.video_model_name: str = resolved_model
         enforce_model_lifecycle(PROVIDER_GOOGLE, self.video_model_name)
-        self.client: genai.Client = self.get_client(model=self.video_model_name)
+        # A per-call key forces API-key auth for this client alone.
+        self.client: genai.Client = self.get_client(
+            model=self.video_model_name, api_key=api_key
+        )
 
     def model_name(self) -> str:
         return self.video_model_name
