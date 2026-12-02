@@ -515,7 +515,7 @@ class AIFactory:
         require: AIConfigRequirements | dict[str, Any] | None = None,
         *,
         config: AIModelsConfig | Mapping[str, Any] | str | None = None,
-        api_keys: Mapping[str, str] | None = None,
+        api_keys: Mapping[str, Any] | None = None,
         credential_id: str | None = None,
     ) -> AIBaseCompletions:
         """
@@ -1879,7 +1879,7 @@ class AIFactory:
     @staticmethod
     def _resolve_call(
         config: AIModelsConfig | Mapping[str, Any] | str | None,
-        api_keys: Mapping[str, str] | None,
+        api_keys: Mapping[str, Any] | None,
         credential_id: str | None,
     ) -> tuple[AICredentials | None, EnvSettings, str | None]:
         """
@@ -2077,7 +2077,7 @@ class AIFactory:
         model_name: str | None = None,
         *,
         config: AIModelsConfig | Mapping[str, Any] | str | None = None,
-        api_keys: Mapping[str, str] | None = None,
+        api_keys: Mapping[str, Any] | None = None,
         credential_id: str | None = None,
     ) -> AIBaseEmbeddings:
         """
@@ -2239,7 +2239,7 @@ class AIFactory:
         base_url: str | None = None,
         *,
         config: AIModelsConfig | Mapping[str, Any] | str | None = None,
-        api_keys: Mapping[str, str] | None = None,
+        api_keys: Mapping[str, Any] | None = None,
         credential_id: str | None = None,
     ) -> AIBaseClassifier:
         """
@@ -2369,7 +2369,7 @@ class AIFactory:
         image_model: str | None = None,
         *,
         config: AIModelsConfig | Mapping[str, Any] | str | None = None,
-        api_keys: Mapping[str, str] | None = None,
+        api_keys: Mapping[str, Any] | None = None,
         credential_id: str | None = None,
     ) -> AIBaseImages:
         """
@@ -2459,7 +2459,7 @@ class AIFactory:
         video_engine: str | None = None,
         *,
         config: AIModelsConfig | Mapping[str, Any] | str | None = None,
-        api_keys: Mapping[str, str] | None = None,
+        api_keys: Mapping[str, Any] | None = None,
         credential_id: str | None = None,
     ) -> AIBaseVideos:
         """
@@ -2546,7 +2546,7 @@ class AIFactory:
         retry_policy: str | None = None,
         *,
         config: AIModelsConfig | Mapping[str, Any] | str | None = None,
-        api_keys: Mapping[str, str] | None = None,
+        api_keys: Mapping[str, Any] | None = None,
         credential_id: str | None = None,
     ) -> AIVoiceBase:
         """

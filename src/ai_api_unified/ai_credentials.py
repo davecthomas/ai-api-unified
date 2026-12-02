@@ -354,7 +354,7 @@ class AICredentials:
 
 
 def resolve_credentials(
-    api_keys: Mapping[str, str] | None, credential_id: str | None
+    api_keys: Mapping[str, Any] | None, credential_id: str | None
 ) -> AICredentials | None:
     """
     The credentials for one factory call, or None when the call uses the
