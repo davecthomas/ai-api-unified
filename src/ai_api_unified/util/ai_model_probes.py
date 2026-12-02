@@ -255,6 +255,12 @@ def probe_azure_openai(
     if str_auth.lower() != "entra_id" and not str_key:
         # Early return: key auth without a key.
         return _unreachable("AZURE_OPENAI_API_KEY not set")
+    if str_auth.lower() == "entra_id":
+        try:
+            import azure.identity  # noqa: F401
+        except ImportError:
+            # Early return: Entra ID cannot get a token without its extra.
+            return _unreachable("azure_openai extra not installed")
     # Normal return: the deployment cannot be listed.
     return _unverifiable("Azure OpenAI cannot list deployments")
 

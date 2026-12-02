@@ -248,3 +248,37 @@ class TestFactory:
         assert isinstance(client, AiAzureOpenAICompletions)
         assert client.client.api_key == "caller-key"
         assert client.credential_id == "caller-1"
+
+
+def test_a_mapped_deployment_keeps_its_models_context_window() -> None:
+    from ai_api_unified.completions.ai_openai_completions import (
+        AICompletionsCapabilitiesOpenAI,
+    )
+
+    client = _build()
+    expected = AICompletionsCapabilitiesOpenAI.DICT_OPENAI_CONTEXT_WINDOWS.get(
+        "gpt-5.4"
+    )
+    assert expected is not None
+    assert client.max_context_tokens == expected
+
+
+def test_probe_reports_entra_id_without_azure_identity_as_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+
+    from ai_api_unified.util.ai_model_checker import AiModelCheckStatus
+    from ai_api_unified.util.ai_model_probes import probe_azure_openai
+
+    real_import = builtins.__import__
+
+    def _no_azure(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name.startswith("azure.identity"):
+            raise ImportError("no azure-identity")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_azure)
+    with _patch_settings(_settings(AZURE_OPENAI_AUTH="entra_id")):
+        status, _ = probe_azure_openai(DEPLOYMENT, None)
+    assert status == AiModelCheckStatus.UNREACHABLE

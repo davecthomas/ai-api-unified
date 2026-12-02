@@ -53,6 +53,7 @@ from ..pricing.pricing_registry import (
     get_model_pricing,
 )
 from .ai_openai_compatible_completions import AiOpenAICompatibleCompletions
+from .ai_openai_completions import AICompletionsCapabilitiesOpenAI
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -289,9 +290,16 @@ class AiAzureOpenAICompletions(AiOpenAICompatibleCompletions):
         capabilities: AICompletionsCapabilitiesBase = super()._build_capabilities()
         target: tuple[str, str] | None = getattr(self, "_pricing_target", None)
         if target is not None:
-            capabilities = capabilities.model_copy(
-                update={"pricing": get_model_pricing(*target)}
+            dict_update: dict[str, Any] = {"pricing": get_model_pricing(*target)}
+            # The mapped model's context window keeps the context guard on.
+            int_window: int | None = (
+                AICompletionsCapabilitiesOpenAI.DICT_OPENAI_CONTEXT_WINDOWS.get(
+                    target[1].strip().lower()
+                )
             )
+            if int_window is not None:
+                dict_update["context_window_length"] = int_window
+            capabilities = capabilities.model_copy(update=dict_update)
         # Normal return with the capabilities.
         return capabilities
 
