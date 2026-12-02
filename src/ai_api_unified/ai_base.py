@@ -659,6 +659,12 @@ class AIFinishReason(str, Enum):
     REFUSAL = "refusal"
 
 
+# Pass as `tool_choice` to require a call to one of the supplied tools without
+# naming which: OpenAI's "required", Anthropic's and Bedrock's "any", Gemini's
+# ANY mode. No provider allows "*" in a tool name, so it never names a tool.
+AI_TOOL_CHOICE_ANY: str = "*"
+
+
 class AITool(BaseModel):
     """
     Provider-neutral tool definition offered to the model for one turn.
@@ -5296,7 +5302,12 @@ class AIBaseCompletions(AIBase):
                 "redaction middleware profile to use conversation turns."
             )
         list_tools: list[AITool] = list(tools or [])
-        if tool_choice is not None:
+        if tool_choice == AI_TOOL_CHOICE_ANY:
+            if not list_tools:
+                raise ValueError(
+                    "tool_choice AI_TOOL_CHOICE_ANY needs at least one tool."
+                )
+        elif tool_choice is not None:
             set_tool_names: set[str] = {ai_tool.name for ai_tool in list_tools}
             if tool_choice not in set_tool_names:
                 raise ValueError(
@@ -5572,7 +5583,9 @@ class AIBaseCompletions(AIBase):
                 including prior raw_content assistant turns and tool-result
                 entries.
             tools: Optional provider-neutral tool definitions for this turn.
-            tool_choice: Optional name of a tool the model must use this turn.
+            tool_choice: Optional name of a tool the model must use this turn,
+                or AI_TOOL_CHOICE_ANY to require one of the tools without
+                naming which.
             max_response_tokens: Optional response token budget for the turn.
             request_timeout_seconds: Optional per-call provider timeout.
             provider_options: Engine-specific escape hatch merged into the

@@ -24,6 +24,7 @@ from ..thinking import (
     nova_thinking_request_fields,
 )
 from ..ai_base import (
+    AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
     AIFinishReason,
@@ -1799,7 +1800,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 dict_tool_spec["strict"] = True
             list_provider_tools.append({"toolSpec": dict_tool_spec})
         dict_tool_config: dict[str, Any] = {"tools": list_provider_tools}
-        if tool_choice is not None:
+        if tool_choice == AI_TOOL_CHOICE_ANY:
+            dict_tool_config["toolChoice"] = {"any": {}}
+        elif tool_choice is not None:
             dict_tool_config["toolChoice"] = {"tool": {"name": tool_choice}}
         # Normal return with the Converse-shaped tool configuration.
         return dict_tool_config

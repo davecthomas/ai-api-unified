@@ -50,6 +50,7 @@ from ai_api_unified.ai_google_base import (
 )
 
 from ..ai_base import (
+    AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
     AIFinishReason,
@@ -1501,7 +1502,10 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             dict_config_kwargs["tool_config"] = genai.types.ToolConfig(
                 function_calling_config=genai.types.FunctionCallingConfig(
                     mode="ANY",
-                    allowed_function_names=[tool_choice],
+                    # Without names, ANY lets the model call any of the tools.
+                    allowed_function_names=(
+                        None if tool_choice == AI_TOOL_CHOICE_ANY else [tool_choice]
+                    ),
                 )
             )
         if request_timeout_seconds is not None:

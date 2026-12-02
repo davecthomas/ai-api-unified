@@ -19,6 +19,7 @@ except PackageNotFoundError:
     from .__version__ import __version__
 
 from .ai_base import (
+    AI_TOOL_CHOICE_ANY,
     AIBase,
     AIBaseClassifier,
     AIBaseCompletions,
@@ -206,6 +207,7 @@ __all__: list[str] = [
     "AIThinkingLevel",
     "AIThinkingResolution",
     "AITokenUsage",
+    "AI_TOOL_CHOICE_ANY",
     "AITool",
     "AIToolCall",
     "AITurnResult",

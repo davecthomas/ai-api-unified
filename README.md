@@ -1,4 +1,4 @@
-# ai-api-unified 3.42.0
+# ai-api-unified 3.43.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -512,7 +512,8 @@ so `strict_schema_prompt` works on every cataloged model. On
 is always on and counts against `max_tokens`, pass a `max_response_tokens`
 well above the 2048 default so the budget covers thinking plus the JSON body.
 `claude-fable-5-1`, `claude-fable-5-2`, `claude-opus-5-5`, and
-`claude-sonnet-5-5` reject a forced tool choice, so
+`claude-sonnet-5-5` reject a forced tool choice, named or
+`AI_TOOL_CHOICE_ANY`, so
 `send_conversation(..., tool_choice=...)` raises `ValueError` on those models
 before any request is sent; leave `tool_choice` unset and name the tool in
 the prompt. Image attachments are capped at Anthropic's 5MB
@@ -733,7 +734,7 @@ the caller owns the tool loop. Engines declare support via
 `capabilities.supports_tool_use`.
 
 ```python
-from ai_api_unified import AITool
+from ai_api_unified import AI_TOOL_CHOICE_ANY, AITool
 
 tools = [
     AITool(
@@ -755,6 +756,7 @@ for _ in range(MAX_ITERATIONS):
         messages,
         tools=tools,
         # tool_choice="lookup_ticket",   # force a named tool for this turn
+        # tool_choice=AI_TOOL_CHOICE_ANY,   # or require one, without naming it
         max_response_tokens=4096,
         request_timeout_seconds=60.0,
     )

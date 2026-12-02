@@ -4,6 +4,18 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.43.0
+
+### Added
+
+- `AI_TOOL_CHOICE_ANY`: pass it as `tool_choice` to `send_conversation` and
+  `asend_conversation` to require a call to one of the supplied tools without
+  naming which. Each engine sends its own form: `"required"` on OpenAI chat
+  and Responses, `{"type": "any"}` on Anthropic, `{"any": {}}` on Bedrock, and
+  `ANY` mode with no names on Gemini. It needs at least one tool, and models
+  that reject a forced tool choice reject it too. Its value is `"*"`, which no
+  provider allows in a tool name.
+
 ## 3.42.0
 
 ### Changed

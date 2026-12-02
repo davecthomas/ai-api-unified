@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from ai_api_unified.ai_base import (
+    AI_TOOL_CHOICE_ANY,
     AIFinishReason,
     AITool,
 )
@@ -1528,3 +1529,80 @@ def _gemini_catalog_model(name: str, actions: list[str] | None) -> Mock:
     model_metadata.name = name
     model_metadata.supported_actions = actions
     return model_metadata
+
+
+class TestToolChoiceAny:
+    """AI_TOOL_CHOICE_ANY requires one of the tools, in each engine's own words."""
+
+    def test_openai_chat_sends_required(self):
+        client = _build_openai_client()
+        client.client.chat.completions.create.return_value = _chat_response(
+            _chat_message(tool_calls=[_chat_tool_call("call_2", "get_weather", "{}")]),
+            finish_reason="tool_calls",
+        )
+        client.send_conversation(
+            "sys",
+            [{"role": "user", "content": "hi"}],
+            tools=[WEATHER_TOOL],
+            tool_choice=AI_TOOL_CHOICE_ANY,
+        )
+        kwargs = client.client.chat.completions.create.call_args.kwargs
+        assert kwargs["tool_choice"] == "required"
+
+    def test_openai_responses_sends_required(self):
+        client = _build_responses_client()
+        client.client.responses.create.return_value = Mock(
+            output=[_function_call_item("fc_1", "get_weather", "{}")],
+            output_text="",
+            status="completed",
+            usage=_responses_usage(),
+        )
+        client.send_conversation(
+            "sys",
+            [{"role": "user", "content": "hi"}],
+            tools=[WEATHER_TOOL],
+            tool_choice=AI_TOOL_CHOICE_ANY,
+        )
+        kwargs = client.client.responses.create.call_args.kwargs
+        assert kwargs["tool_choice"] == "required"
+
+    def test_gemini_sends_any_mode_with_no_names(self):
+        mock_client = Mock()
+        client = _build_gemini_client(mock_client)
+        mock_client.models.generate_content.return_value = _gemini_response(
+            [_gemini_function_call_part("get_weather", {"city": "NYC"})]
+        )
+        client.send_conversation(
+            "sys",
+            [{"role": "user", "parts": [{"text": "hi"}]}],
+            tools=[WEATHER_TOOL],
+            tool_choice=AI_TOOL_CHOICE_ANY,
+        )
+        config = mock_client.models.generate_content.call_args.kwargs["config"]
+        calling = config.tool_config.function_calling_config
+        assert calling.mode == "ANY"
+        assert calling.allowed_function_names is None
+
+    def test_bedrock_sends_any(self):
+        client = _build_bedrock_client()
+        client.client.converse.return_value = _converse_response(
+            [{"toolUse": {"toolUseId": "tu_1", "name": "get_weather", "input": {}}}],
+            stop_reason="tool_use",
+        )
+        client.send_conversation(
+            "sys",
+            [{"role": "user", "content": [{"text": "hi"}]}],
+            tools=[WEATHER_TOOL],
+            tool_choice=AI_TOOL_CHOICE_ANY,
+        )
+        kwargs = client.client.converse.call_args.kwargs
+        assert kwargs["toolConfig"]["toolChoice"] == {"any": {}}
+
+    def test_it_needs_a_tool(self):
+        client = _build_openai_client()
+        with pytest.raises(ValueError, match="needs at least one tool"):
+            client.send_conversation(
+                "sys",
+                [{"role": "user", "content": "hi"}],
+                tool_choice=AI_TOOL_CHOICE_ANY,
+            )

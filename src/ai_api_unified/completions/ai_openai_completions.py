@@ -20,6 +20,7 @@ from ai_api_unified.ai_completions_exceptions import (
 from ai_api_unified.ai_openai_base import AIOpenAIBase
 
 from ..ai_base import (
+    AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
     AIFinishReason,
@@ -698,7 +699,9 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                     "Responses API; use the openai-responses engine."
                 )
             dict_request_kwargs["tools"] = self._build_chat_provider_tools(tools)
-        if tool_choice is not None:
+        if tool_choice == AI_TOOL_CHOICE_ANY:
+            dict_request_kwargs["tool_choice"] = "required"
+        elif tool_choice is not None:
             dict_request_kwargs["tool_choice"] = {
                 "type": "function",
                 "function": {"name": tool_choice},

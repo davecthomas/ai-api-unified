@@ -24,6 +24,7 @@ from pydantic import ValidationError
 
 from ..thinking import DICT_OPENAI_EFFORT, AIThinkingLevel
 from ..ai_base import (
+    AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
     AIFinishReason,
@@ -618,7 +619,9 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             dict_request_kwargs["max_output_tokens"] = max_response_tokens
         if tools:
             dict_request_kwargs["tools"] = self._build_responses_provider_tools(tools)
-        if tool_choice is not None:
+        if tool_choice == AI_TOOL_CHOICE_ANY:
+            dict_request_kwargs["tool_choice"] = "required"
+        elif tool_choice is not None:
             dict_request_kwargs["tool_choice"] = {
                 "type": "function",
                 "name": tool_choice,

@@ -20,6 +20,7 @@ import pytest
 anthropic = pytest.importorskip("anthropic")
 
 from ai_api_unified.ai_base import (  # noqa: E402
+    AI_TOOL_CHOICE_ANY,
     AICompletionsPromptParamsBase,
     AIFinishReason,
     AIStructuredPrompt,
@@ -254,6 +255,21 @@ class TestSendConversation:
         )
         kwargs = client.client.messages.create.call_args.kwargs
         assert kwargs["tool_choice"] == {"type": "tool", "name": "get_weather"}
+
+    def test_tool_choice_any_sends_type_any(self):
+        client = _build_client()
+        client.client.messages.create.return_value = _response(
+            blocks=[_tool_use_block("toolu_2", "get_weather", {"city": "NYC"})],
+            stop_reason="tool_use",
+        )
+        client.send_conversation(
+            "sys",
+            [{"role": "user", "content": "weather"}],
+            tools=[_weather_tool()],
+            tool_choice=AI_TOOL_CHOICE_ANY,
+        )
+        kwargs = client.client.messages.create.call_args.kwargs
+        assert kwargs["tool_choice"] == {"type": "any"}
 
     def test_tool_choice_must_name_supplied_tool(self):
         client = _build_client()
