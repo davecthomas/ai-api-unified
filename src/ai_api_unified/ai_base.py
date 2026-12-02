@@ -6289,6 +6289,21 @@ class AIBaseImageProperties(BaseModel):
         return self
 
 
+def _refuse_unconsumed_api_key(client: Any, dict_kwargs: Mapping[str, Any]) -> None:
+    """
+    Raises when an images or videos engine passes `api_key` up to its base.
+
+    An engine that takes a per-call key consumes it before this point. One
+    that reaches here would otherwise drop it and run on the environment's
+    key, billing the wrong account.
+
+    Raises:
+        TypeError: An api_key arrived unconsumed.
+    """
+    if dict_kwargs.get("api_key") is not None:
+        raise TypeError(f"{type(client).__name__} does not take a per-call api_key.")
+
+
 class AIBaseImages(AIBase):
     """
     Abstract base class for image generation clients.
@@ -6305,6 +6320,7 @@ class AIBaseImages(AIBase):
         Returns:
             None after the shared AI base initialization has completed.
         """
+        _refuse_unconsumed_api_key(self, kwargs)
         super().__init__(model=model, **kwargs)
 
     def _build_images_observability_input_metadata(
@@ -6464,6 +6480,7 @@ class AIBaseVideos(AIBase):
     }
 
     def __init__(self, model: str | None = None, **kwargs: Any):
+        _refuse_unconsumed_api_key(self, kwargs)
         super().__init__(model=model, **kwargs)
 
     def _build_videos_observability_input_metadata(

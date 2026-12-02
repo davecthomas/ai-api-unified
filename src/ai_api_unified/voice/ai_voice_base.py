@@ -270,6 +270,9 @@ class AIVoiceBase(BaseModel, ABC):
     # config_id / config_version / service the factory stamps; every call
     # carries them as tags.
     _dict_config_tags: dict[str, str] = PrivateAttr(default_factory=dict)
+    # Non-secret label of the per-call credentials the factory built this
+    # client with (ai_credentials.py), or None for the process's own.
+    credential_id: str | None = None
 
     # Pydantic V2 config
     model_config = {"arbitrary_types_allowed": True}

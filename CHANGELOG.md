@@ -4,6 +4,28 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.38.0
+
+### Added
+
+- Per-call keys for every capability. `get_ai_embedding_client`,
+  `get_ai_images_client`, `get_ai_video_client`, and `get_ai_voice_client`
+  take `config`, `api_keys`, and `credential_id`, as completions does. The
+  client is built with the caller's key and never reads the environment's,
+  its model check probes with that key, and `credential_id` keeps its cache
+  entries apart.
+- Engines that take a per-call key: OpenAI embeddings and voice, Gemini
+  embeddings, images, videos, and voice, Voyage, ElevenLabs, and Azure
+  Speech. New credential providers `azure_speech`, `voyage`, `elevenlabs`,
+  and `typesafe`; the `jev` classifier now takes a per-call key too.
+- `providers.azure_speech.credential_ref`.
+
+### Changed
+
+- An images or videos engine that is passed an `api_key` it cannot use
+  raises `TypeError`. Before, the base class dropped it and the engine ran
+  on the environment's key.
+
 ## 3.37.0
 
 ### Added

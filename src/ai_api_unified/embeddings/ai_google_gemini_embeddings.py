@@ -154,7 +154,9 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
     MAX_JITTER: float = 1.0
     RETRY_STATUS_CODES: set[int] = {429, 500, 502, 503, 504}
 
-    def __init__(self, model: str = "", dimensions: int = 0) -> None:
+    def __init__(
+        self, model: str = "", dimensions: int = 0, api_key: str | None = None
+    ) -> None:
         """
         Initialize Google Gemini embeddings client.
 
@@ -163,8 +165,11 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
             dimensions: Output embedding dimensions, defaults to DEFAULT_EMBEDDING_DIMENSIONS
                 (3072) when omitted. Documented supported range is 768-3072, with
                 768, 1536, and 3072 as recommended presets.
+            api_key: Gemini API key for this client alone; it forces API-key
+                auth, and GOOGLE_GEMINI_API_KEY is not read.
         """
         self.env: EnvSettings = EnvSettings()
+        self._api_key: str | None = api_key
 
         # Set model and dimensions with fallbacks
         self.embedding_model: str = model or self.env.get_setting(
@@ -199,7 +204,9 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
         """
         ai_google_base_module.genai = genai
         ai_google_base_module.gerr = gerr
-        self.client = self.get_client(model=self.embedding_model)
+        self.client = self.get_client(
+            model=self.embedding_model, api_key=getattr(self, "_api_key", None)
+        )
 
     @property
     def model_name(self) -> str:

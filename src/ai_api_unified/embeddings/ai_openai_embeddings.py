@@ -100,9 +100,27 @@ class AiOpenAIEmbeddings(AIBaseEmbeddings, AIOpenAIBase):
             "text-embedding-3-large",
         ]
 
-    def __init__(self, model: str = "text-embedding-3-small", dimensions: int = 512):
+    def __init__(
+        self,
+        model: str = "text-embedding-3-small",
+        dimensions: int = 512,
+        api_key: str | None = None,
+    ):
+        """
+        Args:
+            model: Embedding model; empty falls back to the default.
+            dimensions: Output dimensions; 0 falls back to the model default.
+            api_key: Key for this client alone. Omitted, OPENAI_API_KEY is
+                read; passed, the setting is never read.
+        """
         env = EnvSettings()
-        self.api_key = env.get_setting("OPENAI_API_KEY")
+        if api_key is not None and not api_key.strip():
+            raise ValueError("The api_key passed to AiOpenAIEmbeddings is blank.")
+        self.api_key = (
+            api_key.strip()
+            if api_key is not None
+            else env.get_setting("OPENAI_API_KEY")
+        )
         # The factory passes empty/zero values when EMBEDDING_MODEL_NAME or
         # EMBEDDING_DIMENSIONS are unset; fall back to the model's own default
         # so the provider never receives model="" or dimensions=0 (a 400).

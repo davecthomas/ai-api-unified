@@ -67,6 +67,13 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "classification",
         "middleware",
     ),
+    "test_per_call_credentials_capabilities.py": (
+        "core",
+        "embeddings",
+        "images",
+        "videos",
+        "voice",
+    ),
     "test_migrate2json.py": ("core",),
     "test_model_policy_nonmock.py": ("core", "completions"),
     "test_model_check_nonmock.py": ("core", "completions"),
