@@ -31,6 +31,7 @@ from pydantic import ValidationError
 
 from ..ai_anthropic_base import AIAnthropicBase
 from ..ai_base import (
+    AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
     AIBatchItemStatus,
@@ -1305,7 +1306,11 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     "tool_choice. Pass tool_choice=None and name the tool in "
                     "the prompt instead."
                 )
-            dict_request_kwargs["tool_choice"] = {"type": "tool", "name": tool_choice}
+            dict_request_kwargs["tool_choice"] = (
+                {"type": "any"}
+                if tool_choice == AI_TOOL_CHOICE_ANY
+                else {"type": "tool", "name": tool_choice}
+            )
         dict_request_kwargs.update(
             self._thinking_request_kwargs(
                 max_tokens=int(dict_request_kwargs["max_tokens"]),
