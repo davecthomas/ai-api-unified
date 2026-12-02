@@ -26,6 +26,7 @@ from ..pricing.pricing_registry import (
     get_model_pricing,
 )
 from ..util.env_settings import EnvSettings
+from ..util.log_safety import describe_exception
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -229,7 +230,7 @@ class AiOpenAIEmbeddings(AIBaseEmbeddings, AIOpenAIBase):
                     _LOGGER.warning(
                         "OpenAI embeddings attempt %s failed: %s. Retrying in %s seconds.",
                         attempt + 1,
-                        exception,
+                        describe_exception(exception),
                         wait_time,
                     )
                     time.sleep(wait_time + random.uniform(0, 1))
@@ -243,15 +244,16 @@ class AiOpenAIEmbeddings(AIBaseEmbeddings, AIOpenAIBase):
                         )
                         time.sleep(wait_time + random.uniform(0, 1))
                         continue
-                    _LOGGER.exception(
-                        "OpenAI embeddings HTTP error occurred: %s", exception
+                    _LOGGER.error(
+                        "OpenAI embeddings HTTP error occurred: %s",
+                        describe_exception(exception),
                     )
                     raise
 
                 except Exception as exception:
-                    _LOGGER.exception(
+                    _LOGGER.error(
                         "OpenAI embeddings unexpected error occurred: %s",
-                        exception,
+                        describe_exception(exception),
                     )
                     raise
 
@@ -376,30 +378,32 @@ class AiOpenAIEmbeddings(AIBaseEmbeddings, AIOpenAIBase):
                         isinstance(exception, httpx.HTTPStatusError)
                         and exception.response.status_code != 429
                     ):
-                        _LOGGER.exception(
-                            "OpenAI embeddings HTTP error occurred: %s", exception
+                        _LOGGER.error(
+                            "OpenAI embeddings HTTP error occurred: %s",
+                            describe_exception(exception),
                         )
                         raise
 
                     _LOGGER.warning(
                         "OpenAI embeddings batch attempt %s failed: %s. Retrying in %s seconds.",
                         attempt + 1,
-                        exception,
+                        describe_exception(exception),
                         wait_time,
                     )
                     time.sleep(wait_time + random.uniform(0, 1))
                     attempt += 1
 
                 except BadRequestError as exception:
-                    _LOGGER.exception(
-                        "OpenAI embeddings bad request error occurred: %s", exception
+                    _LOGGER.error(
+                        "OpenAI embeddings bad request error occurred: %s",
+                        describe_exception(exception),
                     )
                     raise
 
                 except Exception as exception:
-                    _LOGGER.exception(
+                    _LOGGER.error(
                         "OpenAI embeddings unexpected error occurred: %s",
-                        exception,
+                        describe_exception(exception),
                     )
                     raise
 

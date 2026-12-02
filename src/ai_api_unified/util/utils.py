@@ -11,7 +11,6 @@ try:
 except ImportError:
     pass
 
-logging.basicConfig(level=logging.INFO)
 logger: logging.Logger = logging.getLogger(__name__)
 
 

@@ -1365,6 +1365,18 @@
           ],
           "default": null,
           "title": "Emit Cost Topic"
+        },
+        "structured_fields": {
+          "default": false,
+          "title": "Structured Fields",
+          "type": "boolean"
+        },
+        "structured_field_allowlist": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Structured Field Allowlist",
+          "type": "array"
         }
       },
       "title": "ObservabilitySettingsModel",

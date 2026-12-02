@@ -12,6 +12,7 @@ import importlib
 import logging
 from typing import Any
 
+from ..util.log_safety import describe_exception
 from .impl.base_redactor import BaseRedactorLayer, RedactionResult
 from .middleware import InstrumentedAiApiMiddleware, MiddlewareProcessingResult
 from .middleware_config import MiddlewareConfig, PiiRedactionSettingsModel
@@ -170,8 +171,9 @@ class AiApiPiiMiddleware(InstrumentedAiApiMiddleware):
             except PiiRedactionError:
                 raise
             except Exception as exception:
-                logger.exception(
-                    "Unexpected PII redaction failure while processing input text."
+                logger.error(
+                    "Unexpected PII redaction failure while processing input text: %s",
+                    describe_exception(exception),
                 )
                 raise PiiRedactionRuntimeError(
                     "PII redaction failed while processing input text."
@@ -204,8 +206,9 @@ class AiApiPiiMiddleware(InstrumentedAiApiMiddleware):
             except PiiRedactionError:
                 raise
             except Exception as exception:
-                logger.exception(
-                    "Unexpected PII redaction failure while processing output text."
+                logger.error(
+                    "Unexpected PII redaction failure while processing output text: %s",
+                    describe_exception(exception),
                 )
                 raise PiiRedactionRuntimeError(
                     "PII redaction failed while processing output text."

@@ -4,6 +4,35 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.35.0
+
+### Added
+
+- Structured log fields. `structured_fields: true` in the observability
+  settings reduces each observability and cost event's message to its name and
+  adds safe values as `ai_api_unified.*` record fields, which OpenTelemetry's
+  logging handler exports. `otel.event.name` carries the event name.
+  `record.args` still holds the full payload. Off by default.
+- `structured_field_allowlist` names more payload fields to export. In
+  structured mode, caller, session, workflow, config, and request ids, tags,
+  and any field not known to be safe are left out unless listed. The ids on router, response
+  cache, and guardrail events follow the same list.
+- Middleware timing and audit events carry their values as record fields.
+  Their messages are unchanged.
+
+### Changed
+
+- Importing the library no longer configures the root logger. It called
+  `logging.basicConfig(level=INFO)`, which added a stderr handler and set the
+  level before the application could. The voice modules no longer log through
+  the root logger, which has the same effect. The `ai_api_unified` logger now
+  has a `NullHandler`. **An application that relied on the old behavior must
+  configure logging to see library output, warnings included.**
+- Logs for failed provider calls, response validation, redaction, and audio
+  processing no longer include the exception message or traceback, which can
+  quote a prompt or response. They give the exception type and any status,
+  code, request id, and raise location. Raised exceptions are unchanged.
+
 ## 3.34.0
 
 ### Added

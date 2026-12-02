@@ -75,6 +75,7 @@ from ..pricing.pricing_registry import (
     get_model_pricing,
 )
 from ..util.env_settings import EnvSettings
+from ..util.log_safety import describe_exception
 
 GOOGLE_GENAI_ERRORS: object = gerr
 GOOGLE_GENAI_MODULE: object = genai
@@ -361,7 +362,8 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
 
                     except Exception as batch_error:
                         _LOGGER.error(
-                            "Failed to generate batch embeddings: %s", batch_error
+                            "Failed to generate batch embeddings: %s",
+                            describe_exception(batch_error),
                         )
                         raise
 
@@ -554,7 +556,7 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
             _LOGGER.error(
                 "Google API client error while generating %s: %s",
                 str_operation_context,
-                client_error,
+                describe_exception(client_error),
             )
             raise RuntimeError(
                 f"{str_operation_context.capitalize()} call failed with client error: "
@@ -563,7 +565,9 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
 
         except Exception as embed_error:
             _LOGGER.error(
-                "Failed to generate %s: %s", str_operation_context, embed_error
+                "Failed to generate %s: %s",
+                str_operation_context,
+                describe_exception(embed_error),
             )
             raise
 

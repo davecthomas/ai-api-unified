@@ -65,6 +65,7 @@ from ..ai_base import (
     AITurnResult,
 )
 from ..ai_provider_exceptions import AiFallbackReason, AiProviderRequestError
+from ..middleware.observability import filter_log_identifiers
 from ..middleware.observability_runtime import (
     ObservabilityContextModel,
     get_observability_context,
@@ -1569,42 +1570,45 @@ class AiRouterCompletions(AIBaseCompletions):
                 if decision is not None and decision.confidence is not None
                 else ""
             ),
-            extra={
-                "ai_router_event": ROUTER_EVENT_ROUTED,
-                "route_id": str_route_id,
-                "operation": str_operation,
-                "tier": self._tier_label(int_index),
-                "tier_index": int_index,
-                "method": str_method,
-                "classifier": ROUTE_CLASSIFIER_LABEL.get(),
-                "classifier_engine": (
-                    decision.provider_engine if decision is not None else None
-                ),
-                "classifier_model": (
-                    decision.model_name if decision is not None else None
-                ),
-                "confidence": decision.confidence if decision is not None else None,
-                "probabilities": (
-                    decision.probabilities if decision is not None else None
-                ),
-                "classifier_latency_ms": (
-                    decision.latency_ms if decision is not None else None
-                ),
-                "classifier_input_tokens": (
-                    decision.usage.input_tokens if decision is not None else None
-                ),
-                "classifier_token_source": (
-                    decision.token_source if decision is not None else None
-                ),
-                "classifier_usd_cost": (
-                    self._classifier_cost() if decision is not None else None
-                ),
-                "caller_id": context.caller_id,
-                "session_id": context.session_id,
-                "workflow_id": context.workflow_id,
-                "config_id": self.config_id,
-                "config_version": self.config_version,
-            },
+            extra=filter_log_identifiers(
+                {
+                    "ai_router_event": ROUTER_EVENT_ROUTED,
+                    "route_id": str_route_id,
+                    "operation": str_operation,
+                    "tier": self._tier_label(int_index),
+                    "tier_index": int_index,
+                    "method": str_method,
+                    "classifier": ROUTE_CLASSIFIER_LABEL.get(),
+                    "classifier_engine": (
+                        decision.provider_engine if decision is not None else None
+                    ),
+                    "classifier_model": (
+                        decision.model_name if decision is not None else None
+                    ),
+                    "confidence": decision.confidence if decision is not None else None,
+                    "probabilities": (
+                        decision.probabilities if decision is not None else None
+                    ),
+                    "classifier_latency_ms": (
+                        decision.latency_ms if decision is not None else None
+                    ),
+                    "classifier_input_tokens": (
+                        decision.usage.input_tokens if decision is not None else None
+                    ),
+                    "classifier_token_source": (
+                        decision.token_source if decision is not None else None
+                    ),
+                    "classifier_usd_cost": (
+                        self._classifier_cost() if decision is not None else None
+                    ),
+                    "caller_id": context.caller_id,
+                    "session_id": context.session_id,
+                    "workflow_id": context.workflow_id,
+                    "config_id": self.config_id,
+                    "config_version": self.config_version,
+                },
+                self._get_observability_middleware,
+            ),
         )
 
     @staticmethod

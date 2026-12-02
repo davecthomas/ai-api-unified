@@ -99,6 +99,7 @@ from ai_api_unified.thinking import (
     resolve_thinking_level,
     thinking_event_fields,
 )
+from ai_api_unified.util.log_safety import describe_exception
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 ProviderCallReturnType = TypeVar("ProviderCallReturnType")
@@ -3083,17 +3084,18 @@ class AIStructuredPrompt(BaseModel):
             )
         except ValidationError as ve:
             _LOGGER.warning(
-                "Validation errors sending structured prompt: %s",
-                ve.errors(),
+                "Validation errors sending structured prompt: error_count=%s %s",
+                ve.error_count(),
+                describe_exception(ve),
             )
             # either return None or raise a more descriptive error:
             return None
 
         except Exception as exc:
             # any other unexpected error
-            _LOGGER.exception(
+            _LOGGER.error(
                 "Unexpected error sending structured prompt: %s",
-                exc,
+                describe_exception(exc),
             )
             return None
 

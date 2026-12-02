@@ -57,6 +57,7 @@ from ..pricing.pricing_registry import (
     enforce_model_lifecycle,
     get_model_pricing,
 )
+from ..util.log_safety import describe_exception
 
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -1455,9 +1456,10 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                     return observed_result
 
                 except ValidationError as validation_error:
-                    _LOGGER.exception(
-                        "Validation error in strict_schema_prompt: %s",
-                        validation_error,
+                    _LOGGER.error(
+                        "Validation error in strict_schema_prompt: error_count=%s %s",
+                        validation_error.error_count(),
+                        describe_exception(validation_error),
                     )
                     raise
 
@@ -1659,7 +1661,10 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             return completion
 
         except Exception as e:
-            _LOGGER.exception("An error occurred while sending the prompt: %s", e)
+            _LOGGER.error(
+                "An error occurred while sending the prompt: %s",
+                describe_exception(e),
+            )
             raise
 
     def _send_prompt_streaming_provider(

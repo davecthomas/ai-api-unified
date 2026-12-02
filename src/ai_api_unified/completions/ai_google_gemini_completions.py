@@ -80,6 +80,7 @@ from ..middleware.observability_runtime import (
 )
 from ..pricing.pricing_registry import PROVIDER_GOOGLE, enforce_model_lifecycle
 from ..util.env_settings import EnvSettings
+from ..util.log_safety import describe_exception
 from .ai_google_gemini_capabilities import (
     AICompletionsCapabilitiesGoogle,
     AICompletionsPromptParamsGoogle,
@@ -532,7 +533,9 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 )
 
             except Exception as generate_error:
-                _LOGGER.error("Failed to generate text: %s", generate_error)
+                _LOGGER.error(
+                    "Failed to generate text: %s", describe_exception(generate_error)
+                )
                 raise
 
         observed_result: AiApiObservedCompletionsResultModel[str] = (
@@ -790,7 +793,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                     _LOGGER.warning(
                         "Failed to parse JSON response: model=%s error=%s response_char_count=%s",
                         self.completions_model,
-                        json_error,
+                        describe_exception(json_error),
                         len(raw_output_text),
                     )
                     raise ValueError(

@@ -446,7 +446,7 @@ def _hit_report(
 def _emit_hit(
     client: Any, str_operation: str, str_key: str, usd_saved: Decimal | None
 ) -> AIRequestCostReport:
-    from .observability import get_observability_middleware
+    from .observability import filter_log_identifiers, get_observability_middleware
 
     report: AIRequestCostReport = _hit_report(client, str_operation, usd_saved)
     try:
@@ -464,14 +464,16 @@ def _emit_hit(
         "CACHE HIT: %s served from the response cache (saved %s USD).",
         str_operation,
         usd_saved if usd_saved is not None else "unknown",
-        extra={
-            "ai_cache_event": CACHE_EVENT_HIT,
-            "operation": str_operation,
-            "cache_key": str_key.rsplit(":", 1)[-1][:16],
-            "usd_saved": str(usd_saved) if usd_saved is not None else None,
-            "caller_id": report.caller_id,
-            "config_id": report.tags.get("config_id"),
-        },
+        extra=filter_log_identifiers(
+            {
+                "ai_cache_event": CACHE_EVENT_HIT,
+                "operation": str_operation,
+                "cache_key": str_key.rsplit(":", 1)[-1][:16],
+                "usd_saved": str(usd_saved) if usd_saved is not None else None,
+                "caller_id": report.caller_id,
+                "config_id": report.tags.get("config_id"),
+            }
+        ),
     )
     # Normal return with the hit's report.
     return report

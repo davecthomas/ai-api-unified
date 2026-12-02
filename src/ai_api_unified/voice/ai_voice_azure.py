@@ -177,7 +177,7 @@ class AIVoiceAzure(AIVoiceBase):
                         )
                     )
         except Exception as exc:
-            logging.error("Unable to list Azure voices: %s", exc)
+            logger.error("Unable to list Azure voices: %s", exc)
         return catalog
 
     def _format_to_sdk(
@@ -347,7 +347,9 @@ class AIVoiceAzure(AIVoiceBase):
                     f"Azure TTS canceled: {cancellation.reason}. "
                     f"Details: {cancellation.error_details}"
                 )
-                logger.warning(last_error_message)
+                # error_details is provider text that can quote the input, so
+                # it goes in the raised error and not in the log.
+                logger.warning("Azure TTS canceled: %s", cancellation.reason)
 
                 if (
                     cancellation.reason == speechsdk.CancellationReason.Error

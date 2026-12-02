@@ -540,9 +540,14 @@ Shipped settings:
 - `include_audio_byte_count`
 - `include_image_byte_count`
 - `emit_error_events`
+- `structured_fields`
+- `structured_field_allowlist`
 
 Shipped runtime behavior for these settings:
 
+- `structured_fields` reduces each event's message to its name and adds safe
+  values as record fields; `record.args` keeps the full payload
+- `structured_field_allowlist` names more payload fields to export
 - `direction` gates input and output event emission
 - `capabilities` acts as an allow-list
 - `emit_error_events` gates error events

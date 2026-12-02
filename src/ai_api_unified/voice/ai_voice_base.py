@@ -38,6 +38,7 @@ from ai_api_unified.middleware.observability_runtime import (
 from ai_api_unified.util._lazy_pydub import AudioSegment, play
 
 from .audio_models import AudioFormat
+from ..util.log_safety import describe_exception
 from ..util.utils import is_hex_enabled
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -836,7 +837,7 @@ class AIVoiceBase(BaseModel, ABC):
         if "•" in normalized_id:
             parts: list[str] = [segment.strip() for segment in normalized_id.split("•")]
             if len(parts) == 3:
-                logging.warning(
+                _LOGGER.warning(
                     "Voice identifier '%s' uses a deprecated format. "
                     "Please move to the '<voice_id>' syntax.",
                     voice_id,
@@ -934,7 +935,7 @@ class AIVoiceBase(BaseModel, ABC):
             seg = seg.set_frame_rate(48_000)
             play(seg)  # This calls pydub.play
         except Exception as exc:  # pragma: no cover - local playback only
-            logging.warning("local playback failed: %s", exc)
+            _LOGGER.warning("local playback failed: %s", describe_exception(exc))
 
     def play(self, audio_bytes: bytes) -> None:  # noqa: D401
         if not is_hex_enabled():
@@ -1063,7 +1064,9 @@ class AIVoiceBase(BaseModel, ABC):
             except NotImplementedError as e:
                 _LOGGER.warning("Playback not supported by this engine: %s", e)
             except Exception as e:
-                _LOGGER.exception("Error during synthesis/playback: %s", e)
+                _LOGGER.error(
+                    "Error during synthesis/playback: %s", describe_exception(e)
+                )
 
             if not pause_between_auditions:
                 # pause for 0.5 seconds between voices
@@ -1209,8 +1212,7 @@ class AIVoiceBase(BaseModel, ABC):
             _LOGGER.error(
                 "Failed to convert Google TTS audio to %s: %s",
                 audio_format.key,
-                exc,
-                exc_info=True,
+                describe_exception(exc),
             )
             raise RuntimeError(
                 f"Failed to convert Google TTS audio to {audio_format.key}: {exc}"
@@ -1244,8 +1246,7 @@ class AIVoiceBase(BaseModel, ABC):
             _LOGGER.warning(
                 "Failed to inspect audio tail for %s output: %s",
                 audio_format.key,
-                exc,
-                exc_info=True,
+                describe_exception(exc),
             )
             return audio_bytes
 
@@ -1368,6 +1369,5 @@ class AIVoiceBase(BaseModel, ABC):
         except Exception as exc:
             _LOGGER.warning(
                 "TTS debug: failed to inspect raw samples: %s",
-                exc,
-                exc_info=True,
+                describe_exception(exc),
             )

@@ -1093,6 +1093,12 @@ class ObservabilitySettingsModel(BaseModel):
     # that logger name.
     emit_cost: bool = False
     emit_cost_topic: str | None = None
+    # Structured events for log exporters such as OpenTelemetry. When on, an
+    # event's message is only its name and allowlisted values become record
+    # fields. structured_field_allowlist adds payload fields to the defaults,
+    # such as caller_id, session_id, or tag_run_id.
+    structured_fields: bool = False
+    structured_field_allowlist: list[str] = Field(default_factory=list)
 
     @field_validator(DIRECTION_KEY, mode="before")
     @classmethod

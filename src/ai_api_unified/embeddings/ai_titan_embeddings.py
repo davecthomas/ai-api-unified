@@ -21,6 +21,7 @@ from ..pricing.pricing_registry import (
     get_model_pricing,
 )
 from ..util.env_settings import EnvSettings
+from ..util.log_safety import describe_exception
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -254,7 +255,9 @@ class AiTitanEmbeddings(AIBaseEmbeddings):
 
             except Exception as exception:
                 _LOGGER.warning(
-                    "Titan embedding attempt %s failed: %s", attempt, exception
+                    "Titan embedding attempt %s failed: %s",
+                    attempt,
+                    describe_exception(exception),
                 )
                 if attempt == len(self.backoff_delays):
                     raise RuntimeError(f"Failed Titan embedding request: {exception}")
