@@ -204,6 +204,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     ),
     # Middleware: observability, finops, PII
     "test_structured_logging.py": ("middleware", "completions", "core"),
+    "test_otel_instrumentation.py": ("middleware",),
     "test_custom_recognizer_registration.py": ("middleware",),
     "test_finops_cost_observability.py": ("middleware", "pricing"),
     "test_request_cost.py": ("middleware", "pricing", "completions", "core"),

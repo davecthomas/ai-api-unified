@@ -1,4 +1,4 @@
-# ai-api-unified 3.35.0
+# ai-api-unified 3.36.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -3069,8 +3069,65 @@ and raise location. They leave out the message and traceback, which can quote
 a prompt or response. Raised exceptions are unchanged. Configuration, startup,
 and model or voice listing errors keep their detail.
 
-These settings cover logs only. The library does not create OpenTelemetry
-spans or metrics, and the fields do not use the `gen_ai.*` names.
+#### OpenTelemetry spans and metrics
+
+Install the `otel` extra (`ai-api-unified[otel]`, the OpenTelemetry API only)
+and turn on `opentelemetry` in the observability settings:
+
+```json
+"middleware": [
+  {"name": "observability", "enabled": true,
+   "settings": {"opentelemetry": true, "structured_fields": true}}
+]
+```
+
+The application installs the OpenTelemetry SDK and exporters and sets the
+global tracer and meter providers. The library follows the GenAI semantic
+conventions, [semantic-conventions-genai](https://github.com/open-telemetry/semantic-conventions-genai)
+v0.1.0, with schema URL
+`https://opentelemetry.io/schemas/semconv-genai-dev/0.1.0-dev`. Those
+conventions are still in Development status, so names can change in later
+versions.
+
+Each provider call gets one `CLIENT` span named `{operation} {model}`. The
+span is a child of the current span. It covers the call's retries and
+continuation requests, and provider SDK spans nest under it.
+
+| Library capability | `gen_ai.operation.name` | Duration metric |
+| --- | --- | --- |
+| completions | `chat` | `gen_ai.client.inference.duration` |
+| images, videos, text to speech | `generate_content` | `gen_ai.client.inference.duration` |
+| embeddings | `embeddings` | `gen_ai.client.embeddings.duration` |
+| classification | `classification` (custom) | `gen_ai.client.operation.duration` |
+
+- `gen_ai.provider.name` is `openai`, `anthropic`, `aws.bedrock`, or
+  `gcp.gen_ai` for Google, whether the backend is the Gemini API or Vertex AI.
+  Other vendors keep the library's label, such as `voyage`.
+- Spans carry `gen_ai.request.model`, `gen_ai.request.max_tokens`,
+  `gen_ai.request.stream`, `gen_ai.usage.*`, `gen_ai.response.finish_reasons`,
+  and `gen_ai.response.time_to_first_chunk`. Library fields such as
+  `ai_api_unified.call_id` are added too.
+- `gen_ai.usage.input_tokens` includes cache reads and cache writes.
+- Inference calls also record per-call token histograms and token counters.
+  The counters set `gen_ai.token.modality` to `unknown`, because providers do
+  not report the split by modality. Streaming calls record
+  `gen_ai.client.inference.time_to_first_chunk`.
+- A failed or canceled call sets the span status to error and sets
+  `error.type` to the exception class name. It also logs
+  `gen_ai.client.inference.exception`, or the embeddings or generic exception
+  event, at WARNING on the `ai_api_unified.otel` logger with
+  `otel.event.name`. The log carries the exception type only. An application
+  that exports logs through OpenTelemetry gets these events linked to the
+  span.
+- A stream the caller closes early reports the finish reason `interrupted`.
+- The span and metrics never carry the prompt, the response, or the
+  exception message. `gen_ai.conversation.id` is set from `session_id` only
+  when `session_id` is in `structured_field_allowlist`.
+
+Without the `otel` extra, the setting logs one warning and records nothing.
+A failure in the instrumentation is logged and never fails the call. The
+`opentelemetry` setting needs the observability middleware to be enabled.
+Its lifecycle log events still follow their own settings.
 
 #### Cost tracking (financial-ops)
 

@@ -1099,6 +1099,10 @@ class ObservabilitySettingsModel(BaseModel):
     # such as caller_id, session_id, or tag_run_id.
     structured_fields: bool = False
     structured_field_allowlist: list[str] = Field(default_factory=list)
+    # OpenTelemetry spans and metrics per provider call, using the GenAI
+    # semantic conventions. Needs the otel extra and an application-configured
+    # tracer and meter provider.
+    opentelemetry: bool = False
 
     @field_validator(DIRECTION_KEY, mode="before")
     @classmethod

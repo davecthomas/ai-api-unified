@@ -1377,6 +1377,11 @@
           },
           "title": "Structured Field Allowlist",
           "type": "array"
+        },
+        "opentelemetry": {
+          "default": false,
+          "title": "Opentelemetry",
+          "type": "boolean"
         }
       },
       "title": "ObservabilitySettingsModel",
