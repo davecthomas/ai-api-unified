@@ -40,6 +40,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from types import MappingProxyType
+from typing import Any
 
 from .ai_provider_exceptions import AiProviderConfigurationError
 
@@ -52,6 +53,22 @@ PROVIDER_AZURE_SPEECH: str = "azure_speech"
 PROVIDER_VOYAGE: str = "voyage"
 PROVIDER_ELEVENLABS: str = "elevenlabs"
 PROVIDER_TYPESAFE: str = "typesafe"
+PROVIDER_AWS: str = "aws"
+# The Bedrock engine tokens across capabilities; each takes AWS credentials.
+TUPLE_AWS_ENGINES: tuple[str, ...] = (
+    "bedrock",
+    "nova",
+    "anthropic",
+    "llama",
+    "mistral",
+    "cohere",
+    "ai21",
+    "rerank",
+    "canvas",
+    "titan",
+    "nova-canvas",
+    "nova-reel",
+)
 
 # Providers a per-call key can be supplied for; the names match the
 # `providers` section of models.json.
@@ -66,6 +83,7 @@ FROZENSET_CREDENTIAL_PROVIDERS: frozenset[str] = frozenset(
         PROVIDER_VOYAGE,
         PROVIDER_ELEVENLABS,
         PROVIDER_TYPESAFE,
+        PROVIDER_AWS,
     }
 )
 
@@ -88,6 +106,7 @@ DICT_CREDENTIAL_PROVIDER_BY_ENGINE: dict[str, str] = {
     "azure": PROVIDER_AZURE_SPEECH,
     "google": PROVIDER_GOOGLE,
     "jev": PROVIDER_TYPESAFE,
+    **dict.fromkeys(TUPLE_AWS_ENGINES, PROVIDER_AWS),
 }
 
 # The settings key that holds each provider's process-wide key.
@@ -136,6 +155,83 @@ def validate_credential_id(credential_id: str) -> str:
     return str_id
 
 
+class AIAwsCredentials:
+    """
+    One caller's AWS credentials for the Bedrock engines, the value of the
+    `aws` provider in `api_keys`.
+
+    Its repr names no value, and it cannot be pickled.
+
+    Attributes:
+        access_key_id: AWS access key id.
+        secret_access_key: AWS secret access key.
+        session_token: Optional session token, for temporary credentials.
+        region: Optional region; the engine's AWS_REGION applies without it.
+    """
+
+    __slots__ = ("access_key_id", "secret_access_key", "session_token", "region")
+
+    def __init__(
+        self,
+        *,
+        access_key_id: str,
+        secret_access_key: str,
+        session_token: str | None = None,
+        region: str | None = None,
+    ) -> None:
+        """
+        Raises:
+            ValueError: The access key id or secret access key is blank.
+        """
+        if (
+            not str(access_key_id or "").strip()
+            or not str(secret_access_key or "").strip()
+        ):
+            raise ValueError(
+                "AWS credentials need access_key_id and secret_access_key."
+            )
+        self.access_key_id: str = str(access_key_id).strip()
+        self.secret_access_key: str = str(secret_access_key).strip()
+        self.session_token: str | None = (
+            str(session_token).strip() if session_token else None
+        )
+        self.region: str | None = str(region).strip() if region else None
+
+    @classmethod
+    def from_value(cls, value: Any) -> AIAwsCredentials:
+        """
+        Accepts an instance or a mapping with access_key_id,
+        secret_access_key, and optional session_token and region.
+
+        Raises:
+            ValueError: Any other value, or a mapping missing a required key.
+        """
+        if isinstance(value, AIAwsCredentials):
+            # Early return with the instance as given.
+            return value
+        if isinstance(value, Mapping):
+            # Normal return with the mapping's credentials.
+            return cls(
+                access_key_id=value.get("access_key_id", ""),
+                secret_access_key=value.get("secret_access_key", ""),
+                session_token=value.get("session_token"),
+                region=value.get("region"),
+            )
+        raise ValueError(
+            "The aws entry of api_keys must be AIAwsCredentials or a mapping "
+            "with access_key_id and secret_access_key."
+        )
+
+    def __repr__(self) -> str:
+        # Normal return naming no credential value.
+        return f"AIAwsCredentials(region={self.region!r})"
+
+    __str__ = __repr__
+
+    def __reduce__(self) -> str:
+        raise TypeError("AIAwsCredentials is not picklable: it holds key material.")
+
+
 class AICredentials:
     """
     One caller's provider keys and the non-secret id that names them.
@@ -147,29 +243,35 @@ class AICredentials:
 
     __slots__ = ("_credential_id", "_api_keys")
 
-    def __init__(self, *, credential_id: str, api_keys: Mapping[str, str]) -> None:
+    def __init__(self, *, credential_id: str, api_keys: Mapping[str, Any]) -> None:
         """
         Args:
             credential_id: Non-secret label for this set of keys.
-            api_keys: Provider name -> key; blank values are dropped.
+            api_keys: Provider name -> key; blank values are dropped. The
+                `aws` value is AIAwsCredentials or a mapping of its fields.
 
         Raises:
-            ValueError: A bad credential_id, or an unknown provider name.
+            ValueError: A bad credential_id, an unknown provider name, or an
+                unusable `aws` value.
         """
         self._credential_id: str = validate_credential_id(credential_id)
-        dict_keys: dict[str, str] = {}
+        dict_keys: dict[str, Any] = {}
         # Loop over the supplied keys to normalize names and drop blanks.
-        for str_provider, str_key in api_keys.items():
+        for str_provider, object_key in api_keys.items():
             str_name: str = str(str_provider).strip().lower().replace("-", "_")
             if str_name not in FROZENSET_CREDENTIAL_PROVIDERS:
                 raise ValueError(
                     f"api_keys names an unknown provider {str_provider!r}; "
                     f"known: {', '.join(sorted(FROZENSET_CREDENTIAL_PROVIDERS))}."
                 )
-            str_value: str = str(str_key or "").strip()
+            if str_name == PROVIDER_AWS:
+                if object_key:
+                    dict_keys[str_name] = AIAwsCredentials.from_value(object_key)
+                continue
+            str_value: str = str(object_key or "").strip()
             if str_value:
                 dict_keys[str_name] = str_value
-        self._api_keys: Mapping[str, str] = MappingProxyType(dict_keys)
+        self._api_keys: Mapping[str, Any] = MappingProxyType(dict_keys)
 
     @property
     def credential_id(self) -> str:
@@ -183,12 +285,12 @@ class AICredentials:
         # Normal return with the provider names.
         return frozenset(self._api_keys)
 
-    def key_for_provider(self, str_provider: str) -> str | None:
-        """The key for one provider, or None."""
+    def key_for_provider(self, str_provider: str) -> Any:
+        """The key for one provider (AIAwsCredentials for `aws`), or None."""
         # Normal return with the key, if supplied.
         return self._api_keys.get(str_provider)
 
-    def key_for_engine(self, str_engine: str) -> str | None:
+    def key_for_engine(self, str_engine: str) -> Any:
         """The key an engine token would use, or None."""
         str_provider: str | None = credential_provider_for_engine(str_engine)
         if str_provider is None:
@@ -219,9 +321,10 @@ class AICredentials:
         # Normal return: the engine can be built.
         return None
 
-    def require_key_for_engine(self, str_engine: str) -> str:
+    def require_key_for_engine(self, str_engine: str) -> Any:
         """
-        The key an engine token uses.
+        The key an engine token uses: a string, or AIAwsCredentials for a
+        Bedrock engine.
 
         Raises:
             AiProviderConfigurationError: No key was supplied for the
@@ -235,7 +338,7 @@ class AICredentials:
                 "with per-call keys never uses the environment's key."
             )
         # Normal return with the supplied key.
-        return str(self.key_for_engine(str_engine))
+        return self.key_for_engine(str_engine)
 
     def __repr__(self) -> str:
         # Normal return naming providers only; a key never appears.
@@ -251,7 +354,7 @@ class AICredentials:
 
 
 def resolve_credentials(
-    api_keys: Mapping[str, str] | None, credential_id: str | None
+    api_keys: Mapping[str, Any] | None, credential_id: str | None
 ) -> AICredentials | None:
     """
     The credentials for one factory call, or None when the call uses the

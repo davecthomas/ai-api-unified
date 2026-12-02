@@ -1,4 +1,4 @@
-# ai-api-unified 3.38.0
+# ai-api-unified 3.39.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -2897,22 +2897,31 @@ client = AIFactory.get_ai_completions_client(
 
 `api_keys` maps a provider (`openai`, `anthropic`, `google`,
 `openai_compatible`, `azure_openai`, `azure_speech`, `voyage`, `elevenlabs`,
-`typesafe`) to that user's key, at most one key per provider.
+`typesafe`, `aws`) to that user's key, at most one key per provider.
 
 From 3.38.0 every capability takes the same three arguments:
 `get_ai_embedding_client`, `get_ai_images_client`, `get_ai_video_client`,
 and `get_ai_voice_client`, as well as completions and classification. The
-engines that take a per-call key are listed below; the Bedrock ones do not
-yet.
+engines that take a per-call key are listed below.
 
 | Capability | Engines with per-call keys |
 | --- | --- |
-| Completions | `openai`, `openai-responses`, `openai-compatible`, `azure-openai`, `claude`, `google-gemini` |
+| Completions | `openai`, `openai-responses`, `openai-compatible`, `azure-openai`, `claude`, `google-gemini`, and the Bedrock tokens (`bedrock`, `nova`, `anthropic`, `llama`, `mistral`, `cohere`, `ai21`) |
 | Classification | the completions engines above, `openai-decisions`, `jev` |
-| Embeddings | `openai`, `google-gemini`, `voyage` |
-| Images | `openai`, `google-gemini` |
-| Videos | `openai`, `google-gemini` |
+| Embeddings | `openai`, `google-gemini`, `voyage`, `titan` |
+| Images | `openai`, `google-gemini`, `nova-canvas` |
+| Videos | `openai`, `google-gemini`, `nova-reel` |
 | Voice | `openai`, `google`, `elevenlabs`, `azure` (the region stays a setting) |
+
+**AWS credentials (from 3.39.0).** The `aws` entry is
+`AIAwsCredentials(access_key_id=..., secret_access_key=..., session_token=None,
+region=None)`, or a dict with those keys. A Bedrock engine then builds every
+AWS client it uses (runtime, the S3 bucket Nova Reel writes to, and STS and
+IAM for the account lookup) from one `boto3.Session` made from them, never
+from the process's credential chain. Its region is the credentials' region,
+else `AWS_REGION`. Its repr shows no value, and it cannot be pickled. The
+Bedrock Guardrails moderation backend is the deployment's own safety control
+and keeps the process credentials.
 
 A Google per-call key is an API key and switches that client to API-key
 auth, even when the process uses a service account. An images or videos
@@ -2925,8 +2934,6 @@ call can never fall back to the environment's key.
   no entry fails to build. A fallback or tier model on such a provider is
   pruned by the [configured-model check](#configured-model-check), and a
   primary on one raises `AiProviderConfigurationError`.
-- Engines that authenticate another way (the Bedrock engines) cannot be built
-  with per-call keys.
 - The keys are held only on the engine clients, as the environment key is.
   They are not logged, placed in a cache key, or included in an error.
 

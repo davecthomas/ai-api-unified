@@ -519,10 +519,14 @@ def probe_jev(
 # ── Bedrock ─────────────────────────────────────────────────────────────────
 
 
-def probe_bedrock(str_model: str, base_url: str | None) -> TypeProbeAnswer:
+def probe_bedrock(
+    str_model: str, base_url: str | None, *, api_key: Any = None
+) -> TypeProbeAnswer:
     """
     Bedrock control plane: get_inference_profile for geo-prefixed ids,
-    get_foundation_model otherwise, in the configured region.
+    get_foundation_model otherwise, in the configured region. With per-call
+    AIAwsCredentials (passed as `api_key`), the probe uses the caller's
+    account.
     """
     if not str_model:
         # Early return: the engine default is not a configured id.
@@ -535,10 +539,21 @@ def probe_bedrock(str_model: str, base_url: str | None) -> TypeProbeAnswer:
         return _unreachable("bedrock extra not installed")
     env: EnvSettings = EnvSettings()
     str_region: str = str(
-        env.get_setting("AWS_REGION", "us-east-1") or "us-east-1"
+        getattr(api_key, "region", None)
+        or env.get_setting("AWS_REGION", "us-east-1")
+        or "us-east-1"
     ).strip()
     try:
-        client: Any = boto3.client("bedrock", region_name=str_region)
+        client: Any = (
+            boto3.Session(
+                aws_access_key_id=api_key.access_key_id,
+                aws_secret_access_key=api_key.secret_access_key,
+                aws_session_token=api_key.session_token,
+                region_name=str_region,
+            ).client("bedrock", region_name=str_region)
+            if api_key is not None
+            else boto3.client("bedrock", region_name=str_region)
+        )
         if str_model.startswith(TUPLE_BEDROCK_PROFILE_PREFIXES):
             client.get_inference_profile(inferenceProfileIdentifier=str_model)
             str_how: str = "Bedrock get_inference_profile"

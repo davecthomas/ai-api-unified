@@ -28,6 +28,7 @@ from .ai_base import (
     AIProviderOrgInfoCapability,
     ORG_INFO_SOURCE_ACCOUNT_API,
 )
+from .ai_credentials import AIAwsCredentials
 from .ai_provider_exceptions import AiProviderRequestError
 from .util.env_settings import EnvSettings
 
@@ -74,16 +75,52 @@ class AIBedrockBase(AIBase):
         *,
         bedrock_client: Any | None = None,
         region: str | None = None,
+        aws_credentials: AIAwsCredentials | None = None,
     ) -> None:
+        """
+        Args:
+            model: Bedrock model id.
+            bedrock_client: Optional caller-built runtime client.
+            region: Optional region; falls back to the credentials' region,
+                then AWS_REGION.
+            aws_credentials: Optional per-call AWS credentials. Every AWS
+                client this engine builds then comes from one boto3 Session
+                made from them, never the process's credential chain.
+        """
         super().__init__(model=model)
         self.env: EnvSettings = EnvSettings()
-        self.region: str = region or self.env.get_setting("AWS_REGION", "us-east-1")
+        self.region: str = (
+            region
+            or (aws_credentials.region if aws_credentials is not None else None)
+            or self.env.get_setting("AWS_REGION", "us-east-1")
+        )
+        self._boto_session: Any | None = (
+            boto3.Session(
+                aws_access_key_id=aws_credentials.access_key_id,
+                aws_secret_access_key=aws_credentials.secret_access_key,
+                aws_session_token=aws_credentials.session_token,
+                region_name=self.region,
+            )
+            if aws_credentials is not None
+            else None
+        )
         self.backoff_delays: list[float] = list(self.BEDROCK_BACKOFF_SECONDS)
         self.client = (
             bedrock_client
             if bedrock_client is not None
             else self._create_runtime_client()
         )
+
+    def _aws_client(self, str_service: str, **kwargs: Any) -> Any:
+        """
+        One AWS client: from the per-call session when this engine has one,
+        else from the process's credential chain.
+        """
+        if self._boto_session is not None:
+            # Early return with a client on the caller's credentials.
+            return self._boto_session.client(str_service, **kwargs)
+        # Normal return with a client on the process's credentials.
+        return boto3.client(str_service, **kwargs)
 
     def _create_runtime_client(self, config: Any | None = None) -> Any:
         """
@@ -95,8 +132,8 @@ class AIBedrockBase(AIBase):
         """
         dict_kwargs: dict[str, Any] = {} if config is None else {"config": config}
         try:
-            return boto3.client(
-                service_name="bedrock-runtime",
+            return self._aws_client(
+                "bedrock-runtime",
                 region_name=self.region,
                 **dict_kwargs,
             )
@@ -280,7 +317,7 @@ class AIBedrockBase(AIBase):
                 HTTP status code when one was available.
         """
         try:
-            sts_client = boto3.client("sts", region_name=self.region)
+            sts_client = self._aws_client("sts", region_name=self.region)
             dict_identity: dict[str, Any] = sts_client.get_caller_identity()
         except ClientError as exception:
             raw_status = (
@@ -303,7 +340,7 @@ class AIBedrockBase(AIBase):
         raw_account_id = dict_identity.get("Account")
         str_account_alias: str | None = None
         try:
-            iam_client = boto3.client("iam", region_name=self.region)
+            iam_client = self._aws_client("iam", region_name=self.region)
             list_aliases: list = iam_client.list_account_aliases().get(
                 "AccountAliases", []
             )

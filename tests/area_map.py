@@ -67,6 +67,12 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "classification",
         "middleware",
     ),
+    "test_bedrock_per_call_credentials.py": (
+        "core",
+        "completions",
+        "embeddings",
+        "videos",
+    ),
     "test_per_call_credentials_capabilities.py": (
         "core",
         "embeddings",
