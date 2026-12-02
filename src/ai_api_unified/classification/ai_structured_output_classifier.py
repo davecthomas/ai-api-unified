@@ -27,6 +27,7 @@ from ..ai_base import (
     AIStructuredOutputResult,
 )
 from ..ai_completions_exceptions import StructuredResponseTokenLimitError
+from ..ai_credentials import AIAwsCredentials
 from ..thinking import (
     CLASSIFIER_THINKING_KEY,
     DEFAULT_CLASSIFIER_THINKING_LEVEL,
@@ -101,8 +102,15 @@ class AiStructuredOutputClassifier(AIBaseClassifier):
         completions_client: AIBaseCompletions | None = None,
         thinking: AIThinkingLevel | str | None = None,
         api_key: str | None = None,
+        aws_credentials: AIAwsCredentials | None = None,
         credential_id: str | None = None,
     ) -> None:
+        """
+        Args:
+            api_key: Per-call key for the completions engine.
+            aws_credentials: Per-call AWS credentials, for a Bedrock engine.
+            credential_id: Non-secret label of the per-call credentials.
+        """
         super().__init__(model=model)
         level_explicit: AIThinkingLevel | None = parse_thinking_level(thinking)
         bool_built_here: bool = completions_client is None
@@ -121,6 +129,7 @@ class AiStructuredOutputClassifier(AIBaseClassifier):
                 model or "",
                 base_url,
                 api_key=api_key,
+                aws_credentials=aws_credentials,
                 credential_id=credential_id,
             )
         if not completions_client.capabilities.supports_structured_output:

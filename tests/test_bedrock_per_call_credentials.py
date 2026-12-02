@@ -184,3 +184,17 @@ def test_probe_uses_the_callers_session() -> None:
     assert status == AiModelCheckStatus.AVAILABLE
     assert session.call_args.kwargs["aws_access_key_id"] == ACCESS_KEY_ID
     assert not process_client.called
+
+
+def test_a_bedrock_classifier_takes_the_callers_credentials() -> None:
+    with _env(), patch("ai_api_unified.ai_bedrock_base.boto3") as boto3:
+        classifier = AIFactory.get_ai_classifier_client(
+            classifier_engine="bedrock",
+            # A Bedrock model with structured output, which classification needs.
+            model_name="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            api_keys={"aws": DICT_AWS},
+            credential_id="user-1",
+        )
+    assert _session_kwargs(boto3.Session)["aws_access_key_id"] == ACCESS_KEY_ID
+    assert not boto3.client.called
+    assert classifier is not None
