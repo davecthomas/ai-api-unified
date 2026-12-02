@@ -443,7 +443,7 @@ deployment name.
 "providers": {
   "azure_openai": {
     "endpoint": "https://my-resource.openai.azure.com",
-    "deployments": {"prod-gpt": "gpt-6.1"}
+    "deployments": {"prod-gpt": "gpt-6.1-sol"}
   }
 }
 ```
@@ -454,7 +454,7 @@ deployment name.
 | `AZURE_OPENAI_API_KEY` | The key, for key auth (the default). |
 | `auth` (`AZURE_OPENAI_AUTH`) | `api_key`, or `entra_id` for `DefaultAzureCredential` (needs the `azure_openai` extra). The SDK asks for a fresh token before each request. |
 | `token_scope` (`AZURE_OPENAI_TOKEN_SCOPE`) | The Entra ID scope; default `https://cognitiveservices.azure.com/.default`. |
-| `deployments` | Deployment name to the OpenAI model it runs. Also accepted as `AZURE_OPENAI_DEPLOYMENTS=prod-gpt=gpt-6.1,batch=gpt-6-luna`. |
+| `deployments` | Deployment name to the OpenAI model it runs. Also accepted as `AZURE_OPENAI_DEPLOYMENTS=prod-gpt=gpt-6.1-sol,batch=gpt-6-luna`. |
 
 - **Pricing.** A deployment is priced as its mapped model, at the
   `azure_openai` registry price when there is one and OpenAI's list price

@@ -1614,35 +1614,9 @@ _SET_WARNED_MODELS: set[tuple[str, str]] = set()
 _STRICT_DEPRECATIONS_ENV: str = "AI_STRICT_DEPRECATIONS"
 
 
-# (provider, name) -> the cataloged (provider, model) it is priced as. An
-# Azure OpenAI deployment is named by the customer, so the azure-openai
-# engine registers each configured deployment against its base model.
-_DICT_PRICING_ALIASES: dict[tuple[str, str], tuple[str, str]] = {}
-
-
-def register_pricing_alias(
-    provider: str, name: str, target_provider: str, target_model: str
-) -> None:
-    """
-    Prices and catalogs `name` under `provider` as another cataloged model.
-
-    A direct registry entry for `(provider, name)` always wins over an alias.
-
-    Args:
-        provider: Provider label the alias is looked up under.
-        name: The name callers and cost events use, such as a deployment.
-        target_provider: Provider label of the cataloged model.
-        target_model: The cataloged model.
-    """
-    _DICT_PRICING_ALIASES[(provider, name)] = (target_provider, target_model)
-
-
 def get_model_info(provider: str, model: str) -> AIModelInfo | None:
     """Return the registry entry for a model, or None when not cataloged."""
-    info: AIModelInfo | None = DICT_MODEL_INFO.get((provider, model))
-    if info is None and (provider, model) in _DICT_PRICING_ALIASES:
-        info = DICT_MODEL_INFO.get(_DICT_PRICING_ALIASES[(provider, model)])
-    return info
+    return DICT_MODEL_INFO.get((provider, model))
 
 
 def get_model_pricing(provider: str, model: str) -> AIModelPricing | None:

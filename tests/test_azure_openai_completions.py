@@ -8,7 +8,6 @@ pricing aliases, the request shape, per-call keys, and factory resolution.
 
 import asyncio
 import logging
-from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -59,6 +58,14 @@ def _build(**overrides: str) -> AiAzureOpenAICompletions:
     with _patch_settings(_settings(**overrides)):
         client = AiAzureOpenAICompletions()
     return client
+
+
+def _context(client: AiAzureOpenAICompletions) -> AiApiCallContextModel:
+    """The call context the client builds for a send_prompt call."""
+    with _patch_settings(_settings()):
+        return client._build_observability_call_context(
+            capability="completions", operation="send_prompt"
+        )
 
 
 def _chat_response(content: str) -> Mock:
@@ -141,9 +148,9 @@ class TestAuth:
 
 class TestDeployments:
     def test_parse_forms(self) -> None:
-        assert parse_deployments("a=gpt-5.4, b = gpt-6.1") == {
+        assert parse_deployments("a=gpt-5.4, b = gpt-6.1-sol") == {
             "a": "gpt-5.4",
-            "b": "gpt-6.1",
+            "b": "gpt-6.1-sol",
         }
         assert parse_deployments('{"a": "gpt-5.4"}') == {"a": "gpt-5.4"}
         assert parse_deployments(None) == {}
@@ -154,19 +161,43 @@ class TestDeployments:
         client = _build()
         openai_rates = get_model_pricing("openai", "gpt-5.4").token_rates
         assert client.capabilities.pricing.token_rates == openai_rates
-        # Cost events look the call up by vendor and deployment.
-        context = AiApiCallContextModel(
-            call_id="c",
-            event_time_utc=datetime.now(timezone.utc),
-            capability="completions",
-            operation="send_prompt",
-            provider_vendor=client._resolve_observability_provider_vendor(),
-            provider_engine="azure-openai",
-            model_name=DEPLOYMENT,
-            model_version=None,
-            direction="output",
+        # Cost events price the call from its own context.
+        assert resolve_call_pricing(_context(client)).token_rates == openai_rates
+
+    def test_a_remap_never_reprices_an_existing_client(self) -> None:
+        first = _build()
+        second = _build(AZURE_OPENAI_DEPLOYMENTS=f"{DEPLOYMENT}=gpt-6.1-sol")
+        assert resolve_call_pricing(_context(first)).token_rates == (
+            get_model_pricing("openai", "gpt-5.4").token_rates
         )
-        assert resolve_call_pricing(context).token_rates == openai_rates
+        assert resolve_call_pricing(_context(second)).token_rates == (
+            get_model_pricing("openai", "gpt-6.1-sol").token_rates
+        )
+        # A removed mapping leaves nothing behind for a new client.
+        assert (
+            resolve_call_pricing(_context(_build(AZURE_OPENAI_DEPLOYMENTS=""))) is None
+        )
+
+    def test_a_deployment_named_like_its_model_stays_priced(self) -> None:
+        for _ in range(2):
+            client = _build(
+                COMPLETIONS_MODEL_NAME="gpt-5.4",
+                AZURE_OPENAI_DEPLOYMENTS="gpt-5.4=gpt-5.4",
+            )
+            assert client.capabilities.pricing is not None
+            assert resolve_call_pricing(_context(client)) is not None
+
+    def test_lifecycle_follows_the_mapped_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        list_checked: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            azure,
+            "enforce_model_lifecycle",
+            lambda provider, model: list_checked.append((provider, model)),
+        )
+        _build(AZURE_OPENAI_DEPLOYMENTS=f"{DEPLOYMENT}=gpt-4.1")
+        assert list_checked == [("openai", "gpt-4.1")]
 
     def test_unmapped_deployment_warns_and_runs_unpriced(
         self, caplog: pytest.LogCaptureFixture

@@ -26,6 +26,7 @@ reports the model as unverifiable instead of probing it.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
@@ -33,14 +34,23 @@ from typing import Any, ClassVar
 
 from openai import AsyncOpenAI
 
-from ..ai_base import RETRY_POLICY_NONE, validate_base_url_override
+from ..ai_base import (
+    RETRY_POLICY_NONE,
+    AICompletionsCapabilitiesBase,
+    validate_base_url_override,
+)
 from ..ai_provider_exceptions import (
     AiProviderConfigurationError,
     AiProviderDependencyUnavailableError,
 )
+from ..middleware.request_cost import (
+    PRICING_MODEL_METADATA_KEY,
+    PRICING_PROVIDER_METADATA_KEY,
+)
 from ..pricing.pricing_registry import (
-    get_model_info,
-    register_pricing_alias,
+    DICT_MODEL_INFO,
+    enforce_model_lifecycle,
+    get_model_pricing,
 )
 from .ai_openai_compatible_completions import AiOpenAICompatibleCompletions
 
@@ -58,7 +68,7 @@ _SET_WARNED_DEPLOYMENTS: set[str] = set()
 def parse_deployments(value: Any) -> dict[str, str]:
     """
     Reads the deployment map from the file (a mapping) or the environment
-    (`prod-gpt=gpt-6.1,batch=gpt-6-luna`).
+    (`prod-gpt=gpt-6.1-sol,batch=gpt-6-luna`).
 
     Raises:
         AiProviderConfigurationError: When an entry has no `=` or is blank.
@@ -139,8 +149,10 @@ class AiAzureOpenAICompletions(AiOpenAICompatibleCompletions):
             **kwargs: Passed through (api_key, base_url, retry_policy, ...).
         """
         self._token_provider: Callable[[], str] | None = None
+        # The (provider, model) this deployment is priced as, once resolved.
+        self._pricing_target: tuple[str, str] | None = None
         super().__init__(model=model, **kwargs)
-        self._register_deployment_pricing()
+        self._resolve_deployment_pricing()
 
     # ── Auth and endpoint ───────────────────────────────────────────────────
 
@@ -229,39 +241,73 @@ class AiAzureOpenAICompletions(AiOpenAICompatibleCompletions):
 
     # ── Deployments and pricing ─────────────────────────────────────────────
 
-    def _register_deployment_pricing(self) -> None:
+    def _resolve_deployment_pricing(self) -> None:
         """
-        Prices every mapped deployment as its base model, preferring an
-        Azure registry entry over OpenAI's, and warns once about an
+        Resolves this client's deployment to the cataloged model it runs,
+        applies that model's lifecycle policy, and warns once about an
         unmapped deployment.
+
+        The mapping is held on the client and travels with each call's
+        metadata, so a later configuration change never reprices an existing
+        client's calls.
         """
         dict_deployments: dict[str, str] = parse_deployments(
             self.env.get_setting("AZURE_OPENAI_DEPLOYMENTS", None)
         )
-        # Loop over the map so cost events and capabilities find each price.
-        for str_deployment, str_model in dict_deployments.items():
-            str_provider: str = (
-                PROVIDER_AZURE_OPENAI
-                if get_model_info(PROVIDER_AZURE_OPENAI, str_model) is not None
-                else PROVIDER_OPENAI
-            )
-            register_pricing_alias(
-                PROVIDER_AZURE_OPENAI, str_deployment, str_provider, str_model
-            )
-        str_deployment_in_use: str = str(self.completions_model)
-        if (
-            str_deployment_in_use not in dict_deployments
-            and get_model_info(PROVIDER_AZURE_OPENAI, str_deployment_in_use) is None
-            and str_deployment_in_use not in _SET_WARNED_DEPLOYMENTS
+        str_deployment: str = str(self.completions_model)
+        str_model: str | None = dict_deployments.get(str_deployment)
+        if str_model is None and (PROVIDER_AZURE_OPENAI, str_deployment) in (
+            DICT_MODEL_INFO
         ):
-            _SET_WARNED_DEPLOYMENTS.add(str_deployment_in_use)
-            _LOGGER.warning(
-                "Azure OpenAI deployment %r has no entry in "
-                "providers.azure_openai.deployments; its calls run unpriced.",
-                str_deployment_in_use,
-            )
-        # The capabilities were built during init, before the aliases
-        # existed, so they are rebuilt to pick up the deployment's price.
+            # A deployment named exactly like a cataloged Azure model.
+            str_model = str_deployment
+        if str_model is None:
+            if str_deployment not in _SET_WARNED_DEPLOYMENTS:
+                _SET_WARNED_DEPLOYMENTS.add(str_deployment)
+                _LOGGER.warning(
+                    "Azure OpenAI deployment %r has no entry in "
+                    "providers.azure_openai.deployments; its calls run unpriced.",
+                    str_deployment,
+                )
+            # Early return: nothing to price the deployment as.
+            return None
+        str_provider: str = (
+            PROVIDER_AZURE_OPENAI
+            if (PROVIDER_AZURE_OPENAI, str_model) in DICT_MODEL_INFO
+            else PROVIDER_OPENAI
+        )
+        self._pricing_target = (str_provider, str_model)
+        enforce_model_lifecycle(str_provider, str_model)
+        # The capabilities were built during init, before the mapping was
+        # read, so they are rebuilt to pick up the deployment's price.
         self._capabilities = self._build_capabilities()
-        # Normal return after registering the aliases.
+        # Normal return after resolving the mapping.
         return None
+
+    def _build_capabilities(self) -> AICompletionsCapabilitiesBase:
+        """The compatible engine's capabilities, priced as the mapped model."""
+        capabilities: AICompletionsCapabilitiesBase = super()._build_capabilities()
+        target: tuple[str, str] | None = getattr(self, "_pricing_target", None)
+        if target is not None:
+            capabilities = capabilities.model_copy(
+                update={"pricing": get_model_pricing(*target)}
+            )
+        # Normal return with the capabilities.
+        return capabilities
+
+    def _build_observability_call_context(self, **kwargs: Any) -> Any:
+        """Adds the model each call is priced as, for cost resolution."""
+        call_context: Any = super()._build_observability_call_context(**kwargs)
+        target: tuple[str, str] | None = getattr(self, "_pricing_target", None)
+        if target is None:
+            # Early return: an unmapped deployment runs unpriced.
+            return call_context
+        # Normal return with the pricing target in the call's metadata.
+        return dataclasses.replace(
+            call_context,
+            dict_metadata={
+                **call_context.dict_metadata,
+                PRICING_PROVIDER_METADATA_KEY: target[0],
+                PRICING_MODEL_METADATA_KEY: target[1],
+            },
+        )

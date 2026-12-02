@@ -13,8 +13,11 @@ version lives in `pyproject.toml` (see the README release section).
   pricing from `providers.azure_openai.deployments`, per-call keys under the
   `azure_openai` credential provider, and a model check that reports a
   deployment as unverifiable.
-- `register_pricing_alias` in the pricing registry prices and catalogs a
-  name, such as a deployment, as another cataloged model.
+- Call metadata `pricing_provider` and `pricing_model` name the cataloged
+  model a call is priced as, for an engine whose model name is not
+  cataloged. Cost events and request reports read them. The Azure engine
+  sets them per client, so a configuration change never reprices an
+  existing client's calls.
 
 ## 3.36.0
 

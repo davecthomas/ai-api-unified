@@ -83,6 +83,8 @@ FROZENSET_DEFAULT_STRUCTURED_FIELDS: frozenset[str] = frozenset(
         "failed_calls",
         "pricing_confidence",
         "pricing_effective_date",
+        "pricing_model",
+        "pricing_provider",
         "pricing_source",
         "served_by",
         "served_by_method",
