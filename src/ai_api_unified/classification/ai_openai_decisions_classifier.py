@@ -21,7 +21,7 @@ from __future__ import annotations
 import math
 from typing import Any, ClassVar
 
-import httpx
+from ..util.sdk_http import openai_http_module
 from openai import APIConnectionError, APIStatusError, APITimeoutError
 from pydantic import BaseModel, ConfigDict
 
@@ -314,9 +314,9 @@ class AiOpenAIDecisionsClassifier(AIOpenAIBase, AIBaseClassifier):
             else {}
         )
         try:
-            raw: httpx.Response = self.client.post(
+            raw: Any = self.client.post(
                 DECISIONS_API_PATH,
-                cast_to=httpx.Response,
+                cast_to=openai_http_module().Response,
                 body=self._body(str_text, dict_question),
                 options=dict_options,
             )
@@ -339,9 +339,9 @@ class AiOpenAIDecisionsClassifier(AIOpenAIBase, AIBaseClassifier):
             else {}
         )
         try:
-            raw: httpx.Response = await self.async_client.post(
+            raw: Any = await self.async_client.post(
                 DECISIONS_API_PATH,
-                cast_to=httpx.Response,
+                cast_to=openai_http_module().Response,
                 body=self._body(str_text, dict_question),
                 options=dict_options,
             )

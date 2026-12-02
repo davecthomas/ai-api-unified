@@ -4,6 +4,29 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.42.0
+
+### Changed
+
+- The `openai` and `azure_openai` extras allow openai SDK 3.x
+  (`>=2.0.0,<4.0.0`), and the `google-gemini` extra allows google-genai 3.x
+  (`>=2.10.0,<4.0.0`). Both SDKs moved to `httpx2` at 3.0.0. Applications
+  on current SDKs can install the library; those on 2.x are not moved.
+- The Gemini Developer API client pins API version `v1beta`. google-genai
+  3.0.0 changed its default to `v1`, which drops preview models, the
+  `-latest` aliases, and context caching. The SDK's
+  `GOOGLE_GENAI_API_VERSION` variable overrides the pin. Vertex AI is
+  unchanged.
+
+### Fixed
+
+- Errors the openai and google-genai SDKs raise unwrapped from `httpx2`
+  (timeouts, refused connections, HTTP status errors) are caught and typed
+  as `httpx` ones were: OpenAI embeddings retries, Gemini transport errors,
+  and the Gemini outage check.
+- The OpenAI Decisions classifier reads its response with the openai SDK's
+  own HTTP package (`httpx2` from 3.0.0).
+
 ## 3.41.0
 
 ### Changed

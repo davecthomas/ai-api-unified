@@ -89,7 +89,9 @@ def test_api_key_mode_never_reads_the_key_file() -> None:
     ):
         AIGoogleBase().get_client(model="gemini-2.5-flash")
     mock_load.assert_not_called()
-    mock_genai.Client.assert_called_once_with(api_key="k")
+    mock_genai.Client.assert_called_once()
+    assert mock_genai.Client.call_args.kwargs["api_key"] == "k"
+    assert "credentials" not in mock_genai.Client.call_args.kwargs
 
 
 @pytest.mark.parametrize(

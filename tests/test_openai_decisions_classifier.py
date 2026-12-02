@@ -35,6 +35,7 @@ from ai_api_unified.classification.ai_openai_decisions_classifier import (  # no
 from ai_api_unified.middleware.middleware_config import (
     ObservabilitySettingsModel,
 )  # noqa: E402
+from ai_api_unified.util.sdk_http import openai_http_module  # noqa: E402
 from ai_api_unified.middleware.observability import (  # noqa: E402
     COST_LOGGER_NAME,
     LoggerBackedObservabilityMiddleware,
@@ -149,7 +150,8 @@ class TestChoice:
         )
         call = classifier.client.post.call_args
         assert call.args[0] == DECISIONS_API_PATH
-        assert call.kwargs["cast_to"] is httpx.Response
+        # The SDK's own HTTP package: httpx on openai 2.x, httpx2 on 3.x.
+        assert call.kwargs["cast_to"] is openai_http_module().Response
         assert call.kwargs["options"] == {"timeout": 2.5}
         body = call.kwargs["body"]
         assert body["model"] == "gpt-6-luna" and body["input"] == "Prove P != NP"

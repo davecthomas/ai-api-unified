@@ -534,7 +534,9 @@ class TestGoogleGeminiModules:
                 client = base.get_client(model="gemini-2.5-flash")
 
                 assert client is mock_client
-                mock_genai.Client.assert_called_once_with(api_key="test-api-key")
+                mock_genai.Client.assert_called_once()
+                assert mock_genai.Client.call_args.kwargs["api_key"] == "test-api-key"
+                assert "vertexai" not in mock_genai.Client.call_args.kwargs
 
     def test_google_voice_defaults_to_api_key_auth(self):
         """Google voice should also default to API-key auth for TTS client creation."""

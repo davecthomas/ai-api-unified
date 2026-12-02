@@ -12,6 +12,7 @@ factory resolution, and that the OpenAI engine itself is unchanged.
 """
 
 import json
+from types import ModuleType
 from typing import Any, ClassVar
 from unittest.mock import Mock, patch
 
@@ -33,6 +34,7 @@ from ai_api_unified.completions.ai_openai_compatible_completions import (
     AiOpenAICompatibleCompletions,
 )
 from ai_api_unified.completions.ai_openai_completions import AiOpenAICompletions
+from ai_api_unified.util.sdk_http import openai_http_module
 
 TEST_BASE_URL: str = "http://localhost:8000/v1"
 TEST_MODEL: str = "local-model"
@@ -314,8 +316,11 @@ class TestOpenAIOnlyFeaturesOff:
         from openai import APIConnectionError
 
         client = _build_vendor_client()
+        # A real request from the SDK's own HTTP package (httpx on openai 2.x,
+        # httpx2 on 3.x): the 3.x error reads the request's fields.
+        http_module: ModuleType = openai_http_module()
         client.client.chat.completions.create.side_effect = APIConnectionError(
-            request=Mock()
+            request=http_module.Request("POST", "http://127.0.0.1:11434/v1")
         )
         with pytest.raises(Exception, match="VendorX request failed"):
             client.send_conversation("sys", [{"role": "user", "content": "hi"}])
