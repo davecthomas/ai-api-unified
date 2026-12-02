@@ -12,6 +12,7 @@ using none of this behaves as before.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import pickle
@@ -24,6 +25,7 @@ import pytest
 
 from ai_api_unified import AIFactory, AiFallbackCompletions
 from ai_api_unified.ai_credentials import (
+    FROZENSET_CREDENTIAL_PROVIDERS,
     AICredentials,
     credential_provider_for_engine,
     resolve_credentials,
@@ -731,9 +733,28 @@ class TestCredentialRef:
         }
         assert AIModelsConfig().providers.credential_refs() == {}
 
+    def test_every_credential_provider_can_name_a_reference(self) -> None:
+        # One providers entry per credential provider, so an application can
+        # name every key a caller may bring.
+        config = load_models_config(
+            json.dumps(
+                {
+                    "providers": {
+                        provider: {"credential_ref": f"users/7/{provider}"}
+                        for provider in FROZENSET_CREDENTIAL_PROVIDERS
+                    }
+                }
+            )
+        )
+        assert set(config.providers.credential_refs()) == set(
+            FROZENSET_CREDENTIAL_PROVIDERS
+        )
+
     def test_a_key_field_is_still_refused(self) -> None:
         with pytest.raises(ValueError, match="invalid"):
             load_models_config('{"providers": {"openai": {"api_key": "sk-x"}}}')
+        with pytest.raises(ValueError, match="invalid"):
+            load_models_config('{"providers": {"voyage": {"api_key": "pa-x"}}}')
 
     def test_credential_ref_is_not_a_setting(self) -> None:
         config = load_models_config(

@@ -644,6 +644,28 @@
       "title": "AIImagesSelection",
       "type": "object"
     },
+    "AIKeyOnlyProviderSettings": {
+      "additionalProperties": false,
+      "description": "`providers.voyage`, `providers.elevenlabs`, and `providers.typesafe`:\nproviders whose only document setting is where a caller's key is kept.",
+      "properties": {
+        "credential_ref": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential Ref"
+        }
+      },
+      "title": "AIKeyOnlyProviderSettings",
+      "type": "object"
+    },
     "AIModelCheckSelection": {
       "description": "The `model_check` section.",
       "properties": {
@@ -830,6 +852,15 @@
         },
         "azure_openai": {
           "$ref": "#/$defs/AIAzureOpenAIProviderSettings"
+        },
+        "voyage": {
+          "$ref": "#/$defs/AIKeyOnlyProviderSettings"
+        },
+        "elevenlabs": {
+          "$ref": "#/$defs/AIKeyOnlyProviderSettings"
+        },
+        "typesafe": {
+          "$ref": "#/$defs/AIKeyOnlyProviderSettings"
         }
       },
       "title": "AIProvidersSelection",

@@ -4,6 +4,15 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.40.0
+
+### Added
+
+- `providers.voyage`, `providers.elevenlabs`, and `providers.typesafe` in
+  models.json, each with only `credential_ref`. Every credential provider
+  can now name where a caller's key is kept, and `credential_refs()` lists
+  them. The JSON Schema is regenerated.
+
 ## 3.39.0
 
 ### Added

@@ -348,6 +348,18 @@ class AIAzureSpeechProviderSettings(BaseModel):
     credential_ref: str | None = Field(default=None, min_length=1, max_length=256)
 
 
+class AIKeyOnlyProviderSettings(BaseModel):
+    """
+    `providers.voyage`, `providers.elevenlabs`, and `providers.typesafe`:
+    providers whose only document setting is where a caller's key is kept.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # See CREDENTIAL_REF_NOTE.
+    credential_ref: str | None = Field(default=None, min_length=1, max_length=256)
+
+
 class AIProvidersSelection(BaseModel):
     """
     The `providers` section: per-provider settings that are not secrets.
@@ -372,11 +384,19 @@ class AIProvidersSelection(BaseModel):
     azure_openai: AIAzureOpenAIProviderSettings = Field(
         default_factory=AIAzureOpenAIProviderSettings
     )
+    voyage: AIKeyOnlyProviderSettings = Field(default_factory=AIKeyOnlyProviderSettings)
+    elevenlabs: AIKeyOnlyProviderSettings = Field(
+        default_factory=AIKeyOnlyProviderSettings
+    )
+    typesafe: AIKeyOnlyProviderSettings = Field(
+        default_factory=AIKeyOnlyProviderSettings
+    )
 
     def credential_refs(self) -> dict[str, str]:
         """Provider name -> its `credential_ref`, for the providers that set one."""
         dict_refs: dict[str, str] = {}
-        # Loop over the providers that can carry a reference.
+        # Loop over the providers that can carry a reference. These are the
+        # credential providers of ai_credentials.py, one for one.
         for str_provider in (
             "openai",
             "anthropic",
@@ -385,6 +405,9 @@ class AIProvidersSelection(BaseModel):
             "azure_openai",
             "azure_speech",
             "aws",
+            "voyage",
+            "elevenlabs",
+            "typesafe",
         ):
             str_ref: str | None = getattr(self, str_provider).credential_ref
             if str_ref:
