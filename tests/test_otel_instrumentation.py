@@ -90,13 +90,14 @@ def telemetry() -> _Telemetry:
 def _context(
     capability: str = "completions",
     provider_vendor: str = "openai",
+    operation: str = "send_prompt",
     **metadata: Any,
 ) -> AiApiCallContextModel:
     return AiApiCallContextModel(
         call_id="call-1",
         event_time_utc=datetime.now(timezone.utc),
         capability=capability,
-        operation="send_prompt",
+        operation=operation,
         provider_vendor=provider_vendor,
         provider_engine=provider_vendor,
         model_name="gpt-5.4",
@@ -346,6 +347,120 @@ class TestStreaming:
         (span,) = telemetry.finished()
         assert span.attributes["gen_ai.response.finish_reasons"] == ("interrupted",)
         assert span.status.status_code == StatusCode.UNSET
+
+
+class TestReviewFixes:
+    def test_duration_buckets_follow_v0_1_0(self, telemetry: _Telemetry) -> None:
+        _call(telemetry.middleware(), lambda: "x")
+        (duration,) = telemetry.metrics()["gen_ai.client.inference.duration"]
+        assert tuple(duration.explicit_bounds) == (
+            0.01,
+            0.02,
+            0.04,
+            0.08,
+            0.16,
+            0.32,
+            0.64,
+            1.28,
+            2.56,
+            5.12,
+            10.24,
+            20.48,
+            40.96,
+            81.92,
+        )
+
+    def test_a_failed_call_records_zero_per_call_tokens(
+        self, telemetry: _Telemetry
+    ) -> None:
+        def _fail() -> str:
+            raise TimeoutError("slow")
+
+        with pytest.raises(TimeoutError):
+            _call(telemetry.middleware(), _fail)
+        dict_points = telemetry.metrics()
+        for str_name in (
+            "gen_ai.client.inference.operation.input_tokens",
+            "gen_ai.client.inference.operation.output_tokens",
+        ):
+            (point,) = dict_points[str_name]
+            assert (point.count, point.sum) == (1, 0)
+        # The counters record only positive usage.
+        assert "gen_ai.client.inference.usage.input_tokens" not in dict_points
+
+    @pytest.mark.parametrize(
+        "capability,operation,str_expected",
+        [
+            ("completions", "count_tokens", "count_tokens"),
+            ("videos", "download_video_result", "fetch_response"),
+        ],
+    )
+    def test_non_inference_operations_report_no_usage(
+        self,
+        telemetry: _Telemetry,
+        capability: str,
+        operation: str,
+        str_expected: str,
+    ) -> None:
+        _call(
+            telemetry.middleware(),
+            lambda: 1000,
+            capability=capability,
+            operation=operation,
+        )
+        (span,) = telemetry.finished()
+        assert span.attributes["gen_ai.operation.name"] == str_expected
+        assert not any(key.startswith("gen_ai.usage.") for key in span.attributes)
+        dict_points = telemetry.metrics()
+        assert "gen_ai.client.operation.duration" in dict_points
+        assert "gen_ai.client.inference.duration" not in dict_points
+        assert not any("usage" in str_name for str_name in dict_points)
+
+    def test_activation_failure_still_runs_the_call_once(
+        self, telemetry: _Telemetry, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _broken(*_: Any) -> Any:
+            raise RuntimeError("context broken")
+
+        monkeypatch.setattr(
+            telemetry.instrumentation,
+            "context",
+            SimpleNamespace(attach=_broken, detach=_broken),
+        )
+        list_runs: list[int] = []
+
+        def _answer() -> str:
+            list_runs.append(1)
+            return "answer"
+
+        def _fail() -> str:
+            list_runs.append(1)
+            raise ValueError("provider error")
+
+        assert _call(telemetry.middleware(), _answer) == "answer"
+        with pytest.raises(ValueError, match="provider error"):
+            _call(telemetry.middleware(), _fail)
+        assert list_runs == [1, 1]
+        assert len(telemetry.finished()) == 2
+
+    def test_a_failed_stream_keeps_usage_already_received(
+        self, telemetry: _Telemetry
+    ) -> None:
+        def _open() -> Any:
+            yield "a"
+            raise ConnectionError("dropped")
+
+        stream = execute_observed_streaming_call(
+            observability_middleware=telemetry.middleware(),
+            callable_build_call_context=_context,
+            callable_open_stream=_open,
+            callable_build_result_summary=lambda _ms: _summary(),
+        )
+        with pytest.raises(ConnectionError):
+            list(stream)
+        (span,) = telemetry.finished()
+        assert span.attributes["error.type"] == "ConnectionError"
+        assert span.attributes["gen_ai.usage.input_tokens"] == 1050
 
 
 class TestOffAndMissing:

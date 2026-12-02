@@ -11,7 +11,9 @@ What is recorded, and what is not:
 - One CLIENT span per provider call, covering its retries. Completions use
   `chat`; images, videos, and text to speech use `generate_content`;
   embeddings use `embeddings`; classification uses the custom
-  `classification`.
+  `classification`. Provider token counting (`count_tokens`) and fetching a
+  finished video (`fetch_response`) are not inference: they use the generic
+  duration metric and report no token usage.
 - Usage, finish reason, streaming time to first chunk, and `error.type`.
 - Duration and token metrics. Token counters use the modality `unknown`,
   because providers do not report the split.
@@ -72,19 +74,22 @@ DICT_PROVIDER_NAME_BY_VENDOR: dict[str, str] = {
     "google": "gcp.gen_ai",
 }
 
-DURATION_BUCKETS: tuple[float, ...] = (
-    0.01,
-    0.025,
-    0.05,
-    0.1,
-    0.25,
-    0.5,
-    1,
-    2.5,
-    5,
-    10,
-    30,
-    60,
+# Operations that are not inference: provider token counting, and fetching a
+# finished video. They use the generic duration metric and report no usage.
+OPERATION_COUNT_TOKENS: str = "count_tokens"
+OPERATION_FETCH_RESPONSE: str = "fetch_response"
+DICT_OPERATION_BY_LIBRARY_OPERATION: dict[str, str] = {
+    "count_tokens": OPERATION_COUNT_TOKENS,
+    "download_video_result": OPERATION_FETCH_RESPONSE,
+}
+FROZENSET_NO_USAGE_OPERATIONS: frozenset[str] = frozenset(
+    {OPERATION_COUNT_TOKENS, OPERATION_FETCH_RESPONSE}
+)
+
+# Bucket boundaries from semantic-conventions-genai v0.1.0: 0.01 s doubling
+# to 81.92 s for every duration metric.
+DURATION_BUCKETS: tuple[float, ...] = tuple(
+    round(0.01 * 2**exponent, 2) for exponent in range(14)
 )
 TOKEN_BUCKETS: tuple[int, ...] = tuple(4**exponent for exponent in range(14))
 TOKEN_MODALITY_UNKNOWN: str = "unknown"
@@ -126,14 +131,30 @@ class OtelCallSpan:
         """
         Makes the span current for the code inside, so provider SDK spans
         and logs nest under it. Used only around code that does not yield.
+
+        Fails open: when attaching or detaching the span fails, the code
+        inside still runs once and its result or exception is unchanged.
         """
-        with self._instrumentation.trace.use_span(
-            self._span,
-            end_on_exit=False,
-            record_exception=False,
-            set_status_on_exception=False,
-        ):
+        token: Any = None
+        try:
+            token = self._instrumentation.context.attach(
+                self._instrumentation.trace.set_span_in_context(self._span)
+            )
+        except Exception as error:
+            _LOGGER.warning(
+                "otel_span_activate_failed error_type=%s", type(error).__name__
+            )
+        try:
             yield
+        finally:
+            if token is not None:
+                try:
+                    self._instrumentation.context.detach(token)
+                except Exception as error:
+                    _LOGGER.warning(
+                        "otel_span_deactivate_failed error_type=%s",
+                        type(error).__name__,
+                    )
 
     def note_chunk(self, str_chunk: str) -> None:
         """Records the time to the first non-empty streamed chunk."""
@@ -201,10 +222,11 @@ class OtelInstrumentation:
     """
 
     def __init__(self, tracer_provider: Any = None, meter_provider: Any = None) -> None:
-        from opentelemetry import metrics, trace
+        from opentelemetry import context, metrics, trace
 
         from ai_api_unified.__version__ import __version__
 
+        self.context: Any = context
         self.trace: Any = trace
         self._status: Any = trace.Status
         self._status_error: Any = trace.StatusCode.ERROR
@@ -324,7 +346,9 @@ class OtelInstrumentation:
         Returns:
             The call's span handle.
         """
-        str_operation: str = DICT_OPERATION_BY_CAPABILITY.get(
+        str_operation: str = DICT_OPERATION_BY_LIBRARY_OPERATION.get(
+            call_context.operation
+        ) or DICT_OPERATION_BY_CAPABILITY.get(
             call_context.capability, call_context.capability
         )
         str_provider: str = DICT_PROVIDER_NAME_BY_VENDOR.get(
@@ -392,7 +416,7 @@ class OtelInstrumentation:
         int_cache_read: int | None = None
         int_cache_write: int | None = None
         int_reasoning: int | None = None
-        if summary is not None:
+        if summary is not None and str_operation not in FROZENSET_NO_USAGE_OPERATIONS:
             # Spec input counts include cache reads and cache writes. The
             # provider prompt count already includes reads; writes are apart.
             int_cache_write = _positive(
@@ -416,6 +440,7 @@ class OtelInstrumentation:
             ):
                 if value is not None:
                     span.set_attribute(str_key, value)
+        if summary is not None:
             if summary.finish_reason and not bool_interrupted:
                 span.set_attribute(
                     "gen_ai.response.finish_reasons", [summary.finish_reason]
@@ -435,10 +460,10 @@ class OtelInstrumentation:
                 self._time_to_first_chunk.record(
                     call_span._float_first_chunk_s, call_span._dict_metric_attributes
                 )
-            if int_input is not None:
-                self._operation_input_tokens.record(int_input, dict_attributes)
-            if int_output is not None:
-                self._operation_output_tokens.record(int_output, dict_attributes)
+            # Per-call histograms record every operation, failed ones too,
+            # with 0 when no usage came back (v0.1.0).
+            self._operation_input_tokens.record(int_input or 0, dict_attributes)
+            self._operation_output_tokens.record(int_output or 0, dict_attributes)
             dict_token_attributes: dict[str, Any] = {
                 **dict_attributes,
                 "gen_ai.token.modality": TOKEN_MODALITY_UNKNOWN,
@@ -455,8 +480,7 @@ class OtelInstrumentation:
                     counter.add(value, dict_token_attributes)
         elif str_operation == OPERATION_EMBEDDINGS:
             self._embeddings_duration.record(float_duration_s, dict_attributes)
-            if int_input is not None:
-                self._embeddings_input_tokens.record(int_input, dict_attributes)
+            self._embeddings_input_tokens.record(int_input or 0, dict_attributes)
         else:
             self._operation_duration.record(float_duration_s, dict_attributes)
         span.end()

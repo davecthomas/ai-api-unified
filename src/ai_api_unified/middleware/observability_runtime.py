@@ -842,7 +842,12 @@ def execute_observed_streaming_call(
                 exception=caught_exception,
                 float_elapsed_ms=provider_elapsed_ms,
             )
-        _end_otel_error(otel_span, caught_exception, provider_elapsed_ms)
+        _end_otel_error(
+            otel_span,
+            caught_exception,
+            provider_elapsed_ms,
+            callable_build_result_summary,
+        )
         # Early return via re-raise because provider exception behavior must remain unchanged.
         raise
     except BaseException as base_exception:
@@ -851,6 +856,7 @@ def execute_observed_streaming_call(
             otel_span,
             base_exception,
             (time.perf_counter() - float_started_at) * 1000.0,
+            callable_build_result_summary,
         )
         raise
 
@@ -949,6 +955,9 @@ def _end_otel_error(
     otel_span: OtelCallSpan | None,
     exception: BaseException,
     float_elapsed_ms: float,
+    callable_partial_summary: (
+        Callable[[float], AiApiCallResultSummaryModel] | None
+    ) = None,
 ) -> None:
     """
     Ends the span of a failed call, with any usage the provider billed.
@@ -957,6 +966,9 @@ def _end_otel_error(
         otel_span: The call's span handle, or None.
         exception: The failure, including cancellation.
         float_elapsed_ms: Elapsed provider time before the failure.
+        callable_partial_summary: For a stream, builds the summary of what
+            arrived before the failure. Used only when the exception carries
+            no usage, so the two are never added together.
 
     Returns:
         None after the span ends.
@@ -968,6 +980,11 @@ def _end_otel_error(
     if isinstance(exception, Exception):
         try:
             summary = summary_from_exception_usage(exception, float_elapsed_ms)
+        except Exception:
+            summary = None
+    if summary is None and callable_partial_summary is not None:
+        try:
+            summary = callable_partial_summary(float_elapsed_ms)
         except Exception:
             summary = None
     otel_span.end_error(exception, summary)

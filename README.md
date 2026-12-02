@@ -3099,6 +3099,8 @@ continuation requests, and provider SDK spans nest under it.
 | images, videos, text to speech | `generate_content` | `gen_ai.client.inference.duration` |
 | embeddings | `embeddings` | `gen_ai.client.embeddings.duration` |
 | classification | `classification` (custom) | `gen_ai.client.operation.duration` |
+| provider token counting | `count_tokens` (custom, no usage) | `gen_ai.client.operation.duration` |
+| video download | `fetch_response` (no usage) | `gen_ai.client.operation.duration` |
 
 - `gen_ai.provider.name` is `openai`, `anthropic`, `aws.bedrock`, or
   `gcp.gen_ai` for Google, whether the backend is the Gemini API or Vertex AI.
