@@ -14,8 +14,8 @@ version lives in `pyproject.toml` (see the README release section).
   logging handler exports. `otel.event.name` carries the event name.
   `record.args` still holds the full payload. Off by default.
 - `structured_field_allowlist` names more payload fields to export. In
-  structured mode, caller, session, and workflow ids, tags, and any field not
-  known to be safe are left out unless listed. The ids on router, response
+  structured mode, caller, session, workflow, config, and request ids, tags,
+  and any field not known to be safe are left out unless listed. The ids on router, response
   cache, and guardrail events follow the same list.
 - Middleware timing and audit events carry their values as record fields.
   Their messages are unchanged.

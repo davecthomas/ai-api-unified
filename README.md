@@ -3050,8 +3050,8 @@ With `structured_fields` on, for observability and cost events:
 - Safe values become `ai_api_unified.*` fields, such as
   `ai_api_unified.model_name`. Null values are left out, and costs stay
   strings so they keep their precision.
-- Caller, session, and workflow ids, tags, organization names, and any
-  metadata key not known to be safe are left out. To export one, add its
+- Caller, session, workflow, config, and request ids, tags, organization
+  names, and any metadata key not known to be safe are left out. To export one, add its
   payload field name to `structured_field_allowlist`. `caller_id` also covers
   `originating_caller_id`.
 - `record.args` is still `(event_name, payload)` with the full payload, so

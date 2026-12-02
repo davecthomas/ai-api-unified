@@ -59,6 +59,7 @@ DICT_IDENTIFIERS: dict[str, object] = {
     "caller_id": "caller-1",
     "session_id": "session-1",
     "workflow_id": "workflow-1",
+    "config_id": "config-1",
 }
 
 
@@ -78,6 +79,7 @@ def _context() -> AiApiCallContextModel:
             "session_id": "session-1",
             "prompt_char_count": 12,
             "key_added_later": "unreviewed-value",
+            "request_id": "app-request-1",
         },
         dict_tags={"run_id": "run-1"},
         provider_org_name="Example Org",
@@ -174,6 +176,7 @@ class TestStructuredEvents:
                 "run-1",
                 "Example Org",
                 "unreviewed-value",
+                "app-request-1",
             ):
                 assert str_private not in str_exported
             assert None not in [

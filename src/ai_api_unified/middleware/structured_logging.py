@@ -26,13 +26,16 @@ CALLER_ID_FIELD: str = "caller_id"
 ORIGINATING_CALLER_ID_FIELD: str = "originating_caller_id"
 # Correlation identifiers the router, response cache, and guardrails attach to
 # their own events. Structured mode drops them unless settings allow them.
+# config_id is among them because the cache and guardrails copy it from
+# caller-supplied tags.
 FROZENSET_IDENTIFIER_FIELDS: frozenset[str] = frozenset(
-    {CALLER_ID_FIELD, "session_id", "workflow_id"}
+    {CALLER_ID_FIELD, "session_id", "workflow_id", "config_id"}
 )
 
 # The only payload fields exported by default. A field missing here stays in
 # record.args: identifiers, tags, organization names, tenant, caller-defined
-# tool and voice names, paths, and any metadata key added later.
+# tool and voice names, paths, and any metadata key added later. request_id is
+# left out because request_cost_scope accepts one from the application.
 FROZENSET_DEFAULT_STRUCTURED_FIELDS: frozenset[str] = frozenset(
     {
         # Call identity and outcome
@@ -81,7 +84,6 @@ FROZENSET_DEFAULT_STRUCTURED_FIELDS: frozenset[str] = frozenset(
         "pricing_confidence",
         "pricing_effective_date",
         "pricing_source",
-        "request_id",
         "served_by",
         "served_by_method",
         "served_by_tier",
