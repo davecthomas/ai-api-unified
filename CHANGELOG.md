@@ -4,6 +4,25 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.46.0
+
+### Added
+
+- `send_conversation_streaming` and `asend_conversation_streaming` stream one
+  conversation turn. They take `send_conversation`'s arguments and yield
+  `AIConversationStreamEvent`s: `text` (and `thinking`) pieces as the model
+  writes them, then one last event whose `turn` is the finished
+  `AITurnResult`, with tool calls, replayable `raw_content`, usage,
+  provider, route, and cost. `claude` streams natively, tool calls and
+  thinking included. The other engines send the turn as one text piece,
+  then the turn. Fallback chains and the router move to another model only
+  before the first event. Streamed turns skip the response cache and the
+  output guardrail checks, as `send_prompt_streaming` does, and a model pin
+  (`provider_options["model"]`) raises `ValueError`.
+- `AITurnResult.thinking_text`: the model's reasoning for the turn, where
+  the engine returns it. `claude` fills it on `send_conversation` and on
+  streamed turns; other engines leave it `None` for now.
+
 ## 3.45.0
 
 ### Added

@@ -119,6 +119,11 @@ _WRAPPED_MARKER: str = "_ai_response_cache_wrapped"
 # only (a chain or router sets BOOL_ROUTES_CALLS), since the chain calls
 # each candidate's stream and that one is guarded there.
 STREAMING_METHOD: str = "send_prompt_streaming"
+# Every streaming method: input checks run before the stream opens.
+TUPLE_STREAMING_METHODS: tuple[str, ...] = (
+    STREAMING_METHOD,
+    "send_conversation_streaming",
+)
 
 # True while an outer public call owns the cache decision.
 RESPONSE_CACHE_ACTIVE: ContextVar[bool] = ContextVar(
@@ -919,12 +924,14 @@ def wrap_cacheable_methods(cls: type) -> None:
         ):
             continue
         setattr(cls, str_name, cached_call(str_operation)(func))
-    func_stream: Any = cls.__dict__.get(STREAMING_METHOD)
-    if (
-        func_stream is not None
-        and callable(func_stream)
-        and not cls.__dict__.get("BOOL_ROUTES_CALLS", False)
-    ):
-        setattr(cls, STREAMING_METHOD, guarded_stream(func_stream))
+    # Loop over the streaming methods this class defines in its own body.
+    for str_stream_method in TUPLE_STREAMING_METHODS:
+        func_stream: Any = cls.__dict__.get(str_stream_method)
+        if (
+            func_stream is not None
+            and callable(func_stream)
+            and not cls.__dict__.get("BOOL_ROUTES_CALLS", False)
+        ):
+            setattr(cls, str_stream_method, guarded_stream(func_stream))
     # Normal return after wrapping.
     return None

@@ -745,6 +745,9 @@ class AITurnResult(BaseModel):
         model_name: Model that served the turn, set alongside provider_engine.
         thinking: The thinking level requested and the one applied; see
             AIThinkingResolution.
+        thinking_text: The model's reasoning for this turn, as the provider
+            returned it (summarized on some providers). None when the engine
+            exposes no reasoning or the model did not think.
         provider: Vendor that served the turn (openai, anthropic, ...).
         route_tier: Router tier that served it; None off a router.
         route_method: How the route was chosen, or `model_pin` for a pinned
@@ -766,6 +769,7 @@ class AITurnResult(BaseModel):
     provider_engine: str | None = None
     model_name: str | None = None
     thinking: AIThinkingResolution | None = None
+    thinking_text: str | None = None
     provider: str | None = None
     route_tier: str | None = None
     route_method: str | None = None
@@ -779,6 +783,28 @@ class AITurnResult(BaseModel):
     guardrail_flags: list[str] = Field(default_factory=list)
     # Tool calls whose results a flagging check fired on, by id.
     guardrail_flagged_tool_calls: list[str] = Field(default_factory=list)
+
+
+class AIConversationStreamEvent(BaseModel):
+    """
+    One event of a streamed conversation turn (send_conversation_streaming).
+
+    A stream yields text and thinking pieces as the model writes them, then
+    one last event carrying the whole turn. Exactly one field is set on each
+    event.
+
+    Attributes:
+        text: The next piece of the answer text.
+        thinking: The next piece of the model's reasoning, on engines that
+            stream it (Anthropic). Never part of `text`.
+        turn: The finished turn, on the last event only: the full text, the
+            requested tool calls, replayable raw_content, usage, and the
+            envelope fields send_conversation fills.
+    """
+
+    text: str | None = None
+    thinking: str | None = None
+    turn: AITurnResult | None = None
 
 
 class AIStructuredOutputResult(BaseModel):
@@ -6149,6 +6175,243 @@ class AIBaseCompletions(AIBase):
         async support must implement this hook.
         """
         self._raise_completions_capability_unsupported("async tool-use conversations")
+
+    STREAM_OPERATION_CONVERSATION: ClassVar[str] = "send_conversation_streaming"
+
+    def send_conversation_streaming(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[AITool] | None = None,
+        tool_choice: str | None = None,
+        max_response_tokens: int | None = None,
+        request_timeout_seconds: float | None = None,
+        provider_options: dict[str, Any] | None = None,
+        prompt_cache: AIPromptCacheHint | None = None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """
+        Sends one conversation turn and streams it as the model writes.
+
+        Takes the same arguments as send_conversation. Yields text (and, on
+        engines that stream it, thinking) pieces as they arrive, then one
+        last event whose `turn` is the finished AITurnResult: the full text,
+        any requested tool calls, replayable raw_content, usage, provider,
+        route, and cost. The caller runs the tool loop from that turn exactly
+        as it would from send_conversation's.
+
+        Engines with no native conversation stream (every engine but
+        Anthropic for now) send the turn as one text piece followed by the
+        turn. A fallback chain or router moves to another model only before
+        the first event; after that a failure propagates. Streamed turns are
+        never served from or stored in the response cache, and output
+        guardrail checks do not run on them, as with send_prompt_streaming.
+
+        Raises:
+            AiProviderCapabilityUnsupportedError: When the configured model
+                does not support tool-use conversations.
+            ValueError: When the request shape is invalid, or when
+                provider_options pins a model (`model`), which streamed
+                conversations do not support.
+        """
+        self._require_tool_use_capability()
+        list_tools: list[AITool] = self._validate_conversation_request(
+            messages=messages,
+            tools=tools,
+            tool_choice=tool_choice,
+        )
+        list_messages: list[dict[str, Any]] = self._normalize_messages(messages) or []
+        dict_options: dict[str, Any] | None = self._stream_provider_options(
+            provider_options
+        )
+        # Normal return with the enveloped event stream.
+        return self._enveloped_stream(
+            self.STREAM_OPERATION_CONVERSATION,
+            lambda: self._conversation_stream(
+                system_prompt=system_prompt,
+                messages=list_messages,
+                tools=list_tools,
+                tool_choice=tool_choice,
+                max_response_tokens=max_response_tokens,
+                request_timeout_seconds=request_timeout_seconds,
+                provider_options=dict_options,
+                prompt_cache=prompt_cache,
+            ),
+        )
+
+    async def asend_conversation_streaming(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[AITool] | None = None,
+        tool_choice: str | None = None,
+        max_response_tokens: int | None = None,
+        request_timeout_seconds: float | None = None,
+        provider_options: dict[str, Any] | None = None,
+        prompt_cache: AIPromptCacheHint | None = None,
+    ) -> AsyncIterator[AIConversationStreamEvent]:
+        """
+        Async twin of send_conversation_streaming: yields the same events on
+        the event loop. The stream runs on one worker thread, so every
+        engine, fallback chain, and router supports it, with the same
+        failover, metering, and logging.
+        """
+        # Loop over the blocking stream's events as they arrive.
+        async for event in aiter_in_thread(
+            self.send_conversation_streaming(
+                system_prompt,
+                messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_response_tokens=max_response_tokens,
+                request_timeout_seconds=request_timeout_seconds,
+                provider_options=provider_options,
+                prompt_cache=prompt_cache,
+            )
+        ):
+            yield event
+
+    @staticmethod
+    def _stream_provider_options(
+        provider_options: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """
+        Removes the response-cache option, which a stream never uses, and
+        refuses a model pin, which streamed conversations do not support.
+        """
+        dict_options, str_pin = _split_model_option(provider_options)
+        if str_pin is not None:
+            raise ValueError(
+                "provider_options['model'] pins a model, which streamed "
+                "conversations do not support. Use send_conversation, or "
+                "configure the model directly."
+            )
+        # Normal return with the options left for the engine.
+        return dict_options
+
+    def _enveloped_stream(
+        self,
+        str_operation: str,
+        callable_open_stream: Callable[[], Iterator[AIConversationStreamEvent]],
+    ) -> Iterator[AIConversationStreamEvent]:
+        """
+        Streams events, stamping the last event's turn with the call's
+        provider, route, and cost when this is the outermost call. Calls made
+        inside it (a chain's candidates, a router's tiers) pass through.
+        """
+        if ENVELOPE_ACTIVE.get():
+            # Early return: an outer stream owns the envelope.
+            yield from callable_open_stream()
+            return
+        token: Any = ENVELOPE_ACTIVE.set(True)
+        try:
+            with capture_request_calls(str_operation) as capture:
+                # Loop over the events, stamping the finished turn.
+                for event in callable_open_stream():
+                    if event.turn is not None:
+                        event = event.model_copy(
+                            update={
+                                "turn": self._stamp_envelope(event.turn, capture, None)
+                            }
+                        )
+                    yield event
+        finally:
+            try:
+                ENVELOPE_ACTIVE.reset(token)
+            except ValueError:
+                # Closed from another context; clear the flag directly.
+                ENVELOPE_ACTIVE.set(False)
+
+    def _conversation_stream(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[AITool],
+        tool_choice: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """
+        Generator behind send_conversation_streaming: applies the call's
+        thinking override and purpose tag for the stream's whole life, and
+        stamps the applied thinking level on the finished turn.
+        """
+        provider_options, thinking_override = self._split_thinking_option(
+            provider_options
+        )
+        token_thinking = THINKING_CALL_OVERRIDE.set(thinking_override)
+        token_native = THINKING_NATIVE_OPTION.set(
+            self._native_thinking_option(provider_options)
+        )
+        provider_options, token_purpose = self._push_purpose_option(provider_options)
+        try:
+            # Loop over the provider's events, stamping the finished turn.
+            for event in self._send_conversation_streaming_provider(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_response_tokens=max_response_tokens,
+                request_timeout_seconds=request_timeout_seconds,
+                provider_options=provider_options,
+                **self._prompt_cache_hook_kwargs(prompt_cache),
+            ):
+                if event.turn is not None:
+                    event = event.model_copy(
+                        update={"turn": self._stamp_thinking(event.turn)}
+                    )
+                yield event
+        finally:
+            for var, token in (
+                (THINKING_CALL_OVERRIDE, token_thinking),
+                (THINKING_NATIVE_OPTION, token_native),
+            ):
+                try:
+                    var.reset(token)
+                except ValueError:
+                    # Closed from another context; the copy dies with it.
+                    pass
+            if token_purpose is not None:
+                reset_observability_context(token_purpose)
+
+    def _send_conversation_streaming_provider(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[AITool],
+        tool_choice: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None = None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """
+        Provider hook for one streamed conversation turn.
+
+        The base implementation runs the blocking turn, then yields its
+        thinking and text as one piece each and the turn last. An engine
+        with a native conversation stream overrides this.
+        """
+        turn_result: AITurnResult = self._send_conversation_provider(
+            system_prompt=system_prompt,
+            messages=messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            max_response_tokens=max_response_tokens,
+            request_timeout_seconds=request_timeout_seconds,
+            provider_options=provider_options,
+            **self._prompt_cache_hook_kwargs(prompt_cache),
+        )
+        if turn_result.thinking_text:
+            yield AIConversationStreamEvent(thinking=turn_result.thinking_text)
+        if turn_result.text:
+            yield AIConversationStreamEvent(text=turn_result.text)
+        yield AIConversationStreamEvent(turn=turn_result)
 
     def _raise_completions_capability_unsupported(
         self, str_requested_feature: str
