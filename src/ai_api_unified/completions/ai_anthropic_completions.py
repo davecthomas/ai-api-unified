@@ -42,6 +42,7 @@ from ..ai_base import (
     AIBatchStatus,
     AIConversationStreamEvent,
     AIFinishReason,
+    TEMPERATURE_REASON_API_VERSION,
     TEMPERATURE_REASON_MODEL_REJECTS,
     TEMPERATURE_REASON_THINKING_ON,
     AIStructuredOutputResult,
@@ -59,6 +60,7 @@ from ..ai_base import (
 )
 from ..thinking import (
     THINKING_REASON_FORCED_TOOL_CHOICE,
+    THINKING_TEXT_REQUESTED,
     THINKING_REASON_NO_CONTROL,
     AIThinkingLevel,
     claude_thinking_capabilities,
@@ -1286,7 +1288,66 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         "claude-sonnet-5",
         "claude-haiku-5",
         "claude-fable-5",
+        "claude-mythos",
     )
+    # Models whose thinking text is omitted unless the request asks for
+    # display: "summarized".
+    TUPLE_THINKING_OMITTED_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
+        TUPLE_NO_TEMPERATURE_MODEL_MARKERS
+    )
+
+    def _apply_call_options(self, dict_request_kwargs: dict[str, Any]) -> None:
+        """
+        Applies the call's thinking-text request and temperature to a built
+        request, after provider_options are merged so a caller's own
+        `thinking`, `temperature`, or `extra_body` is taken into account.
+        """
+        self._apply_thinking_display(dict_request_kwargs)
+        int_major: int = _anthropic_sdk_major()
+        str_reject: str | None = self._temperature_reject_reason(dict_request_kwargs)
+        if str_reject is None and int_major >= 2:
+            # SDK 2.x sends API version 2026-10-21, which rejects sampling fields.
+            str_reject = TEMPERATURE_REASON_API_VERSION
+        dict_extra: Any = dict_request_kwargs.get("extra_body")
+        bool_caller_set: bool = "temperature" in dict_request_kwargs or (
+            isinstance(dict_extra, dict) and "temperature" in dict_extra
+        )
+        dict_fields: dict[str, float] = self._temperature_request_kwargs(
+            str_reject_reason=str_reject, bool_caller_set=bool_caller_set
+        )
+        if not dict_fields:
+            # Early return: no temperature to send.
+            return
+        if int_major >= 1:
+            # SDK 1.x dropped the keyword; the request body still takes it.
+            dict_request_kwargs["extra_body"] = {
+                **(dict_extra if isinstance(dict_extra, dict) else {}),
+                **dict_fields,
+            }
+        else:
+            dict_request_kwargs.update(dict_fields)
+
+    def _apply_thinking_display(self, dict_request_kwargs: dict[str, Any]) -> None:
+        """
+        Asks for summarized thinking text when the call set
+        include_thinking and the model omits it by default.
+        """
+        if not THINKING_TEXT_REQUESTED.get():
+            # Early return: the call did not ask for thinking text.
+            return
+        str_model: str = str(self.completions_model or "").lower()
+        if not any(
+            marker in str_model for marker in self.TUPLE_THINKING_OMITTED_MODEL_MARKERS
+        ):
+            # Early return: this model returns thinking text by default.
+            return
+        dict_thinking: Any = dict_request_kwargs.get("thinking")
+        if (
+            isinstance(dict_thinking, dict)
+            and dict_thinking.get("type") in ("adaptive", "enabled")
+            and "display" not in dict_thinking
+        ):
+            dict_request_kwargs["thinking"] = {**dict_thinking, "display": "summarized"}
 
     def _temperature_reject_reason(
         self, dict_request_kwargs: dict[str, Any]
@@ -1370,14 +1431,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 tool_choice=tool_choice,
             )
         )
-        dict_request_kwargs.update(
-            self._temperature_request_kwargs(
-                str_reject_reason=self._temperature_reject_reason(dict_request_kwargs)
-            )
-        )
         # provider_options merge last so callers can extend the raw request;
         # unknown keys are the provider's to accept or reject.
         dict_request_kwargs.update(dict_merge_options)
+        self._apply_call_options(dict_request_kwargs)
         # Normal return with the Messages-shaped conversation request.
         return dict_request_kwargs
 
@@ -1653,6 +1710,14 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             except Exception as exception:
                 self._raise_request_error(exception)
                 raise
+            finally:
+                # Release the HTTP connection, also when the caller stops early.
+                close: Any = getattr(stream, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
             accumulator.bool_completed = True
 
         def _build_summary(provider_elapsed_ms: float) -> AiApiCallResultSummaryModel:
@@ -1762,12 +1827,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             dict_thinking_kwargs.pop("output_config", {})
         )
         dict_request_kwargs.update(dict_thinking_kwargs)
-        dict_request_kwargs.update(
-            self._temperature_request_kwargs(
-                str_reject_reason=self._temperature_reject_reason(dict_request_kwargs)
-            )
-        )
         dict_request_kwargs.update(dict_merge_options)
+        self._apply_call_options(dict_request_kwargs)
         # Normal return with the Messages-shaped structured request.
         return dict_request_kwargs
 
@@ -2657,6 +2718,18 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             list_results.append(self._normalize_batch_result_item(result))
         # Normal return with the per-request batch results.
         return list_results
+
+
+def _anthropic_sdk_major() -> int:
+    """The installed anthropic SDK's major version (0 when unreadable)."""
+    try:
+        from anthropic import __version__ as str_version
+
+        # Normal return with the leading number.
+        return int(str(str_version).split(".")[0])
+    except Exception:
+        # Early return: an unreadable version is treated as 0.x.
+        return 0
 
 
 class _StreamedBlock(SimpleNamespace):

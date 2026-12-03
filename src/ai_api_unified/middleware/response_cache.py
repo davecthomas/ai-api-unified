@@ -785,6 +785,29 @@ def _stamp_flags(client: Any, result: Any) -> Any:
     return result
 
 
+def _flag_streamed_turn(
+    stream: Any, list_flags: list[str], list_tool_ids: list[str]
+) -> Any:
+    """Stamps a streamed conversation's input flags on its finished turn."""
+    # Loop over the stream's events, stamping the last one's turn.
+    for event in stream:
+        turn: Any = getattr(event, "turn", None)
+        if turn is not None:
+            dict_update: dict[str, Any] = {}
+            if list_flags:
+                dict_update["guardrail_flags"] = list(
+                    dict.fromkeys([*turn.guardrail_flags, *list_flags])
+                )
+            if list_tool_ids:
+                dict_update["guardrail_flagged_tool_calls"] = list(
+                    dict.fromkeys([*turn.guardrail_flagged_tool_calls, *list_tool_ids])
+                )
+            event = event.model_copy(
+                update={"turn": turn.model_copy(update=dict_update)}
+            )
+        yield event
+
+
 def guarded_stream(func: Callable[..., Any]) -> Callable[..., Any]:
     """Runs the input checks before a streaming call opens; output is unchecked."""
     if getattr(func, _WRAPPED_MARKER, False):
@@ -796,8 +819,18 @@ def guarded_stream(func: Callable[..., Any]) -> Callable[..., Any]:
         dict_args: dict[str, Any] = _bound_args(func, (self, *args), kwargs)
         with guard_input(func.__name__, dict_args, self) as list_flags:
             _note_flags(self, list_flags)
-            # Normal return with the provider's stream, opened under the flags.
-            return func(self, *args, **kwargs)
+            stream: Any = func(self, *args, **kwargs)
+        if func.__name__ == "send_conversation_streaming" and (
+            list(list_flags) or tuple(getattr(list_flags, "tool_call_ids", ()) or ())
+        ):
+            # Normal return with a stream whose finished turn carries the flags.
+            return _flag_streamed_turn(
+                stream,
+                list(list_flags),
+                list(getattr(list_flags, "tool_call_ids", ()) or ()),
+            )
+        # Normal return with the provider's stream, opened under the flags.
+        return stream
 
     setattr(_wrapper, _WRAPPED_MARKER, True)
     return _wrapper

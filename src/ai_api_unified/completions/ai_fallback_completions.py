@@ -60,6 +60,7 @@ from typing import Any, ClassVar, Type, TypeVar
 from pydantic import BaseModel, ConfigDict
 
 from ..ai_base import (
+    iterate_in_copied_context,
     AIBaseCompletions,
     aenveloped_completions_call,
     enveloped_completions_call,
@@ -1877,8 +1878,10 @@ class AiFallbackCompletions(AIBaseCompletions):
                 ),
             )
 
-        # Normal return with the enveloped stream.
-        return self._enveloped_stream(str_operation, _open)
+        # Normal return with the enveloped stream, isolated from the caller's context.
+        return iterate_in_copied_context(
+            lambda: self._enveloped_stream(str_operation, _open)
+        )
 
     def _stream_conversation_with_fallback(
         self,

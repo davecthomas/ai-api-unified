@@ -274,6 +274,36 @@ class AICompletionsPromptParamsOpenAI(AICompletionsPromptParamsBase):
         return self.detail_hints[index]
 
 
+_RE_OPENAI_REASONING_MODEL: re.Pattern[str] = re.compile(r"(^|[/:_-])(o\d|gpt-5|gpt-6)")
+
+
+def apply_openai_temperature(client: Any, dict_request_kwargs: dict[str, Any]) -> None:
+    """
+    Applies a call's temperature to a merged OpenAI request (Chat
+    Completions or Responses), or records why it was dropped.
+
+    OpenAI reasoning models take only their default temperature. A request
+    counts as one when it carries a reasoning control (the library's or the
+    caller's own `reasoning_effort` / `reasoning`) or names a reasoning
+    model family (o-series, gpt-5, gpt-6), so an Azure deployment named
+    after its model is covered too. A caller's own `temperature` wins.
+    """
+    str_model: str = str(getattr(client, "model_name", "") or "").lower()
+    bool_reasoning: bool = (
+        "reasoning_effort" in dict_request_kwargs
+        or "reasoning" in dict_request_kwargs
+        or bool(_RE_OPENAI_REASONING_MODEL.search(str_model))
+    )
+    dict_request_kwargs.update(
+        client._temperature_request_kwargs(
+            str_reject_reason=(
+                TEMPERATURE_REASON_MODEL_REJECTS if bool_reasoning else None
+            ),
+            bool_caller_set="temperature" in dict_request_kwargs,
+        )
+    )
+
+
 class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
     # One generation behind the newest cataloged family (GPT-6).
     DEFAULT_COMPLETIONS_MODEL: ClassVar[str] = "gpt-5.6-luna"
@@ -718,18 +748,9 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                 "function": {"name": tool_choice},
             }
         dict_request_kwargs.update(self._thinking_request_kwargs())
-        dict_request_kwargs.update(
-            self._temperature_request_kwargs(
-                # OpenAI reasoning models take only their default temperature.
-                str_reject_reason=(
-                    TEMPERATURE_REASON_MODEL_REJECTS
-                    if "reasoning_effort" in dict_request_kwargs
-                    else None
-                )
-            )
-        )
         # provider_options merge last so callers can extend the raw request.
         dict_request_kwargs.update(dict_merge_options)
+        apply_openai_temperature(self, dict_request_kwargs)
         # Normal return with the chat-shaped conversation request.
         return dict_request_kwargs
 
@@ -1176,17 +1197,8 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         }
         dict_request_kwargs.update(self._build_prompt_cache_kwargs(prompt_cache))
         dict_request_kwargs.update(self._thinking_request_kwargs())
-        dict_request_kwargs.update(
-            self._temperature_request_kwargs(
-                # OpenAI reasoning models take only their default temperature.
-                str_reject_reason=(
-                    TEMPERATURE_REASON_MODEL_REJECTS
-                    if "reasoning_effort" in dict_request_kwargs
-                    else None
-                )
-            )
-        )
         dict_request_kwargs.update(dict_merge_options)
+        apply_openai_temperature(self, dict_request_kwargs)
         # Normal return with the chat-shaped structured request.
         return dict_request_kwargs
 

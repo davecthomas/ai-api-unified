@@ -813,6 +813,8 @@ TEMPERATURE_REASON_MODEL_REJECTS: str = "model_rejects_temperature"
 TEMPERATURE_REASON_THINKING_ON: str = "thinking_on"
 TEMPERATURE_REASON_CLAMPED: str = "clamped_to_provider_max"
 TEMPERATURE_REASON_NO_CONTROL: str = "no_temperature_control"
+TEMPERATURE_REASON_PROVIDER_OPTION: str = "provider_option"
+TEMPERATURE_REASON_API_VERSION: str = "api_version_rejects_temperature"
 TEMPERATURE_MIN: float = 0.0
 TEMPERATURE_MAX: float = 2.0
 
@@ -827,8 +829,11 @@ class AITemperatureResolution(BaseModel):
         reason: Why they differ, when they do: `model_rejects_temperature`
             (the model takes only its default), `thinking_on` (the provider
             requires its default while the model thinks),
-            `clamped_to_provider_max` (Anthropic caps at 1.0), or
-            `no_temperature_control` (the engine has none).
+            `clamped_to_provider_max` (Anthropic and Bedrock cap at 1.0),
+            `provider_option` (the caller set the provider's own field in
+            provider_options, which wins), `api_version_rejects_temperature`
+            (anthropic SDK 2.x sends an API version that rejects sampling
+            parameters), or `no_temperature_control` (the engine has none).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -3187,6 +3192,40 @@ class AIStructuredPrompt(BaseModel):
             return None
 
 
+def iterate_in_copied_context(
+    callable_open: Callable[[], Iterator[Any]],
+) -> Iterator[Any]:
+    """
+    Opens an iterator in a copy of the caller's context and runs every step
+    of it there, so the context variables a stream sets for its own life
+    (the envelope flag, the call's temperature and thinking options, cost
+    scopes, observability tags) never show in the caller's context between
+    items or after the caller stops early. A call the caller makes while it
+    holds the stream behaves as if no stream were open.
+
+    Args:
+        callable_open: Zero-argument callable that builds the iterator.
+
+    Yields:
+        The iterator's items, in order.
+    """
+    ctx: contextvars.Context = contextvars.copy_context()
+    iterator: Iterator[Any] = ctx.run(callable_open)
+    try:
+        # Loop over the iterator's steps, each run in the copied context.
+        while True:
+            try:
+                item: Any = ctx.run(next, iterator)
+            except StopIteration:
+                # Early return: the stream is exhausted.
+                return
+            yield item
+    finally:
+        close: Any = getattr(iterator, "close", None)
+        if callable(close):
+            ctx.run(close)
+
+
 async def aiter_in_thread(iterator: Iterator[Any]) -> AsyncIterator[Any]:
     """
     Consumes a blocking iterator on one worker thread and yields its items
@@ -3822,18 +3861,27 @@ class AIBaseCompletions(AIBase):
         return result.model_copy(update={"temperature": resolution})
 
     def _temperature_request_kwargs(
-        self, *, str_reject_reason: str | None = None
+        self, *, str_reject_reason: str | None = None, bool_caller_set: bool = False
     ) -> dict[str, float]:
         """
         The provider's `temperature` field for this call, or nothing.
 
-        Engines call this while building a conversation or structured-output
-        request, passing the reason when this model cannot take it. Merged
-        before provider_options, so a caller's own native value still wins.
+        Engines call this after merging provider_options into a conversation
+        or structured-output request, passing the reason when this request
+        cannot take a temperature, and whether the caller already set the
+        provider's own field (which then wins).
         """
         call: _TemperatureCall | None = TEMPERATURE_CALL.get()
         if call is None:
             # Early return: the call set no temperature.
+            return {}
+        if bool_caller_set:
+            call.resolution = AITemperatureResolution(
+                requested=call.requested,
+                applied=None,
+                reason=TEMPERATURE_REASON_PROVIDER_OPTION,
+            )
+            # Early return: the caller's native field decides.
             return {}
         if str_reject_reason is not None:
             call.resolution = AITemperatureResolution(
@@ -6464,20 +6512,23 @@ class AIBaseCompletions(AIBase):
             provider_options
         )
         self._validated_temperature(temperature)
-        # Normal return with the enveloped event stream.
-        return self._enveloped_stream(
-            self.STREAM_OPERATION_CONVERSATION,
-            lambda: self._conversation_stream(
-                system_prompt=system_prompt,
-                messages=list_messages,
-                tools=list_tools,
-                tool_choice=tool_choice,
-                max_response_tokens=max_response_tokens,
-                request_timeout_seconds=request_timeout_seconds,
-                provider_options=dict_options,
-                prompt_cache=prompt_cache,
-                temperature=temperature,
-            ),
+        # Normal return with the enveloped event stream, isolated from the
+        # caller's context.
+        return iterate_in_copied_context(
+            lambda: self._enveloped_stream(
+                self.STREAM_OPERATION_CONVERSATION,
+                lambda: self._conversation_stream(
+                    system_prompt=system_prompt,
+                    messages=list_messages,
+                    tools=list_tools,
+                    tool_choice=tool_choice,
+                    max_response_tokens=max_response_tokens,
+                    request_timeout_seconds=request_timeout_seconds,
+                    provider_options=dict_options,
+                    prompt_cache=prompt_cache,
+                    temperature=temperature,
+                ),
+            )
         )
 
     async def asend_conversation_streaming(

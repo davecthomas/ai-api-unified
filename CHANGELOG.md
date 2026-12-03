@@ -20,21 +20,32 @@ version lives in `pyproject.toml` (see the README release section).
   output guardrail checks, as `send_prompt_streaming` does, and a model pin
   (`provider_options["model"]`) raises `ValueError`.
 - `AITurnResult.thinking_text`: the model's reasoning for the turn, on
-  blocking and streamed turns. `claude` fills it whenever the model thinks,
-  Bedrock from `reasoningContent` blocks, and `openai`-family chat engines
-  from an OpenAI-compatible server's `reasoning_content`. Gemini thought
-  summaries and OpenAI Responses reasoning summaries come back only when the
-  call sets the new reserved `provider_options["include_thinking"]: True`,
-  since a Responses summary needs a verified OpenAI organization.
+  blocking and streamed turns. Bedrock fills it from `reasoningContent`
+  blocks, `openai`-family chat engines from an OpenAI-compatible server's
+  `reasoning_content`, and `claude` from thinking blocks. Claude Opus 4.7
+  and later, Sonnet 5 and 5.5, Haiku 5.5, Fable, and Mythos omit thinking
+  text by default, as do Gemini and the OpenAI Responses API. On those, set
+  the new reserved `provider_options["include_thinking"]: True`, which asks
+  for summarized thinking (`display: "summarized"`, `include_thoughts`, or
+  a reasoning `summary`). A Responses summary needs a verified OpenAI
+  organization.
 - Gemini thought parts no longer join the answer `text`.
 - `temperature` on `send_conversation`, `send_structured_output`,
   `send_conversation_streaming`, and their async twins (0 to 2). Each
-  engine sends it through its own field: `temperature` on `claude` (capped
-  at 1.0), `openai`, `openai-responses`, and `google-gemini`, and
-  `inferenceConfig.temperature` on Bedrock. Models that take only their
-  default (Claude 4.7 and later, OpenAI reasoning models) drop it, as does
-  Claude while it thinks; the call warns once. Results carry
+  engine sends it through its own field: `temperature` on `openai`,
+  `openai-responses`, and `google-gemini`; `inferenceConfig.temperature` on
+  Bedrock (capped at 1.0); and on `claude` (capped at 1.0) the keyword on
+  anthropic SDK 0.x or `extra_body` on 1.x. Calls drop it, with a one-time
+  warning, on models that take only their default (Claude 4.7 and later,
+  OpenAI reasoning models, judged by a reasoning control or the model name),
+  on Claude while it thinks (the library's or the caller's own `thinking`),
+  and on anthropic SDK 2.x, whose API version rejects sampling parameters.
+  A caller's own provider field wins. Results carry
   `temperature: AITemperatureResolution` (requested, applied, reason).
+- Streamed conversations run in a copy of the caller's context, so a call
+  made while the caller holds the stream (or after it stops early) gets its
+  own guardrails, cache, and cost. A streamed turn carries the input
+  guardrail flags, and an abandoned `claude` stream closes its connection.
 
 ## 3.45.0
 

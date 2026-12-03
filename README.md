@@ -805,20 +805,23 @@ response cache and the output guardrail checks, and a model pin
 (`provider_options["model"]`) is refused.
 
 `AITurnResult.thinking_text` holds the model's reasoning, on blocking and
-streamed turns. `claude`, Bedrock, and OpenAI-compatible servers return it
-whenever the model reasons. Gemini and the OpenAI Responses API return it
-only when asked: pass `provider_options={"include_thinking": True}`. A
-Responses reasoning summary needs a verified OpenAI organization.
+streamed turns. Claude Opus 4.7 and later, Sonnet 5 and 5.5, Haiku 5.5,
+Fable, Mythos, Gemini, and the OpenAI Responses API return it only when
+asked: pass `provider_options={"include_thinking": True}`. Older Claude
+models, Bedrock, and OpenAI-compatible servers return it whenever the model
+reasons. A Responses reasoning summary needs a verified OpenAI organization.
 
 ### Temperature
 
 `send_conversation`, `send_structured_output`, and
 `send_conversation_streaming` (and their async twins) take
-`temperature=` from 0 to 2. Each engine sends it through its own field, and
-Anthropic caps it at 1.0. Claude 4.7 and later and OpenAI reasoning models
-take only their default, and Claude ignores it while thinking, so those calls
-drop it and warn once. `result.temperature` records the requested value, the
-value sent, and the reason they differ.
+`temperature=` from 0 to 2. Each engine sends it through its own field;
+Anthropic and Bedrock cap it at 1.0. Claude 4.7 and later and OpenAI
+reasoning models take only their default, Claude takes only its default while
+thinking, and anthropic SDK 2.x sends an API version that rejects sampling
+parameters, so those calls drop it and warn once. A temperature you set
+yourself in `provider_options` wins. `result.temperature` records the
+requested value, the value sent, and the reason they differ.
 
 ```python
 turn = client.send_conversation(system, messages, temperature=0.2)

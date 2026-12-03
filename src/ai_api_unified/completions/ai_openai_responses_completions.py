@@ -24,7 +24,6 @@ from pydantic import ValidationError
 
 from ..thinking import DICT_OPENAI_EFFORT, THINKING_TEXT_REQUESTED, AIThinkingLevel
 from ..ai_base import (
-    TEMPERATURE_REASON_MODEL_REJECTS,
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
@@ -44,7 +43,7 @@ from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
 )
-from .ai_openai_completions import AiOpenAICompletions
+from .ai_openai_completions import AiOpenAICompletions, apply_openai_temperature
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -644,18 +643,9 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 "name": tool_choice,
             }
         dict_request_kwargs.update(self._thinking_request_kwargs())
-        dict_request_kwargs.update(
-            self._temperature_request_kwargs(
-                # OpenAI reasoning models take only their default temperature.
-                str_reject_reason=(
-                    TEMPERATURE_REASON_MODEL_REJECTS
-                    if "reasoning" in dict_request_kwargs
-                    else None
-                )
-            )
-        )
         # provider_options merge last so callers can extend the raw request.
         dict_request_kwargs.update(dict_merge_options)
+        apply_openai_temperature(self, dict_request_kwargs)
         # Normal return with the Responses-shaped conversation request.
         return dict_request_kwargs
 
@@ -895,17 +885,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         }
         dict_request_kwargs.update(self._build_prompt_cache_kwargs(prompt_cache))
         dict_request_kwargs.update(self._thinking_request_kwargs())
-        dict_request_kwargs.update(
-            self._temperature_request_kwargs(
-                # OpenAI reasoning models take only their default temperature.
-                str_reject_reason=(
-                    TEMPERATURE_REASON_MODEL_REJECTS
-                    if "reasoning" in dict_request_kwargs
-                    else None
-                )
-            )
-        )
         dict_request_kwargs.update(dict_merge_options)
+        apply_openai_temperature(self, dict_request_kwargs)
         # Normal return with the Responses-shaped structured request.
         return dict_request_kwargs
 

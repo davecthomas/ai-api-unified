@@ -15,6 +15,7 @@ from ..ai_completions_exceptions import StructuredResponseTokenLimitError
 from ..thinking import (
     CLAUDE_CLASS_BUDGET,
     THINKING_REASON_FORCED_TOOL_CHOICE,
+    THINKING_TEXT_REQUESTED,
     THINKING_REASON_NO_CONTROL,
     AIThinkingLevel,
     claude_thinking_capabilities,
@@ -1824,6 +1825,51 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             cache_write_1h_tokens=dict_writes.get("provider_cache_write_1h_tokens"),
         )
 
+    # Converse caps temperature at 1.0 on Claude, Nova, Llama and Mistral.
+    PROVIDER_TEMPERATURE_MAX: ClassVar[float] = 1.0
+    # Claude models whose thinking text is omitted unless asked for.
+    TUPLE_THINKING_OMITTED_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
+        "claude-opus-4-7",
+        "claude-opus-4-8",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-5",
+        "claude-fable-5",
+        "claude-mythos",
+    )
+
+    def _apply_converse_call_options(self, dict_request_kwargs: dict[str, Any]) -> None:
+        """
+        Applies the call's thinking-text request and temperature to a built
+        Converse request, after provider_options are merged so a caller's
+        own inferenceConfig or thinking fields are taken into account.
+        """
+        dict_fields: Any = dict_request_kwargs.get("additionalModelRequestFields")
+        dict_thinking: Any = (
+            dict_fields.get("thinking") if isinstance(dict_fields, dict) else None
+        )
+        str_model: str = str(self.model or "").lower()
+        if (
+            THINKING_TEXT_REQUESTED.get()
+            and isinstance(dict_thinking, dict)
+            and dict_thinking.get("type") in ("adaptive", "enabled")
+            and "display" not in dict_thinking
+            and any(m in str_model for m in self.TUPLE_THINKING_OMITTED_MODEL_MARKERS)
+        ):
+            dict_fields["thinking"] = {**dict_thinking, "display": "summarized"}
+        inference_config: Any = dict_request_kwargs.get("inferenceConfig")
+        if not isinstance(inference_config, dict):
+            inference_config = {}
+            dict_request_kwargs["inferenceConfig"] = inference_config
+        inference_config.update(
+            self._temperature_request_kwargs(
+                str_reject_reason=self._converse_temperature_reject_reason(
+                    dict_request_kwargs
+                ),
+                bool_caller_set="temperature" in inference_config,
+            )
+        )
+
     def _converse_temperature_reject_reason(
         self, dict_request_kwargs: dict[str, Any]
     ) -> str | None:
@@ -2005,14 +2051,8 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 inference_config=dict_request_kwargs["inferenceConfig"],
             )
         )
-        dict_request_kwargs["inferenceConfig"].update(
-            self._temperature_request_kwargs(
-                str_reject_reason=self._converse_temperature_reject_reason(
-                    dict_request_kwargs
-                )
-            )
-        )
         dict_request_kwargs.update(dict_merge_options)
+        self._apply_converse_call_options(dict_request_kwargs)
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
             self._build_conversation_observability_metadata(
                 system_prompt=system_prompt,
@@ -2381,14 +2421,8 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 inference_config=dict_request_kwargs["inferenceConfig"],
             )
         )
-        dict_request_kwargs["inferenceConfig"].update(
-            self._temperature_request_kwargs(
-                str_reject_reason=self._converse_temperature_reject_reason(
-                    dict_request_kwargs
-                )
-            )
-        )
         dict_request_kwargs.update(dict_merge_options)
+        self._apply_converse_call_options(dict_request_kwargs)
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = {
             "response_mode": self.RESPONSE_MODE_STRUCTURED,
             "prompt_char_count": len(prompt) if prompt else 0,
