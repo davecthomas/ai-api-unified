@@ -736,6 +736,9 @@ class AIFactory:
                 )
             if str_credential_id is not None:
                 client.credential_id = str_credential_id
+            if credentials is not None:
+                # Guardrail checks run on the caller's keys (guardrails.py).
+                client._call_credentials = credentials
 
         def _build_leveled(candidate: AIFallbackCandidate) -> AIBaseCompletions:
             """Builds one candidate's client with the thinking level and the

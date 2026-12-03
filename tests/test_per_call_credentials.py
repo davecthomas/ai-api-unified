@@ -325,6 +325,18 @@ class TestFactoryWithApiKeys:
         assert _sdk_key(_fake_sdks["anthropic"]) == USER_ANTHROPIC_KEY
         assert client.credential_id == "user-1:v1"
         assert _fake_probes == [{"model": CLAUDE_MODEL, "api_key": USER_ANTHROPIC_KEY}]
+        # Guardrail checks read these to bill the caller (guardrails.py).
+        assert client._call_credentials.credential_id == "user-1:v1"
+        assert client._call_credentials.key_for_provider("anthropic") == (
+            USER_ANTHROPIC_KEY
+        )
+
+    def test_a_client_on_the_process_keys_carries_no_credentials(
+        self, _fake_sdks: dict[str, MagicMock], _fake_probes: list[dict[str, Any]]
+    ) -> None:
+        with _env():
+            client = AIFactory.get_ai_completions_client()
+        assert client._call_credentials is None
 
     def test_a_provider_without_a_key_fails_and_the_environment_key_is_not_used(
         self, _fake_sdks: dict[str, MagicMock], caplog: pytest.LogCaptureFixture

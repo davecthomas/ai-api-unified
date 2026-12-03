@@ -4,6 +4,21 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.44.0
+
+### Changed
+
+- Guardrail checks bill the caller. On a completions client built with
+  `api_keys`, the guardrail classifier runs on the caller's key for its
+  provider (TypeSafe's Jev included), and OpenAI Moderation on the caller's
+  `openai` key; with `backend: "auto"`, a caller's `openai` key makes
+  Moderation available. Backends the caller has no key for, and Mistral,
+  Azure AI Content Safety, Bedrock Guardrails, and Google Cloud Natural
+  Language, keep the process's configuration. Caller classifiers and
+  Moderation clients are cached per `credential_id` (at most 256). A
+  classifier supplied with `set_guardrail_classifier` still serves every
+  call.
+
 ## 3.43.0
 
 ### Added
