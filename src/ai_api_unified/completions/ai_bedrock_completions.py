@@ -1856,11 +1856,16 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             and "display" not in dict_thinking
             and any(m in str_model for m in self.TUPLE_THINKING_OMITTED_MODEL_MARKERS)
         ):
-            dict_fields["thinking"] = {**dict_thinking, "display": "summarized"}
-        inference_config: Any = dict_request_kwargs.get("inferenceConfig")
-        if not isinstance(inference_config, dict):
-            inference_config = {}
-            dict_request_kwargs["inferenceConfig"] = inference_config
+            # Copies, so a caller's own provider_options dicts stay unchanged.
+            dict_request_kwargs["additionalModelRequestFields"] = {
+                **dict_fields,
+                "thinking": {**dict_thinking, "display": "summarized"},
+            }
+        raw_inference: Any = dict_request_kwargs.get("inferenceConfig")
+        inference_config: dict[str, Any] = (
+            dict(raw_inference) if isinstance(raw_inference, dict) else {}
+        )
+        dict_request_kwargs["inferenceConfig"] = inference_config
         inference_config.update(
             self._temperature_request_kwargs(
                 str_reject_reason=self._converse_temperature_reject_reason(
@@ -1894,6 +1899,17 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             "disabled",
         ):
             # Early return: Claude thinking requires the default temperature.
+            return TEMPERATURE_REASON_THINKING_ON
+        dict_reasoning: Any = (
+            dict_fields.get("reasoningConfig")
+            if isinstance(dict_fields, dict)
+            else None
+        )
+        if (
+            isinstance(dict_reasoning, dict)
+            and str(dict_reasoning.get("maxReasoningEffort") or "").lower() == "high"
+        ):
+            # Early return: Nova 2 at high effort rejects sampling parameters.
             return TEMPERATURE_REASON_THINKING_ON
         # Normal return: the request can carry a temperature.
         return None

@@ -1283,8 +1283,27 @@ class AIBase(ABC):
                 request_id=request_id,
                 dict_default_tags=self._dict_config_tags,
             ) as scope:
-                yield from callable_open_stream()
-                scope.mark_served()
+                iterator: Iterator[Any] = callable_open_stream()
+                bool_served: bool = False
+                # Loop over the stream; a conversation stream's finished turn
+                # marks the request served, so a caller that stops there (the
+                # turn is the last event) does not record an error.
+                for item in iterator:
+                    if not bool_served and getattr(item, "turn", None) is not None:
+                        scope.mark_served()
+                        bool_served = True
+                    try:
+                        yield item
+                    except GeneratorExit:
+                        if not bool_served:
+                            raise
+                        close: Any = getattr(iterator, "close", None)
+                        if callable(close):
+                            close()
+                        # Early return: the caller stopped after the turn.
+                        return
+                if not bool_served:
+                    scope.mark_served()
         finally:
             if scope is not None and scope.bool_owner:
                 self._last_request_cost = scope.report

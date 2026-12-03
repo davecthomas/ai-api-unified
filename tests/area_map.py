@@ -162,6 +162,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "completions",
         "engine_anthropic",
         "engine_openai",
+        "engine_gemini",
         "engine_bedrock",
     ),
     "test_temperature.py": (

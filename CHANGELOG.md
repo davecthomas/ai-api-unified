@@ -39,6 +39,7 @@ version lives in `pyproject.toml` (see the README release section).
   warning, on models that take only their default (Claude 4.7 and later,
   OpenAI reasoning models, judged by a reasoning control or the model name),
   on Claude while it thinks (the library's or the caller's own `thinking`),
+  on Nova 2 at high reasoning effort,
   and on anthropic SDK 2.x, whose API version rejects sampling parameters.
   A caller's own provider field wins. Results carry
   `temperature: AITemperatureResolution` (requested, applied, reason).
@@ -46,6 +47,9 @@ version lives in `pyproject.toml` (see the README release section).
   made while the caller holds the stream (or after it stops early) gets its
   own guardrails, cache, and cost. A streamed turn carries the input
   guardrail flags, and an abandoned `claude` stream closes its connection.
+  A chain or router stream the caller stops at its finished turn is metered
+  as served. Guardrail check calls on a stream are metered as their own
+  request, as on `send_prompt_streaming`.
 
 ## 3.45.0
 

@@ -359,3 +359,117 @@ def test_bedrock_caps_temperature_at_one() -> None:
     )
     assert turn.temperature is not None
     assert turn.temperature.reason == "clamped_to_provider_max"
+
+
+# ── Second review: Bedrock nested dicts, Nova reasoning, stream cost status,
+# Gemini caller temperature ─────────────────────────────────────────────────
+
+
+def _nova(model: str = "amazon.nova-lite-v1:0") -> AiBedrockCompletions:
+    with patch("ai_api_unified.ai_bedrock_base.boto3"):
+        client = AiBedrockCompletions(model=model)
+    client.client = Mock()
+    client.backoff_delays = [0.0]
+    client._sleep_with_backoff = lambda base_delay: None
+    client.client.converse.return_value = {
+        "output": {"message": {"role": "assistant", "content": [{"text": "Hi."}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 5, "outputTokens": 2, "totalTokens": 7},
+    }
+    return client
+
+
+def test_bedrock_leaves_the_callers_options_unchanged() -> None:
+    client = _nova()
+    opts: dict[str, Any] = {"inferenceConfig": {"maxTokens": 300}}
+    messages = [{"role": "user", "content": [{"text": "Hi"}]}]
+    client.send_conversation("s", messages, temperature=0.3, provider_options=opts)
+    assert opts == {"inferenceConfig": {"maxTokens": 300}}
+    turn = client.send_conversation(
+        "s", messages, temperature=0.9, provider_options=opts
+    )
+    sent = client.client.converse.call_args.kwargs["inferenceConfig"]
+    assert sent == {"maxTokens": 300, "temperature": 0.9}
+    assert turn.temperature is not None and turn.temperature.applied == 0.9
+    client.send_conversation("s", messages, provider_options=opts)
+    assert (
+        "temperature" not in client.client.converse.call_args.kwargs["inferenceConfig"]
+    )
+
+
+def test_nova_high_reasoning_drops_temperature() -> None:
+    client = _nova("us.amazon.nova-2-lite-v1:0")
+    turn = client.send_conversation(
+        "s",
+        [{"role": "user", "content": [{"text": "Hi"}]}],
+        temperature=0.5,
+        provider_options={"thinking_level": "high"},
+    )
+    assert (
+        "temperature" not in client.client.converse.call_args.kwargs["inferenceConfig"]
+    )
+    assert turn.temperature is not None
+    assert turn.temperature.reason == "thinking_on"
+
+
+def test_chain_stream_stopped_at_the_turn_is_metered_ok() -> None:
+    from ai_api_unified import AiFallbackCompletions
+    from ai_api_unified.completions.ai_fallback_completions import AIFallbackCandidate
+
+    engine = _claude()
+    chain = AiFallbackCompletions(
+        primary=engine,
+        primary_candidate=AIFallbackCandidate(engine="claude", model=str(engine.model)),
+        fallback_candidates=[],
+        client_builder=Mock(),
+    )
+    stream = chain.send_conversation_streaming("s", MESSAGES)
+    turn = None
+    for event in stream:
+        if event.turn is not None:
+            turn = event.turn
+            break
+    stream.close()
+    assert turn is not None and turn.text == "Hello!"
+    assert chain.last_request_cost is not None
+    assert chain.last_request_cost.status == "ok"
+
+
+pytest.importorskip("google.genai")
+
+from ai_api_unified.completions.ai_google_gemini_completions import (  # noqa: E402
+    GoogleGeminiCompletions,
+)
+
+
+def test_gemini_native_temperature_option_wins() -> None:
+    mock_client = Mock()
+    part = Mock(spec=["function_call", "text", "thought", "model_dump"])
+    part.function_call = None
+    part.text = "Hi."
+    part.thought = None
+    part.model_dump = Mock(side_effect=TypeError("test double"))
+    mock_client.models.generate_content.return_value = Mock(
+        candidates=[
+            Mock(content=Mock(parts=[part]), finish_reason="FinishReason.STOP")
+        ],
+        usage_metadata=Mock(
+            prompt_token_count=5,
+            candidates_token_count=2,
+            total_token_count=7,
+            cached_content_token_count=None,
+        ),
+    )
+    with patch.object(
+        GoogleGeminiCompletions,
+        "_initialize_client",
+        lambda self: setattr(self, "client", mock_client),
+    ):
+        client = GoogleGeminiCompletions(model="gemini-2.5-flash")
+    turn = client.send_conversation(
+        "s", MESSAGES, temperature=0.4, provider_options={"temperature": 0.9}
+    )
+    config = mock_client.models.generate_content.call_args.kwargs["config"]
+    assert getattr(config, "temperature", None) == 0.9
+    assert turn.temperature is not None
+    assert turn.temperature.reason == "provider_option"

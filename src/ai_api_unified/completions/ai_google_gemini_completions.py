@@ -1528,8 +1528,12 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 timeout=int(request_timeout_seconds * 1000)
             )
         dict_config_kwargs.update(self._thinking_config_kwargs())
-        dict_config_kwargs.update(self._temperature_request_kwargs())
         dict_config_kwargs.update(dict_merge_options)
+        dict_config_kwargs.update(
+            self._temperature_request_kwargs(
+                bool_caller_set="temperature" in dict_config_kwargs
+            )
+        )
         # Normal return with the conversation config kwargs.
         return dict_config_kwargs
 
@@ -1797,8 +1801,12 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 timeout=int(request_timeout_seconds * 1000)
             )
         dict_config_kwargs.update(self._thinking_config_kwargs())
-        dict_config_kwargs.update(self._temperature_request_kwargs())
         dict_config_kwargs.update(dict_merge_options)
+        dict_config_kwargs.update(
+            self._temperature_request_kwargs(
+                bool_caller_set="temperature" in dict_config_kwargs
+            )
+        )
         # Normal return with contents and config kwargs.
         return list_contents, dict_config_kwargs
 
