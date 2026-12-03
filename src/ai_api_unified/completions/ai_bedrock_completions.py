@@ -24,6 +24,8 @@ from ..thinking import (
     nova_thinking_request_fields,
 )
 from ..ai_base import (
+    TEMPERATURE_REASON_MODEL_REJECTS,
+    TEMPERATURE_REASON_THINKING_ON,
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
@@ -1822,6 +1824,34 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             cache_write_1h_tokens=dict_writes.get("provider_cache_write_1h_tokens"),
         )
 
+    def _converse_temperature_reject_reason(
+        self, dict_request_kwargs: dict[str, Any]
+    ) -> str | None:
+        """
+        Why this Converse request cannot carry a temperature, or None: the
+        model takes only its default sampling parameters, or Claude's
+        extended thinking is on.
+        """
+        str_model: str = str(self.model or "").lower()
+        if any(
+            marker in str_model
+            for marker in AICompletionsCapabilitiesBedrock.TUPLE_NO_SAMPLING_PARAMS_MODEL_MARKERS
+        ):
+            # Early return: the model takes only its default.
+            return TEMPERATURE_REASON_MODEL_REJECTS
+        dict_fields: Any = dict_request_kwargs.get("additionalModelRequestFields")
+        dict_thinking: Any = (
+            dict_fields.get("thinking") if isinstance(dict_fields, dict) else None
+        )
+        if isinstance(dict_thinking, dict) and dict_thinking.get("type") not in (
+            None,
+            "disabled",
+        ):
+            # Early return: Claude thinking requires the default temperature.
+            return TEMPERATURE_REASON_THINKING_ON
+        # Normal return: the request can carry a temperature.
+        return None
+
     def _build_turn_result_from_converse(
         self, dict_response: dict[str, Any]
     ) -> AITurnResult:
@@ -1836,11 +1866,26 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             dict_response.get("output", {}).get("message", {}).get("content", []) or []
         )
         list_text_parts: list[str] = []
+        list_thinking_parts: list[str] = []
         list_tool_calls: list[AIToolCall] = []
         # Loop over content blocks so text and tool calls align with replay.
         for dict_block in list_content:
             if "text" in dict_block:
                 list_text_parts.append(str(dict_block.get("text") or ""))
+            elif "reasoningContent" in dict_block:
+                dict_reasoning: Any = dict_block.get("reasoningContent") or {}
+                dict_reasoning_text: Any = (
+                    dict_reasoning.get("reasoningText")
+                    if isinstance(dict_reasoning, dict)
+                    else None
+                ) or {}
+                str_reasoning: Any = (
+                    dict_reasoning_text.get("text")
+                    if isinstance(dict_reasoning_text, dict)
+                    else None
+                )
+                if isinstance(str_reasoning, str) and str_reasoning:
+                    list_thinking_parts.append(str_reasoning)
             elif "toolUse" in dict_block:
                 dict_tool_use: dict[str, Any] = dict_block.get("toolUse") or {}
                 list_tool_calls.append(
@@ -1859,6 +1904,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
+            thinking_text="\n\n".join(list_thinking_parts) or None,
             tool_calls=list_tool_calls,
             finish_reason=finish_reason,
             raw_content=list_content,
@@ -1957,6 +2003,13 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 max_tokens=int(dict_request_kwargs["inferenceConfig"]["maxTokens"]),
                 tool_choice=tool_choice,
                 inference_config=dict_request_kwargs["inferenceConfig"],
+            )
+        )
+        dict_request_kwargs["inferenceConfig"].update(
+            self._temperature_request_kwargs(
+                str_reject_reason=self._converse_temperature_reject_reason(
+                    dict_request_kwargs
+                )
             )
         )
         dict_request_kwargs.update(dict_merge_options)
@@ -2326,6 +2379,13 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             self._thinking_converse_kwargs(
                 max_tokens=max_response_tokens,
                 inference_config=dict_request_kwargs["inferenceConfig"],
+            )
+        )
+        dict_request_kwargs["inferenceConfig"].update(
+            self._temperature_request_kwargs(
+                str_reject_reason=self._converse_temperature_reject_reason(
+                    dict_request_kwargs
+                )
             )
         )
         dict_request_kwargs.update(dict_merge_options)

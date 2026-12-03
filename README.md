@@ -802,8 +802,28 @@ for event in client.send_conversation_streaming("You are a support agent.", mess
 send the whole answer as one piece, then the turn. A fallback chain or router
 moves to another model only before the first event. Streamed turns skip the
 response cache and the output guardrail checks, and a model pin
-(`provider_options["model"]`) is refused. `AITurnResult.thinking_text` holds
-the model's reasoning where the engine returns it (`claude` for now).
+(`provider_options["model"]`) is refused.
+
+`AITurnResult.thinking_text` holds the model's reasoning, on blocking and
+streamed turns. `claude`, Bedrock, and OpenAI-compatible servers return it
+whenever the model reasons. Gemini and the OpenAI Responses API return it
+only when asked: pass `provider_options={"include_thinking": True}`. A
+Responses reasoning summary needs a verified OpenAI organization.
+
+### Temperature
+
+`send_conversation`, `send_structured_output`, and
+`send_conversation_streaming` (and their async twins) take
+`temperature=` from 0 to 2. Each engine sends it through its own field, and
+Anthropic caps it at 1.0. Claude 4.7 and later and OpenAI reasoning models
+take only their default, and Claude ignores it while thinking, so those calls
+drop it and warn once. `result.temperature` records the requested value, the
+value sent, and the reason they differ.
+
+```python
+turn = client.send_conversation(system, messages, temperature=0.2)
+turn.temperature   # AITemperatureResolution(requested=0.2, applied=0.2, reason=None)
+```
 
 ### Async variants
 

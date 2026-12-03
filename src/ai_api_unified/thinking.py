@@ -212,6 +212,14 @@ THINKING_CALL_OVERRIDE: ContextVar[AIThinkingLevel | None] = ContextVar(
     "ai_api_unified_thinking_call_override", default=None
 )
 
+# True while a conversation call asked for the model's reasoning text
+# (provider_options["include_thinking"]). Engines whose provider returns
+# reasoning only on request (Gemini include_thoughts, the OpenAI Responses
+# reasoning summary) read it while building the request.
+THINKING_TEXT_REQUESTED: ContextVar[bool] = ContextVar(
+    "ai_api_unified_thinking_text_requested", default=False
+)
+
 
 def thinking_event_fields(resolution: AIThinkingResolution) -> dict[str, Any]:
     """Scalar fields describing one resolution, for logs and observability."""

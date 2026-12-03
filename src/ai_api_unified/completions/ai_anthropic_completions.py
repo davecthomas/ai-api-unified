@@ -42,6 +42,8 @@ from ..ai_base import (
     AIBatchStatus,
     AIConversationStreamEvent,
     AIFinishReason,
+    TEMPERATURE_REASON_MODEL_REJECTS,
+    TEMPERATURE_REASON_THINKING_ON,
     AIStructuredOutputResult,
     AIStructuredPrompt,
     AICompletionsCapabilitiesBase,
@@ -1274,6 +1276,42 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
     # ── Conversation turns and tool use ─────────────────────────────────────
 
+    # The Messages API caps temperature at 1.0.
+    PROVIDER_TEMPERATURE_MAX: ClassVar[float] = 1.0
+    # Models that reject a non-default temperature (Claude 4.7 and later).
+    TUPLE_NO_TEMPERATURE_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
+        "claude-opus-4-7",
+        "claude-opus-4-8",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-5",
+        "claude-fable-5",
+    )
+
+    def _temperature_reject_reason(
+        self, dict_request_kwargs: dict[str, Any]
+    ) -> str | None:
+        """
+        Why this request cannot carry a temperature, or None when it can:
+        the model takes only its default, or extended thinking is on, which
+        requires the default.
+        """
+        str_model: str = str(self.completions_model or "").lower()
+        if any(
+            marker in str_model for marker in self.TUPLE_NO_TEMPERATURE_MODEL_MARKERS
+        ):
+            # Early return: the model takes only its default.
+            return TEMPERATURE_REASON_MODEL_REJECTS
+        dict_thinking: Any = dict_request_kwargs.get("thinking")
+        if isinstance(dict_thinking, dict) and dict_thinking.get("type") not in (
+            None,
+            "disabled",
+        ):
+            # Early return: thinking requires the default temperature.
+            return TEMPERATURE_REASON_THINKING_ON
+        # Normal return: the request can carry a temperature.
+        return None
+
     def _build_conversation_request_kwargs(
         self,
         *,
@@ -1330,6 +1368,11 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             self._thinking_request_kwargs(
                 max_tokens=int(dict_request_kwargs["max_tokens"]),
                 tool_choice=tool_choice,
+            )
+        )
+        dict_request_kwargs.update(
+            self._temperature_request_kwargs(
+                str_reject_reason=self._temperature_reject_reason(dict_request_kwargs)
             )
         )
         # provider_options merge last so callers can extend the raw request;
@@ -1719,6 +1762,11 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             dict_thinking_kwargs.pop("output_config", {})
         )
         dict_request_kwargs.update(dict_thinking_kwargs)
+        dict_request_kwargs.update(
+            self._temperature_request_kwargs(
+                str_reject_reason=self._temperature_reject_reason(dict_request_kwargs)
+            )
+        )
         dict_request_kwargs.update(dict_merge_options)
         # Normal return with the Messages-shaped structured request.
         return dict_request_kwargs

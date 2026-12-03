@@ -1675,6 +1675,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AIStructuredOutputResult:
         """
         Runs send_structured_output, failing over while messages are neutral.
@@ -1699,6 +1700,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 tuple_capabilities=("supports_structured_output",),
                 bool_allow_fallback=bool_allowed,
@@ -1719,6 +1721,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AIStructuredOutputResult:
         """Async twin of send_structured_output."""
         int_start, bool_allowed, dict_options, str_family = self._routing_for(
@@ -1738,6 +1741,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 tuple_capabilities=("supports_async", "supports_structured_output"),
                 bool_allow_fallback=bool_allowed,
@@ -1759,6 +1763,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AITurnResult:
         """
         Sends one conversation turn, failing over while the history is neutral.
@@ -1782,6 +1787,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 tuple_capabilities=("supports_tool_use",),
                 bool_allow_fallback=bool_allowed,
@@ -1801,6 +1807,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AITurnResult:
         """Async twin of send_conversation."""
         int_start, bool_allowed, dict_options, str_family = self._routing_for(
@@ -1819,6 +1826,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 tuple_capabilities=("supports_async", "supports_tool_use"),
                 bool_allow_fallback=bool_allowed,
@@ -1837,6 +1845,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> Iterator[AIConversationStreamEvent]:
         """
         Streams one conversation turn, failing over only before the first
@@ -1860,6 +1869,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                     int_start=int_start,
                     bool_allowed=bool_allowed,
                     str_family=str_family,
@@ -1881,6 +1891,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None,
         provider_options: dict[str, Any] | None,
         prompt_cache: AIPromptCacheHint | None,
+        temperature: float | None = None,
         int_start: int,
         bool_allowed: bool,
         str_family: str | None,
@@ -1911,6 +1922,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                             request_timeout_seconds=request_timeout_seconds,
                             provider_options=provider_options,
                             prompt_cache=prompt_cache,
+                            temperature=temperature,
                         )
                     )
                     first: AIConversationStreamEvent = next(iterator)

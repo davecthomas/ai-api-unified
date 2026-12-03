@@ -19,9 +19,22 @@ version lives in `pyproject.toml` (see the README release section).
   before the first event. Streamed turns skip the response cache and the
   output guardrail checks, as `send_prompt_streaming` does, and a model pin
   (`provider_options["model"]`) raises `ValueError`.
-- `AITurnResult.thinking_text`: the model's reasoning for the turn, where
-  the engine returns it. `claude` fills it on `send_conversation` and on
-  streamed turns; other engines leave it `None` for now.
+- `AITurnResult.thinking_text`: the model's reasoning for the turn, on
+  blocking and streamed turns. `claude` fills it whenever the model thinks,
+  Bedrock from `reasoningContent` blocks, and `openai`-family chat engines
+  from an OpenAI-compatible server's `reasoning_content`. Gemini thought
+  summaries and OpenAI Responses reasoning summaries come back only when the
+  call sets the new reserved `provider_options["include_thinking"]: True`,
+  since a Responses summary needs a verified OpenAI organization.
+- Gemini thought parts no longer join the answer `text`.
+- `temperature` on `send_conversation`, `send_structured_output`,
+  `send_conversation_streaming`, and their async twins (0 to 2). Each
+  engine sends it through its own field: `temperature` on `claude` (capped
+  at 1.0), `openai`, `openai-responses`, and `google-gemini`, and
+  `inferenceConfig.temperature` on Bedrock. Models that take only their
+  default (Claude 4.7 and later, OpenAI reasoning models) drop it, as does
+  Claude while it thinks; the call warns once. Results carry
+  `temperature: AITemperatureResolution` (requested, applied, reason).
 
 ## 3.45.0
 

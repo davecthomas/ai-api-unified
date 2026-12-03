@@ -22,8 +22,9 @@ from typing import Any, ClassVar, Type
 
 from pydantic import ValidationError
 
-from ..thinking import DICT_OPENAI_EFFORT, AIThinkingLevel
+from ..thinking import DICT_OPENAI_EFFORT, THINKING_TEXT_REQUESTED, AIThinkingLevel
 from ..ai_base import (
+    TEMPERATURE_REASON_MODEL_REJECTS,
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
@@ -520,6 +521,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         """
         list_tool_calls: list[AIToolCall] = []
         list_raw_items: list[dict[str, Any]] = []
+        list_thinking_parts: list[str] = []
         bool_has_refusal: bool = False
         # Loop over output items so tool calls and replay content align.
         for item in getattr(response, "output", None) or []:
@@ -545,6 +547,15 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 for content_part in getattr(item, "content", None) or []:
                     if str(getattr(content_part, "type", "") or "") == "refusal":
                         bool_has_refusal = True
+            elif str_item_type == "reasoning":
+                # Loop over the summary parts (and open models' full reasoning).
+                for reasoning_part in [
+                    *(getattr(item, "summary", None) or []),
+                    *(getattr(item, "content", None) or []),
+                ]:
+                    str_part: Any = getattr(reasoning_part, "text", None)
+                    if isinstance(str_part, str) and str_part:
+                        list_thinking_parts.append(str_part)
         str_text: str = str(getattr(response, "output_text", "") or "")
         finish_reason: AIFinishReason = self._responses_finish_reason(
             response,
@@ -554,6 +565,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
+            thinking_text="\n\n".join(list_thinking_parts) or None,
             tool_calls=list_tool_calls,
             finish_reason=finish_reason,
             raw_content=list_raw_items,
@@ -592,8 +604,13 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         if level is None:
             # Early return: no reasoning control on this model.
             return {}
-        # Normal return with the nested effort value.
-        return {"reasoning": {"effort": DICT_OPENAI_EFFORT[level]}}
+        dict_reasoning: dict[str, Any] = {"effort": DICT_OPENAI_EFFORT[level]}
+        if THINKING_TEXT_REQUESTED.get() and level != AIThinkingLevel.OFF:
+            # Reasoning summaries need a verified OpenAI organization, so
+            # they are sent only when the caller asks for thinking text.
+            dict_reasoning["summary"] = "auto"
+        # Normal return with the nested reasoning value.
+        return {"reasoning": dict_reasoning}
 
     def _build_responses_conversation_request_kwargs(
         self,
@@ -627,6 +644,16 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 "name": tool_choice,
             }
         dict_request_kwargs.update(self._thinking_request_kwargs())
+        dict_request_kwargs.update(
+            self._temperature_request_kwargs(
+                # OpenAI reasoning models take only their default temperature.
+                str_reject_reason=(
+                    TEMPERATURE_REASON_MODEL_REJECTS
+                    if "reasoning" in dict_request_kwargs
+                    else None
+                )
+            )
+        )
         # provider_options merge last so callers can extend the raw request.
         dict_request_kwargs.update(dict_merge_options)
         # Normal return with the Responses-shaped conversation request.
@@ -868,6 +895,16 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         }
         dict_request_kwargs.update(self._build_prompt_cache_kwargs(prompt_cache))
         dict_request_kwargs.update(self._thinking_request_kwargs())
+        dict_request_kwargs.update(
+            self._temperature_request_kwargs(
+                # OpenAI reasoning models take only their default temperature.
+                str_reject_reason=(
+                    TEMPERATURE_REASON_MODEL_REJECTS
+                    if "reasoning" in dict_request_kwargs
+                    else None
+                )
+            )
+        )
         dict_request_kwargs.update(dict_merge_options)
         # Normal return with the Responses-shaped structured request.
         return dict_request_kwargs

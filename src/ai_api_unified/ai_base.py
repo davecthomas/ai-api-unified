@@ -88,6 +88,7 @@ from ai_api_unified.middleware.pii_redactor import AiApiPiiMiddleware
 from ai_api_unified.thinking import (
     COMPLETIONS_THINKING_KEY,
     DEFAULT_THINKING_LEVEL,
+    THINKING_TEXT_REQUESTED,
     THINKING_CALL_OVERRIDE,
     THINKING_NATIVE_OPTION,
     THINKING_REASON_PROVIDER_OPTION,
@@ -770,6 +771,7 @@ class AITurnResult(BaseModel):
     model_name: str | None = None
     thinking: AIThinkingResolution | None = None
     thinking_text: str | None = None
+    temperature: AITemperatureResolution | None = None
     provider: str | None = None
     route_tier: str | None = None
     route_method: str | None = None
@@ -805,6 +807,53 @@ class AIConversationStreamEvent(BaseModel):
     text: str | None = None
     thinking: str | None = None
     turn: AITurnResult | None = None
+
+
+TEMPERATURE_REASON_MODEL_REJECTS: str = "model_rejects_temperature"
+TEMPERATURE_REASON_THINKING_ON: str = "thinking_on"
+TEMPERATURE_REASON_CLAMPED: str = "clamped_to_provider_max"
+TEMPERATURE_REASON_NO_CONTROL: str = "no_temperature_control"
+TEMPERATURE_MIN: float = 0.0
+TEMPERATURE_MAX: float = 2.0
+
+
+class AITemperatureResolution(BaseModel):
+    """
+    What a call asked for as temperature and what the engine sent.
+
+    Attributes:
+        requested: The call's `temperature` argument.
+        applied: The value sent to the provider; None when it was dropped.
+        reason: Why they differ, when they do: `model_rejects_temperature`
+            (the model takes only its default), `thinking_on` (the provider
+            requires its default while the model thinks),
+            `clamped_to_provider_max` (Anthropic caps at 1.0), or
+            `no_temperature_control` (the engine has none).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    requested: float
+    applied: float | None
+    reason: str | None = None
+
+
+class _TemperatureCall:
+    """One call's temperature request; the engine fills `resolution`."""
+
+    __slots__ = ("requested", "resolution")
+
+    def __init__(self, requested: float) -> None:
+        self.requested: float = requested
+        self.resolution: AITemperatureResolution | None = None
+
+
+# The temperature request of the conversation or structured-output call in
+# progress, read by the engine while it builds the request. A shared object,
+# so an engine that builds on a worker thread can still record what it sent.
+TEMPERATURE_CALL: ContextVar[_TemperatureCall | None] = ContextVar(
+    "ai_api_unified_temperature_call", default=None
+)
 
 
 class AIStructuredOutputResult(BaseModel):
@@ -843,6 +892,7 @@ class AIStructuredOutputResult(BaseModel):
     provider_engine: str | None = None
     model_name: str | None = None
     thinking: AIThinkingResolution | None = None
+    temperature: AITemperatureResolution | None = None
     provider: str | None = None
     route_tier: str | None = None
     route_method: str | None = None
@@ -3400,6 +3450,9 @@ class AIBaseCompletions(AIBase):
     # Reserved per-call purpose hint (for example "summarize"), carried as
     # the `purpose` tag on every event and the request cost report.
     PROVIDER_OPTION_PURPOSE: ClassVar[str] = "purpose"
+    # Reserved per-call request for the model's reasoning text on
+    # conversation calls; see AITurnResult.thinking_text.
+    PROVIDER_OPTION_INCLUDE_THINKING: ClassVar[str] = "include_thinking"
     # provider_options paths that carry this engine's own thinking control.
     # A call that sets one keeps it, and the layer records the level as set
     # by the caller instead of applying its own.
@@ -3696,6 +3749,154 @@ class AIBaseCompletions(AIBase):
                 pass
         # Normal return with the stamped result.
         return result
+
+    # The highest temperature this engine's provider accepts.
+    PROVIDER_TEMPERATURE_MAX: ClassVar[float] = TEMPERATURE_MAX
+
+    @staticmethod
+    def _validated_temperature(temperature: float | None) -> float | None:
+        """The call's temperature as a float, or None; raises when out of range."""
+        if temperature is None:
+            # Early return: no temperature on this call.
+            return None
+        if isinstance(temperature, bool) or not isinstance(temperature, (int, float)):
+            raise ValueError("temperature must be a number from 0 to 2.")
+        float_temperature: float = float(temperature)
+        if not TEMPERATURE_MIN <= float_temperature <= TEMPERATURE_MAX:
+            raise ValueError(
+                f"temperature must be from {TEMPERATURE_MIN:g} to {TEMPERATURE_MAX:g}; "
+                f"got {float_temperature:g}."
+            )
+        # Normal return with the validated value.
+        return float_temperature
+
+    @staticmethod
+    def _push_temperature(
+        temperature: float | None,
+    ) -> tuple[_TemperatureCall | None, Any]:
+        """
+        Validates a call's temperature and makes it visible to the engine.
+
+        Returns:
+            (the request, or None when the call set none; the reset token).
+        """
+        float_temperature: float | None = AIBaseCompletions._validated_temperature(
+            temperature
+        )
+        if float_temperature is None:
+            # Early return: the call leaves temperature to the provider.
+            return None, None
+        call: _TemperatureCall = _TemperatureCall(float_temperature)
+        # Normal return with the request and its token.
+        return call, TEMPERATURE_CALL.set(call)
+
+    @staticmethod
+    def _pop_temperature(token: Any) -> None:
+        """Clears the call's temperature request."""
+        if token is None:
+            # Early return: nothing was set.
+            return
+        try:
+            TEMPERATURE_CALL.reset(token)
+        except ValueError:
+            # Closed from another context; clear it directly.
+            TEMPERATURE_CALL.set(None)
+
+    @staticmethod
+    def _stamp_temperature(result: Any, call: _TemperatureCall | None) -> Any:
+        """Copies what the engine did with the call's temperature onto the result."""
+        if call is None or not isinstance(
+            result, (AITurnResult, AIStructuredOutputResult)
+        ):
+            # Early return: no temperature was asked for, or a test double.
+            return result
+        resolution: AITemperatureResolution = (
+            call.resolution
+            or AITemperatureResolution(
+                requested=call.requested,
+                applied=None,
+                reason=TEMPERATURE_REASON_NO_CONTROL,
+            )
+        )
+        # Normal return with the stamped copy.
+        return result.model_copy(update={"temperature": resolution})
+
+    def _temperature_request_kwargs(
+        self, *, str_reject_reason: str | None = None
+    ) -> dict[str, float]:
+        """
+        The provider's `temperature` field for this call, or nothing.
+
+        Engines call this while building a conversation or structured-output
+        request, passing the reason when this model cannot take it. Merged
+        before provider_options, so a caller's own native value still wins.
+        """
+        call: _TemperatureCall | None = TEMPERATURE_CALL.get()
+        if call is None:
+            # Early return: the call set no temperature.
+            return {}
+        if str_reject_reason is not None:
+            call.resolution = AITemperatureResolution(
+                requested=call.requested, applied=None, reason=str_reject_reason
+            )
+            self._log_temperature_dropped_once(str_reject_reason)
+            # Early return: this model takes only its default.
+            return {}
+        float_applied: float = min(call.requested, self.PROVIDER_TEMPERATURE_MAX)
+        call.resolution = AITemperatureResolution(
+            requested=call.requested,
+            applied=float_applied,
+            reason=(
+                TEMPERATURE_REASON_CLAMPED if float_applied != call.requested else None
+            ),
+        )
+        # Normal return with the provider field.
+        return {"temperature": float_applied}
+
+    _set_warned_temperature: set[str] | None = None
+
+    def _log_temperature_dropped_once(self, str_reason: str) -> None:
+        """Warns once per client and reason that a temperature was not sent."""
+        if self._set_warned_temperature is None:
+            self._set_warned_temperature = set()
+        if str_reason in self._set_warned_temperature:
+            # Early return: already reported for this client.
+            return
+        self._set_warned_temperature.add(str_reason)
+        _LOGGER.warning(
+            "TEMPERATURE: %s model '%s' does not take a temperature (%s), so the "
+            "call runs at the provider's default. result.temperature records it.",
+            type(self).__name__,
+            self.model_name,
+            str_reason,
+            extra={
+                "ai_temperature_event": "dropped",
+                "model": self.model_name,
+                "reason": str_reason,
+            },
+        )
+
+    @staticmethod
+    def _split_include_thinking_option(
+        provider_options: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """
+        Removes the reserved include_thinking request from provider_options.
+
+        Args:
+            provider_options: The call's provider_options, if any.
+
+        Returns:
+            (the options without the key, whether reasoning text was asked for).
+        """
+        str_key: str = AIBaseCompletions.PROVIDER_OPTION_INCLUDE_THINKING
+        if not provider_options or str_key not in provider_options:
+            # Early return: nothing to strip.
+            return provider_options, False
+        dict_options: dict[str, Any] = dict(provider_options)
+        bool_requested: bool = bool(dict_options.pop(str_key))
+        # Normal return with the stripped options and the request.
+        return dict_options or None, bool_requested
 
     @staticmethod
     def _split_thinking_option(
@@ -5360,6 +5561,7 @@ class AIBaseCompletions(AIBase):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AIStructuredOutputResult:
         """
         Generates schema-constrained structured output and returns the parsed result.
@@ -5394,6 +5596,8 @@ class AIBaseCompletions(AIBase):
             prompt_cache: Optional request to cache the system prompt as a
                 stable prefix. Engines that cannot honor it ignore it; see
                 AIPromptCacheHint.
+            temperature: Optional sampling temperature, 0 to 2; see
+                send_conversation.
 
         Returns:
             AIStructuredOutputResult carrying parsed data, the normalized
@@ -5423,6 +5627,7 @@ class AIBaseCompletions(AIBase):
             self._native_thinking_option(provider_options)
         )
         provider_options, token_purpose = self._push_purpose_option(provider_options)
+        temperature_call, token_temperature = self._push_temperature(temperature)
         try:
             structured_result: AIStructuredOutputResult = (
                 self._send_structured_output_provider(
@@ -5437,13 +5642,16 @@ class AIBaseCompletions(AIBase):
                 )
             )
         finally:
+            self._pop_temperature(token_temperature)
             THINKING_CALL_OVERRIDE.reset(token_thinking)
             THINKING_NATIVE_OPTION.reset(token_native)
             if token_purpose is not None:
                 reset_observability_context(token_purpose)
         # Normal return after optional pydantic validation of the parsed data.
         return self._validate_structured_output_result(
-            structured_result=self._stamp_thinking(structured_result),
+            structured_result=self._stamp_temperature(
+                self._stamp_thinking(structured_result), temperature_call
+            ),
             response_model=response_model,
         )
 
@@ -5595,6 +5803,7 @@ class AIBaseCompletions(AIBase):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AITurnResult:
         """
         Sends one conversation turn and returns the model's turn.
@@ -5624,6 +5833,11 @@ class AIBaseCompletions(AIBase):
             prompt_cache: Optional request to cache the system prompt, tools,
                 and (on Anthropic) the growing message history across turns.
                 Engines that cannot honor it ignore it; see AIPromptCacheHint.
+            temperature: Optional sampling temperature, 0 to 2. Each engine
+                sends it through its own field (Anthropic caps it at 1.0).
+                Models that take only their default (Claude 4.7 and later,
+                OpenAI reasoning models) and Claude while thinking drop it;
+                result.temperature records what was sent and why.
 
         Returns:
             AITurnResult carrying text, requested tool calls, the normalized
@@ -5644,11 +5858,16 @@ class AIBaseCompletions(AIBase):
         provider_options, thinking_override = self._split_thinking_option(
             provider_options
         )
+        provider_options, bool_thinking_text = self._split_include_thinking_option(
+            provider_options
+        )
+        token_thinking_text = THINKING_TEXT_REQUESTED.set(bool_thinking_text)
         token_thinking = THINKING_CALL_OVERRIDE.set(thinking_override)
         token_native = THINKING_NATIVE_OPTION.set(
             self._native_thinking_option(provider_options)
         )
         provider_options, token_purpose = self._push_purpose_option(provider_options)
+        temperature_call, token_temperature = self._push_temperature(temperature)
         try:
             turn_result: AITurnResult = self._send_conversation_provider(
                 system_prompt=system_prompt,
@@ -5661,12 +5880,16 @@ class AIBaseCompletions(AIBase):
                 **self._prompt_cache_hook_kwargs(prompt_cache),
             )
         finally:
+            self._pop_temperature(token_temperature)
             THINKING_CALL_OVERRIDE.reset(token_thinking)
+            THINKING_TEXT_REQUESTED.reset(token_thinking_text)
             THINKING_NATIVE_OPTION.reset(token_native)
             if token_purpose is not None:
                 reset_observability_context(token_purpose)
         # Normal return with the provider-implemented conversation turn.
-        return self._stamp_thinking(turn_result)
+        return self._stamp_temperature(
+            self._stamp_thinking(turn_result), temperature_call
+        )
 
     def _send_conversation_provider(
         self,
@@ -6038,6 +6261,7 @@ class AIBaseCompletions(AIBase):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AIStructuredOutputResult:
         """
         Async variant of send_structured_output. See send_structured_output.
@@ -6061,6 +6285,7 @@ class AIBaseCompletions(AIBase):
             self._native_thinking_option(provider_options)
         )
         provider_options, token_purpose = self._push_purpose_option(provider_options)
+        temperature_call, token_temperature = self._push_temperature(temperature)
         try:
             structured_result: AIStructuredOutputResult = (
                 await self._asend_structured_output_provider(
@@ -6075,13 +6300,16 @@ class AIBaseCompletions(AIBase):
                 )
             )
         finally:
+            self._pop_temperature(token_temperature)
             THINKING_CALL_OVERRIDE.reset(token_thinking)
             THINKING_NATIVE_OPTION.reset(token_native)
             if token_purpose is not None:
                 reset_observability_context(token_purpose)
         # Normal return after optional pydantic validation of the parsed data.
         return self._validate_structured_output_result(
-            structured_result=self._stamp_thinking(structured_result),
+            structured_result=self._stamp_temperature(
+                self._stamp_thinking(structured_result), temperature_call
+            ),
             response_model=response_model,
         )
 
@@ -6117,6 +6345,7 @@ class AIBaseCompletions(AIBase):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AITurnResult:
         """
         Async variant of send_conversation. See send_conversation.
@@ -6132,11 +6361,16 @@ class AIBaseCompletions(AIBase):
         provider_options, thinking_override = self._split_thinking_option(
             provider_options
         )
+        provider_options, bool_thinking_text = self._split_include_thinking_option(
+            provider_options
+        )
+        token_thinking_text = THINKING_TEXT_REQUESTED.set(bool_thinking_text)
         token_thinking = THINKING_CALL_OVERRIDE.set(thinking_override)
         token_native = THINKING_NATIVE_OPTION.set(
             self._native_thinking_option(provider_options)
         )
         provider_options, token_purpose = self._push_purpose_option(provider_options)
+        temperature_call, token_temperature = self._push_temperature(temperature)
         try:
             turn_result: AITurnResult = await self._asend_conversation_provider(
                 system_prompt=system_prompt,
@@ -6149,12 +6383,16 @@ class AIBaseCompletions(AIBase):
                 **self._prompt_cache_hook_kwargs(prompt_cache),
             )
         finally:
+            self._pop_temperature(token_temperature)
             THINKING_CALL_OVERRIDE.reset(token_thinking)
+            THINKING_TEXT_REQUESTED.reset(token_thinking_text)
             THINKING_NATIVE_OPTION.reset(token_native)
             if token_purpose is not None:
                 reset_observability_context(token_purpose)
         # Normal return with the provider-implemented async conversation turn.
-        return self._stamp_thinking(turn_result)
+        return self._stamp_temperature(
+            self._stamp_thinking(turn_result), temperature_call
+        )
 
     async def _asend_conversation_provider(
         self,
@@ -6189,6 +6427,7 @@ class AIBaseCompletions(AIBase):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> Iterator[AIConversationStreamEvent]:
         """
         Sends one conversation turn and streams it as the model writes.
@@ -6224,6 +6463,7 @@ class AIBaseCompletions(AIBase):
         dict_options: dict[str, Any] | None = self._stream_provider_options(
             provider_options
         )
+        self._validated_temperature(temperature)
         # Normal return with the enveloped event stream.
         return self._enveloped_stream(
             self.STREAM_OPERATION_CONVERSATION,
@@ -6236,6 +6476,7 @@ class AIBaseCompletions(AIBase):
                 request_timeout_seconds=request_timeout_seconds,
                 provider_options=dict_options,
                 prompt_cache=prompt_cache,
+                temperature=temperature,
             ),
         )
 
@@ -6250,6 +6491,7 @@ class AIBaseCompletions(AIBase):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AsyncIterator[AIConversationStreamEvent]:
         """
         Async twin of send_conversation_streaming: yields the same events on
@@ -6268,6 +6510,7 @@ class AIBaseCompletions(AIBase):
                 request_timeout_seconds=request_timeout_seconds,
                 provider_options=provider_options,
                 prompt_cache=prompt_cache,
+                temperature=temperature,
             )
         ):
             yield event
@@ -6334,6 +6577,7 @@ class AIBaseCompletions(AIBase):
         request_timeout_seconds: float | None,
         provider_options: dict[str, Any] | None,
         prompt_cache: AIPromptCacheHint | None,
+        temperature: float | None = None,
     ) -> Iterator[AIConversationStreamEvent]:
         """
         Generator behind send_conversation_streaming: applies the call's
@@ -6343,11 +6587,16 @@ class AIBaseCompletions(AIBase):
         provider_options, thinking_override = self._split_thinking_option(
             provider_options
         )
+        provider_options, bool_thinking_text = self._split_include_thinking_option(
+            provider_options
+        )
+        token_thinking_text = THINKING_TEXT_REQUESTED.set(bool_thinking_text)
         token_thinking = THINKING_CALL_OVERRIDE.set(thinking_override)
         token_native = THINKING_NATIVE_OPTION.set(
             self._native_thinking_option(provider_options)
         )
         provider_options, token_purpose = self._push_purpose_option(provider_options)
+        temperature_call, token_temperature = self._push_temperature(temperature)
         try:
             # Loop over the provider's events, stamping the finished turn.
             for event in self._send_conversation_streaming_provider(
@@ -6362,13 +6611,19 @@ class AIBaseCompletions(AIBase):
             ):
                 if event.turn is not None:
                     event = event.model_copy(
-                        update={"turn": self._stamp_thinking(event.turn)}
+                        update={
+                            "turn": self._stamp_temperature(
+                                self._stamp_thinking(event.turn), temperature_call
+                            )
+                        }
                     )
                 yield event
         finally:
+            self._pop_temperature(token_temperature)
             for var, token in (
                 (THINKING_CALL_OVERRIDE, token_thinking),
                 (THINKING_NATIVE_OPTION, token_native),
+                (THINKING_TEXT_REQUESTED, token_thinking_text),
             ):
                 try:
                     var.reset(token)

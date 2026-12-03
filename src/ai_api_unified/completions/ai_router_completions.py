@@ -2082,6 +2082,7 @@ class AiRouterCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AIStructuredOutputResult:
         str_route_id: str = uuid.uuid4().hex
         dict_options, str_route, str_floor, str_ceiling = self._strip_route_option(
@@ -2111,6 +2112,7 @@ class AiRouterCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 int_index=int_index,
                 str_method=str_method,
@@ -2138,6 +2140,7 @@ class AiRouterCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AIStructuredOutputResult:
         str_route_id: str = uuid.uuid4().hex
         dict_options, str_route, str_floor, str_ceiling = self._strip_route_option(
@@ -2167,6 +2170,7 @@ class AiRouterCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 int_index=int_index,
                 str_method=str_method,
@@ -2193,6 +2197,7 @@ class AiRouterCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AITurnResult:
         str_route_id: str = uuid.uuid4().hex
         dict_options, str_route, str_floor, str_ceiling = self._strip_route_option(
@@ -2221,6 +2226,7 @@ class AiRouterCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 int_index=int_index,
                 str_method=str_method,
@@ -2247,6 +2253,7 @@ class AiRouterCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AITurnResult:
         str_route_id: str = uuid.uuid4().hex
         dict_options, str_route, str_floor, str_ceiling = self._strip_route_option(
@@ -2275,6 +2282,7 @@ class AiRouterCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 int_index=int_index,
                 str_method=str_method,
@@ -2300,6 +2308,7 @@ class AiRouterCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> Iterator[AIConversationStreamEvent]:
         """
         Classifies once, then streams the turn from the chosen tier;
@@ -2324,6 +2333,7 @@ class AiRouterCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                     str_route=str_route,
                     str_floor=str_floor,
                     str_ceiling=str_ceiling,
@@ -2347,6 +2357,7 @@ class AiRouterCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None,
         provider_options: dict[str, Any] | None,
         prompt_cache: AIPromptCacheHint | None,
+        temperature: float | None = None,
         str_route: str | None,
         str_floor: str | None,
         str_ceiling: str | None,
@@ -2396,6 +2407,7 @@ class AiRouterCompletions(AIBaseCompletions):
                             request_timeout_seconds=request_timeout_seconds,
                             provider_options=provider_options,
                             prompt_cache=prompt_cache,
+                            temperature=temperature,
                         )
                     )
                     first: AIConversationStreamEvent = next(iterator)

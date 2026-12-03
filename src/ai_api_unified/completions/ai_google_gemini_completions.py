@@ -68,7 +68,11 @@ from ..ai_base import (
     normalize_retry_policy,
     resolve_retry_policy,
 )
-from ..thinking import AIThinkingLevel, gemini_thinking_config
+from ..thinking import (
+    THINKING_TEXT_REQUESTED,
+    AIThinkingLevel,
+    gemini_thinking_config,
+)
 from ..ai_provider_exceptions import (
     AiFallbackReason,
     AiProviderRequestError,
@@ -945,10 +949,14 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         if level is None:
             # Early return: no thinking control on this model.
             return {}
+        dict_thinking: dict[str, Any] = dict(
+            gemini_thinking_config(self.completions_model, level)
+        )
+        if THINKING_TEXT_REQUESTED.get() and level != AIThinkingLevel.OFF:
+            # Thought summaries come back only when asked for.
+            dict_thinking["include_thoughts"] = True
         # Normal return with the provider config for the level.
-        return {
-            "thinking_config": gemini_thinking_config(self.completions_model, level)
-        }
+        return {"thinking_config": dict_thinking}
 
     def _build_config(
         self,
@@ -1332,6 +1340,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         the function name; build_tool_result_message expects that name back.
         """
         list_text_parts: list[str] = []
+        list_thinking_parts: list[str] = []
         list_tool_calls: list[AIToolCall] = []
         list_raw_parts: list[dict[str, Any]] = []
         candidates = getattr(response, "candidates", None) or []
@@ -1351,6 +1360,11 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 )
                 continue
             str_part_text: Any = getattr(part, "text", None)
+            if getattr(part, "thought", None) is True:
+                # A thought summary, never part of the answer text.
+                if isinstance(str_part_text, str) and str_part_text:
+                    list_thinking_parts.append(str_part_text)
+                continue
             if str_part_text:
                 list_text_parts.append(str_part_text)
         str_finish_reason: str | None = self._extract_gemini_finish_reason(response)
@@ -1362,6 +1376,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
+            thinking_text="\n\n".join(list_thinking_parts) or None,
             tool_calls=list_tool_calls,
             finish_reason=finish_reason,
             raw_content=list_raw_parts,
@@ -1513,6 +1528,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 timeout=int(request_timeout_seconds * 1000)
             )
         dict_config_kwargs.update(self._thinking_config_kwargs())
+        dict_config_kwargs.update(self._temperature_request_kwargs())
         dict_config_kwargs.update(dict_merge_options)
         # Normal return with the conversation config kwargs.
         return dict_config_kwargs
@@ -1781,6 +1797,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 timeout=int(request_timeout_seconds * 1000)
             )
         dict_config_kwargs.update(self._thinking_config_kwargs())
+        dict_config_kwargs.update(self._temperature_request_kwargs())
         dict_config_kwargs.update(dict_merge_options)
         # Normal return with contents and config kwargs.
         return list_contents, dict_config_kwargs
