@@ -1914,57 +1914,74 @@ class AiFallbackCompletions(AIBaseCompletions):
                 set_failed_accounts=set_failed_accounts,
                 str_family=str_family,
             ):
-                try:
-                    iterator: Iterator[AIConversationStreamEvent] = (
-                        client.send_conversation_streaming(
-                            system_prompt,
-                            messages,
-                            tools=tools,
-                            tool_choice=tool_choice,
-                            max_response_tokens=max_response_tokens,
-                            request_timeout_seconds=request_timeout_seconds,
-                            provider_options=provider_options,
-                            prompt_cache=prompt_cache,
-                            temperature=temperature,
+                # The candidate's index tags its calls for the stream's whole
+                # life, as on blocking calls. This generator runs in its own
+                # copied context (iterate_in_copied_context), so the scope
+                # never shows in the caller's between events.
+                with candidate_index_scope(int_index):
+                    try:
+                        iterator: Iterator[AIConversationStreamEvent] = (
+                            client.send_conversation_streaming(
+                                system_prompt,
+                                messages,
+                                tools=tools,
+                                tool_choice=tool_choice,
+                                max_response_tokens=max_response_tokens,
+                                request_timeout_seconds=request_timeout_seconds,
+                                provider_options=provider_options,
+                                prompt_cache=prompt_cache,
+                                temperature=temperature,
+                            )
                         )
-                    )
-                    first: AIConversationStreamEvent = next(iterator)
-                except StopIteration:
+                        first: AIConversationStreamEvent = next(iterator)
+                    except StopIteration:
+                        self._mark_served(int_index)
+                        self._last_route_index = int_index
+                        # Early return: the candidate served an empty stream.
+                        return
+                    except Exception as exception:
+                        error: AiProviderRequestError | None = self._typed_error(
+                            client, exception
+                        )
+                        if error is None:
+                            raise
+                        if not self._should_continue(
+                            error,
+                            int_index=int_index,
+                            bool_is_last=bool_is_last,
+                            str_operation=str_operation,
+                            set_failed_accounts=set_failed_accounts,
+                            int_next=int_next,
+                        ):
+                            # A later candidate's history rejection does not
+                            # hide the failure that moved the call.
+                            raised: AiProviderRequestError = self._first_failure(
+                                error, last_error, int_index, str_operation, str_family
+                            )
+                            if raised is error and error is exception:
+                                # Bare re-raise keeps the engine's own cause chain.
+                                raise
+                            raise raised from exception
+                        if last_error is None:
+                            int_failed_from = int_index
+                        last_error = error
+                        continue
+                    if last_error is not None:
+                        self._log_served_by_fallback(
+                            int_index, int_failed_from, str_operation, last_error
+                        )
                     self._mark_served(int_index)
-                    self._last_route_index = int_index
-                    # Early return: the candidate served an empty stream.
+                    # Loop over the serving candidate's events, stamping the turn.
+                    for event in _chain_first(first, iterator):
+                        if event.turn is not None:
+                            event = event.model_copy(
+                                update={
+                                    "turn": self._stamp_route(event.turn, int_index)
+                                }
+                            )
+                        yield event
+                    # Early return: the stream completed on this candidate.
                     return
-                except Exception as exception:
-                    error: AiProviderRequestError | None = self._typed_error(
-                        client, exception
-                    )
-                    if error is None or not self._should_continue(
-                        error,
-                        int_index=int_index,
-                        bool_is_last=bool_is_last,
-                        str_operation=str_operation,
-                        set_failed_accounts=set_failed_accounts,
-                        int_next=int_next,
-                    ):
-                        raise error if error is not None else exception
-                    if last_error is None:
-                        int_failed_from = int_index
-                    last_error = error
-                    continue
-                if last_error is not None:
-                    self._log_served_by_fallback(
-                        int_index, int_failed_from, str_operation, last_error
-                    )
-                self._mark_served(int_index)
-                # Loop over the serving candidate's events, stamping the turn.
-                for event in _chain_first(first, iterator):
-                    if event.turn is not None:
-                        event = event.model_copy(
-                            update={"turn": self._stamp_route(event.turn, int_index)}
-                        )
-                    yield event
-                # Early return: the stream completed on this candidate.
-                return
         # Normal exit: every later candidate was skipped after a failure.
         raise self._exhausted(last_error, int_start, str_operation)
 

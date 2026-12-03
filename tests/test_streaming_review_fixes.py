@@ -52,6 +52,7 @@ def _text_events(text: str = "Hello") -> list[SimpleNamespace]:
             delta=_ns(stop_reason="end_turn"),
             usage=_ns(output_tokens=3),
         ),
+        _ns(type="message_stop"),
     ]
 
 
@@ -188,23 +189,6 @@ def test_abandoned_stream_is_closed() -> None:
 
 
 # ── Finding 6: input guardrail flags on the streamed turn ───────────────────
-
-
-def test_streamed_turn_carries_input_flags() -> None:
-    from ai_api_unified import AIConversationStreamEvent, AIFinishReason, AITurnResult
-    from ai_api_unified.middleware.response_cache import _flag_streamed_turn
-
-    events = [
-        AIConversationStreamEvent(text="a"),
-        AIConversationStreamEvent(
-            turn=AITurnResult(text="a", finish_reason=AIFinishReason.COMPLETE)
-        ),
-    ]
-    out = list(_flag_streamed_turn(iter(events), ["prompt_injection"], ["call_1"]))
-    assert out[0].text == "a"
-    assert out[1].turn is not None
-    assert out[1].turn.guardrail_flags == ["prompt_injection"]
-    assert out[1].turn.guardrail_flagged_tool_calls == ["call_1"]
 
 
 # ── Finding 3: OpenAI reasoning detection ───────────────────────────────────
@@ -558,3 +542,25 @@ def test_cancelling_an_async_stream_closes_a_stalled_provider_stream() -> None:
     assert seen == ["first"]
     assert closed == [True]
     assert time.monotonic() - float_start < 5
+
+
+def test_the_stream_interrupter_shuts_the_socket_down() -> None:
+    import socket
+
+    from ai_api_unified.ai_base import stream_interrupter
+
+    # Closing the response from another thread does not wake a blocked read;
+    # shutting the socket down does.
+    sock = Mock()
+    network_stream = Mock()
+    network_stream.get_extra_info.side_effect = lambda key: (
+        sock if key == "socket" else None
+    )
+    sdk_stream = _ns(response=_ns(extensions={"network_stream": network_stream}))
+    interrupt = stream_interrupter(sdk_stream)
+    assert interrupt is not None
+    interrupt()
+    sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+    # A stream with no socket to reach gets no interrupter.
+    assert stream_interrupter(_ns(response=_ns(extensions={}))) is None
+    assert stream_interrupter(object()) is None

@@ -785,27 +785,50 @@ def _stamp_flags(client: Any, result: Any) -> Any:
     return result
 
 
-def _flag_streamed_turn(
-    stream: Any, list_flags: list[str], list_tool_ids: list[str]
-) -> Any:
-    """Stamps a streamed conversation's input flags on its finished turn."""
-    # Loop over the stream's events, stamping the last one's turn.
-    for event in stream:
-        turn: Any = getattr(event, "turn", None)
-        if turn is not None:
-            dict_update: dict[str, Any] = {}
-            if list_flags:
-                dict_update["guardrail_flags"] = list(
-                    dict.fromkeys([*turn.guardrail_flags, *list_flags])
-                )
-            if list_tool_ids:
-                dict_update["guardrail_flagged_tool_calls"] = list(
-                    dict.fromkeys([*turn.guardrail_flagged_tool_calls, *list_tool_ids])
-                )
-            event = event.model_copy(
-                update={"turn": turn.model_copy(update=dict_update)}
-            )
-        yield event
+def _guarded_conversation_stream(
+    client: Any, str_method: str, dict_args: dict[str, Any], stream: Any
+) -> Iterator[Any]:
+    """
+    Runs a streamed conversation turn inside one guard: the input checks
+    run at the first event, before the provider stream opens (the stream
+    is lazy), and their classifier calls, the turn's provider calls, and
+    the input flags all belong to one request. The finished turn is
+    stamped with the flags and the whole request's cost, as a blocking
+    turn is; output checks do not run on a stream.
+
+    The cache flag is set for the guard's life, as the blocking envelope
+    sets it, so a classifier call a check makes is not cached or guarded
+    again. Run through iterate_in_copied_context, so none of this shows in
+    the caller's context between events.
+    """
+    bool_turn_seen: bool = False
+    RESPONSE_CACHE_ACTIVE.set(True)
+    try:
+        with guard_input(str_method, dict_args, client) as list_flags:
+            _note_flags(client, list_flags)
+            # Loop over the stream's events, stamping the finished turn.
+            for event in stream:
+                if getattr(event, "turn", None) is not None:
+                    event = event.model_copy(
+                        update={
+                            "turn": guard_output(
+                                str_method, event.turn, list_flags, bool_check=False
+                            )
+                        }
+                    )
+                    bool_turn_seen = True
+                try:
+                    yield event
+                except GeneratorExit:
+                    if not bool_turn_seen:
+                        raise
+                    # Early exit: the caller stopped at the finished turn,
+                    # so the request closes as served.
+                    break
+    finally:
+        close: Any = getattr(stream, "close", None)
+        if callable(close):
+            close()
 
 
 def guarded_stream(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -817,18 +840,22 @@ def guarded_stream(func: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(func)
     def _wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         dict_args: dict[str, Any] = _bound_args(func, (self, *args), kwargs)
+        if func.__name__ == "send_conversation_streaming":
+            from ..ai_base import iterate_in_copied_context
+
+            # The request is validated now; the checks and the provider call
+            # run when the caller takes the first event.
+            stream: Any = func(self, *args, **kwargs)
+            # Normal return with the guarded event stream, isolated from the
+            # caller's context.
+            return iterate_in_copied_context(
+                lambda: _guarded_conversation_stream(
+                    self, func.__name__, dict_args, stream
+                )
+            )
         with guard_input(func.__name__, dict_args, self) as list_flags:
             _note_flags(self, list_flags)
             stream: Any = func(self, *args, **kwargs)
-        if func.__name__ == "send_conversation_streaming" and (
-            list(list_flags) or tuple(getattr(list_flags, "tool_call_ids", ()) or ())
-        ):
-            # Normal return with a stream whose finished turn carries the flags.
-            return _flag_streamed_turn(
-                stream,
-                list(list_flags),
-                list(getattr(list_flags, "tool_call_ids", ()) or ()),
-            )
         # Normal return with the provider's stream, opened under the flags.
         return stream
 

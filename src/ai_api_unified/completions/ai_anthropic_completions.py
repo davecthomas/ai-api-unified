@@ -33,6 +33,7 @@ from pydantic import ValidationError
 from ..ai_anthropic_base import AIAnthropicBase
 from ..ai_base import (
     register_stream_closer,
+    stream_interrupter,
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
@@ -1671,10 +1672,11 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             except Exception as exception:
                 self._raise_request_error(exception)
                 raise
-            close_stream: Any = getattr(stream, "close", None)
-            if callable(close_stream):
-                # A cancelled async consumer closes it while this thread waits.
-                register_stream_closer(close_stream)
+            interrupt: Any = stream_interrupter(stream)
+            if interrupt is not None:
+                # A cancelled async consumer wakes this thread's blocked read;
+                # the finally below then closes the stream on this thread.
+                register_stream_closer(interrupt)
             try:
                 # Loop over Messages stream events so callers see each piece as it arrives.
                 for event in stream:
@@ -1692,6 +1694,15 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                         close()
                     except Exception:
                         pass
+            if not accumulator.bool_message_stop:
+                # The connection ended early: without message_stop the turn
+                # (its stop reason, its last blocks) cannot be trusted.
+                raise AiProviderRequestError(
+                    "Claude's stream ended before message_stop (stop_reason "
+                    f"{accumulator.stop_reason!r}); the turn is incomplete.",
+                    provider_engine="claude",
+                    fallback_reason=None,
+                )
             accumulator.bool_completed = True
 
         def _build_summary(provider_elapsed_ms: float) -> AiApiCallResultSummaryModel:
@@ -2722,6 +2733,8 @@ class _MessageStreamAccumulator:
         self.output_tokens: int | None = None
         self.int_chunk_count: int = 0
         self.bool_completed: bool = False
+        # True once the provider's terminal event (message_stop) arrived.
+        self.bool_message_stop: bool = False
         # Tool calls whose streamed input did not parse as a JSON object,
         # as (name, id). A turn with any is refused, never handed over with
         # empty arguments.
@@ -2822,6 +2835,8 @@ class _MessageStreamAccumulator:
             )
             if isinstance(int_output, int):
                 self.output_tokens = int_output
+        elif str_type == "message_stop":
+            self.bool_message_stop = True
         # Normal return: this event carries nothing for the caller.
         return None
 

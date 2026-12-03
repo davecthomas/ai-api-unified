@@ -489,3 +489,59 @@ class TestAnthropicStream:
             "thinking": "Reasoning.",
             "signature": "s1",
         }
+
+
+def test_a_claude_stream_cut_off_before_message_stop_is_refused() -> None:
+    # The connection drops after the text: no message_stop, so no turn.
+    client = _anthropic_client()
+    client.client.messages.create.return_value = iter(_tool_turn_events()[:10])
+    events: list[Any] = []
+    with pytest.raises(AiProviderRequestError, match="message_stop"):
+        for event in client.send_conversation_streaming(
+            "s", MESSAGES, tools=[_weather_tool()]
+        ):
+            events.append(event)
+    assert [e.text for e in events if e.text] == ["It is ", "sunny."]
+    assert all(e.turn is None for e in events)
+
+
+def test_chain_stream_raises_the_first_failure_when_the_sibling_rejects_history() -> (
+    None
+):
+    # A Messages-shaped history binds the call to one family. The sibling's
+    # 400 rejecting it must not hide the 503 that moved the call.
+    first = _err(503)
+    rejection = AiProviderRequestError(
+        "rejected", status_code=400, fallback_reason=None
+    )
+    history: list[dict[str, Any]] = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": [{"type": "text", "text": "x"}]},
+        {"role": "user", "content": "more"},
+    ]
+    chain = _chain(_TurnEngine("p", fail=first), _TurnEngine("s", fail=rejection))
+    with pytest.raises(AiProviderRequestError) as raised:
+        _collect(chain.send_conversation_streaming("s", history))
+    assert raised.value is first
+    assert raised.value.__cause__ is rejection
+
+
+def test_chain_stream_tags_each_try_with_its_chain_position() -> None:
+    from ai_api_unified.completions.ai_fallback_completions import (
+        TAG_CANDIDATE_INDEX,
+    )
+    from ai_api_unified.middleware.observability_runtime import (
+        get_observability_context,
+    )
+
+    seen: list[str | None] = []
+
+    class _Tagged(_TurnEngine):
+        def _send_conversation_provider(self, **kwargs: Any) -> AITurnResult:
+            seen.append(get_observability_context().tags.get(TAG_CANDIDATE_INDEX))
+            return super()._send_conversation_provider(**kwargs)
+
+    chain = _chain(_Tagged("p", fail=_err()), _Tagged("b"))
+    _collect(chain.send_conversation_streaming("s", MESSAGES))
+    assert seen == ["0", "1"]
+    assert TAG_CANDIDATE_INDEX not in get_observability_context().tags

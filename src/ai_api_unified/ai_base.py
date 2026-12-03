@@ -12,6 +12,7 @@ import logging
 import math
 import mimetypes
 import re
+import socket
 import tempfile
 import time
 import urllib.parse
@@ -3260,12 +3261,47 @@ FLOAT_STREAM_CANCEL_WAIT_SECONDS: float = 5.0
 
 def register_stream_closer(close: Callable[[], Any]) -> None:
     """
-    Lets a cancelled async consumer close a provider stream this thread is
-    reading. A no-op outside aiter_in_thread.
+    Lets a cancelled async consumer interrupt a provider stream this thread
+    is reading. A no-op outside aiter_in_thread.
     """
     list_closers: list[Callable[[], Any]] | None = STREAM_CLOSERS.get()
     if list_closers is not None:
         list_closers.append(close)
+
+
+def stream_interrupter(sdk_stream: Any) -> Callable[[], None] | None:
+    """
+    A callable that wakes a thread blocked reading an SDK stream, or None
+    when the stream exposes no socket.
+
+    Closing the HTTP response from another thread does not wake a blocked
+    read (it can leave it waiting for good), so this shuts the socket down
+    instead, through httpx's documented `network_stream` extension. The
+    reading thread then fails its read and closes the stream itself.
+
+    Args:
+        sdk_stream: A provider SDK stream with an httpx `response`.
+
+    Returns:
+        The interrupter, or None.
+    """
+    response: Any = getattr(sdk_stream, "response", None)
+    extensions: Any = getattr(response, "extensions", None)
+    network_stream: Any = (
+        extensions.get("network_stream") if isinstance(extensions, dict) else None
+    )
+    get_extra_info: Any = getattr(network_stream, "get_extra_info", None)
+    if not callable(get_extra_info):
+        # Early return: no socket to reach.
+        return None
+
+    def _interrupt() -> None:
+        sock: Any = get_extra_info("socket")
+        if sock is not None:
+            sock.shutdown(socket.SHUT_RDWR)
+
+    # Normal return with the interrupter.
+    return _interrupt
 
 
 async def aiter_in_thread(iterator: Iterator[Any]) -> AsyncIterator[Any]:
@@ -6628,8 +6664,7 @@ class AIBaseCompletions(AIBase):
         engine, fallback chain, and router supports it, with the same
         failover, metering, and logging.
         """
-        # Loop over the blocking stream's events as they arrive.
-        async for event in aiter_in_thread(
+        events: AsyncIterator[AIConversationStreamEvent] = aiter_in_thread(
             self.send_conversation_streaming(
                 system_prompt,
                 messages,
@@ -6641,8 +6676,15 @@ class AIBaseCompletions(AIBase):
                 prompt_cache=prompt_cache,
                 temperature=temperature,
             )
-        ):
-            yield event
+        )
+        try:
+            # Loop over the blocking stream's events as they arrive.
+            async for event in events:
+                yield event
+        finally:
+            # Closed now, not when collected, so a caller that stops early
+            # releases the provider stream at once.
+            await events.aclose()  # type: ignore[attr-defined]
 
     @staticmethod
     def _stream_provider_options(

@@ -8,6 +8,7 @@ through a fallback chain.
 """
 
 import os
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -138,7 +139,10 @@ class TestAnthropic:
 
     def test_streamed_turn_records_temperature(self) -> None:
         client = _claude("claude-opus-4-8")
-        client.client.messages.create.return_value = iter([])
+        # The smallest complete stream: only the terminal event.
+        client.client.messages.create.return_value = iter(
+            [SimpleNamespace(type="message_stop")]
+        )
         events = list(
             client.send_conversation_streaming("s", MESSAGES, temperature=0.3)
         )

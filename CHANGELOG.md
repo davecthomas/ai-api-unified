@@ -59,9 +59,12 @@ version lives in `pyproject.toml` (see the README release section).
   `max_response_tokens`) or is not a JSON object raises
   `AiProviderRequestError` naming the tool call, after the call is metered.
   It is never handed over with empty arguments.
-- Cancelling `asend_conversation_streaming` closes a stalled `claude`
-  stream's connection at once, and cleanup waits for the worker thread at
-  most 5 seconds (`register_stream_closer`).
+- Cancelling or closing `asend_conversation_streaming` interrupts a
+  `claude` stream's read at once, even while the provider is stalled: the
+  socket is shut down (closing the response from another thread would not
+  wake the read), and the worker thread closes the stream. Cleanup waits for
+  the worker at most 5 seconds. Closing the async stream also closes the
+  thread adapter at once, not when it is garbage collected.
 - An invalid `temperature` is refused before any per-call thinking,
   include_thinking, or purpose setting is applied, so none leaks into later
   calls.
@@ -74,6 +77,18 @@ version lives in `pyproject.toml` (see the README release section).
   Opus 5.5) directly and on Bedrock, on Gemini with the caller's own
   `thinking_config`, and on OpenAI Responses with the caller's own
   `reasoning`, without overriding an explicit setting.
+- A `claude` stream that ends before `message_stop` raises
+  `AiProviderRequestError` instead of handing over a turn whose end is
+  unknown.
+- A streamed turn and its input guardrail checks are one request: the
+  checks run when the caller takes the first event (before the provider
+  stream opens), their classifier calls are in the turn's `cost`, and the
+  turn carries the input flags. A check's classifier call is not cached or
+  guarded again. This replaces the earlier limit, where check calls on a
+  stream were metered as their own request.
+- Fallback chain streams tag each try with its `candidate_index`, and a
+  sibling that rejects a family-bound history raises the failure that moved
+  the call, with the rejection as its cause, as blocking turns do.
 
 ## 3.45.0
 

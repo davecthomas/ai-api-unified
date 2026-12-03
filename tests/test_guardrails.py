@@ -658,3 +658,48 @@ class TestCallerKeys:
             assert _REAL_OPENAI_KEY_PRESENT() is True
         finally:
             gr._CALL_CREDENTIALS.reset(token)
+
+
+class TestStreamedTurn:
+    """A streamed turn and its input checks are one guarded request."""
+
+    def test_check_costs_and_flags_ride_on_the_streamed_turn(
+        self, guardrails_on: Any
+    ) -> None:
+        from tests.test_request_cost import CLASSIFIER_COST
+
+        guardrails_on(
+            {
+                "harmful_content": {"enabled": False},
+                "prompt_injection": {"threshold": 0.5, "action": "flag"},
+            }
+        )
+        judge = _PricedJudge({"override": 0.9})
+        set_guardrail_classifier(judge)
+        stream = _TemplateEngine("t").send_conversation_streaming("sys", MESSAGES)
+        # The checks run when the caller takes the first event.
+        assert judge.calls == []
+        events = list(stream)
+        turn = events[-1].turn
+        assert turn is not None
+        assert turn.guardrail_flags == ["prompt_injection"]
+        assert turn.cost.classifier_usd == CLASSIFIER_COST
+        # The check's classifier call is not cached or guarded again.
+        assert len(judge.calls) == 1
+        # Nothing the guard set is left in the caller's context.
+        assert gr._CALL_CREDENTIALS.get() is None
+
+    def test_a_blocked_streamed_turn_raises_before_the_provider(
+        self, guardrails_on: Any
+    ) -> None:
+        guardrails_on(
+            {
+                "harmful_content": {"enabled": False},
+                "prompt_injection": {"threshold": 0.5},
+            }
+        )
+        set_guardrail_classifier(_Judge({"override": 0.9}))
+        engine = _TemplateEngine("t")
+        with pytest.raises(AiGuardrailBlockedError):
+            list(engine.send_conversation_streaming("sys", MESSAGES))
+        assert engine.calls == []
