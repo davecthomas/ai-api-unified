@@ -828,6 +828,10 @@ class AIFactory:
     @staticmethod
     def get_route_classifier(
         router: AIRouterConfig | None = None,
+        *,
+        config: AIModelsConfig | Mapping[str, Any] | str | None = None,
+        api_keys: Mapping[str, Any] | None = None,
+        credential_id: str | None = None,
     ) -> AiRouteClassifier:
         """
         Builds a router that only classifies: it picks a request's tier and
@@ -843,17 +847,33 @@ class AIFactory:
         allow/deny policy denies is left out, so every request routes to
         default_tier.
 
+        With `api_keys`, the main classifier and every classifier fallback
+        are built with the caller's keys and never read one from the
+        environment, as in get_ai_completions_client. A main classifier
+        whose provider has no key leaves the router on default_tier; a
+        fallback without one is left out with a warning.
+
         Args:
-            router: The router config; defaults to `router` in models.json
-                (or the COMPLETIONS_ROUTER_CONFIG setting).
+            router: The router config; defaults to `router` in the call's
+                document, else models.json (or COMPLETIONS_ROUTER_CONFIG).
+            config: Optional models document for this call alone, as for
+                get_ai_completions_client.
+            api_keys: Optional provider keys for this call alone; requires
+                `credential_id`. See ai_credentials.py.
+            credential_id: Non-secret label for the keys.
 
         Returns:
             AiRouteClassifier: The classify-only router.
 
         Raises:
-            ValueError: No router is configured, or it names no default_tier.
+            ValueError: No router is configured, it names no default_tier,
+                or `api_keys` came without a `credential_id`.
         """
-        env_settings: EnvSettings = EnvSettings()
+        credentials: AICredentials | None
+        env_settings: EnvSettings
+        credentials, env_settings, _ = AIFactory._resolve_call(
+            config, api_keys, credential_id
+        )
         router_config: AIRouterConfig | None = AIFactory._resolve_router_config(
             env_settings=env_settings, router=router
         )
@@ -880,8 +900,7 @@ class AIFactory:
             classifier, str_unavailable = AIFactory._resolve_router_classifier(
                 env_settings=env_settings, router_config=router_config
             )
-        # Normal return with the classify-only router.
-        return AiRouteClassifier(
+        route_classifier: AiRouteClassifier = AiRouteClassifier(
             config=router_config,
             classifier=classifier,
             classifier_fallbacks=AIFactory._build_classifier_fallbacks(
@@ -900,6 +919,10 @@ class AIFactory:
             ),
             config_version=AIFactory._resolve_config_version(env_settings),
         )
+        if credentials is not None:
+            route_classifier.credential_id = credentials.credential_id
+        # Normal return with the classify-only router.
+        return route_classifier
 
     _LIST_LAST_MODEL_CHECK: list[AiModelCheckResult] = []
 

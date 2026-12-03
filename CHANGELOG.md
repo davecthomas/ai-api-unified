@@ -4,6 +4,18 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 3.45.0
+
+### Added
+
+- `AIFactory.get_route_classifier` takes `config`, `api_keys`, and
+  `credential_id`, as `get_ai_completions_client` does. The main classifier
+  (TypeSafe's Jev included) and the classifier fallbacks are built on the
+  caller's keys and never read the environment's. A fallback whose provider
+  has no key is left out with a warning; a main classifier without one
+  routes every request to `default_tier`. The classify-only router carries
+  the `credential_id`.
+
 ## 3.44.0
 
 ### Changed

@@ -1,4 +1,4 @@
-# ai-api-unified 3.44.0
+# ai-api-unified 3.45.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -2242,6 +2242,13 @@ for candidate in decision.candidates:
   candidates and runs each as a coding run.
 - The classifier is resolved as for `get_ai_completions_client`, and a
   classifier the allow/deny lists deny is left out.
+- **Per-caller keys** (from 3.45.0): `get_route_classifier(router=...,
+  api_keys={...}, credential_id="user-42:v3")`, and optionally `config=`,
+  build the main classifier and every classifier fallback on the caller's
+  keys, never the environment's (see
+  [Per-caller keys and documents](#per-caller-keys-and-documents)). A
+  fallback whose provider has no key is left out with a warning; a main
+  classifier without one leaves every request on `default_tier`.
 - There is no default chain, so the config must name `default_tier`, and
   `route: "default"` raises.
 
