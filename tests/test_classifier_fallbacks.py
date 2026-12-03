@@ -555,6 +555,84 @@ class TestFactory:
             )
         assert constructor.call_args.kwargs["classifier_fallbacks"] == ["sentinel"]
 
+    def test_the_route_classifier_runs_on_the_callers_keys(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        config = AIRouterConfig(
+            tiers=self._harness().tiers,
+            default_tier="standard",
+            classifier=AIRouterClassifierConfig(
+                engine="jev",
+                fallbacks=[
+                    AIRouterClassifierFallback(engine=CLAUDE, model="claude-haiku-5-5"),
+                    AIRouterClassifierFallback(engine=GEMINI, model="gemini-3.8-flash"),
+                ],
+            ),
+        )
+        real_build: Any = AIFactory._build_classifier_client
+        list_keys: list[tuple[str, Any]] = []
+
+        def build(**kwargs: Any) -> AIBaseClassifier:
+            str_engine: str = kwargs["classifier_engine"]
+            credentials: Any = kwargs["env_settings"].call_credentials
+            list_keys.append((str_engine, credentials.key_for_engine(str_engine)))
+            if str_engine == CLAUDE:
+                # No anthropic key: the real build refuses it.
+                return real_build(**kwargs)
+            return _named(_FakeClassifier("complex"), f"{str_engine}-model")
+
+        with (
+            patch.object(
+                AIFactory,
+                "get_ai_classifier_client",
+                side_effect=AssertionError("built on the process's keys"),
+            ),
+            patch.object(AIFactory, "_build_classifier_client", side_effect=build),
+            caplog.at_level(logging.WARNING),
+        ):
+            classifier = AIFactory.get_route_classifier(
+                router=config,
+                api_keys={"typesafe": "ts-user", "google": "g-user"},
+                credential_id="user-1:v1",
+            )
+        assert list_keys == [
+            ("jev", "ts-user"),
+            (CLAUDE, None),
+            (GEMINI, "g-user"),
+        ]
+        assert classifier.classifiers == [
+            "jev:jev-model",
+            "google-gemini:google-gemini-model",
+        ]
+        assert classifier.credential_id == "user-1:v1"
+        assert any(
+            "claude:claude-haiku-5-5 is unavailable" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_a_main_classifier_without_a_caller_key_routes_to_the_default(
+        self,
+    ) -> None:
+        with patch.object(
+            AIFactory,
+            "get_ai_classifier_client",
+            side_effect=AssertionError("built on the process's keys"),
+        ):
+            classifier = AIFactory.get_route_classifier(
+                router=self._harness(),
+                api_keys={"typesafe": "ts-user"},
+                credential_id="user-1",
+            )
+        decision = classifier.classify_route(STR_TASK)
+        assert decision.tier == "standard"
+        assert decision.classifier is None
+
+    def test_api_keys_need_a_credential_id(self) -> None:
+        with pytest.raises(ValueError):
+            AIFactory.get_route_classifier(
+                router=self._harness(), api_keys={"typesafe": "ts-user"}
+            )
+
     def _build_all(self, config: AIRouterConfig, **env: str) -> AiRouteClassifier:
         main = _named(_FakeClassifier("standard"), "gpt-6-luna")
         main.PROVIDER_ENGINE_TOKEN = OPENAI  # type: ignore[attr-defined]
