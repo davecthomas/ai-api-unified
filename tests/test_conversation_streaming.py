@@ -414,6 +414,50 @@ class TestAnthropicStream:
         assert events[-1].turn is not None
         assert events[-1].turn.tool_calls[0].input == {"city": "Paris"}
 
+    def test_a_tool_call_cut_off_by_max_tokens_is_refused(self) -> None:
+        # The input stops mid-JSON and the turn ends on max_tokens: the
+        # caller must never get get_weather with empty arguments.
+        list_events = _tool_turn_events()
+        # Event 11 carries '{"city": '; the rest of the input never comes.
+        list_events[12] = _ns(type="content_block_stop", index=2)
+        list_events[13] = _ns(
+            type="message_delta",
+            delta=_ns(stop_reason="max_tokens"),
+            usage=_ns(output_tokens=42),
+        )
+        list_events[14] = _ns(type="message_stop")
+        client = _anthropic_client()
+        client.client.messages.create.return_value = iter(list_events[:15])
+        events: list[Any] = []
+        with pytest.raises(AiProviderRequestError) as raised:
+            for event in client.send_conversation_streaming(
+                "s", MESSAGES, tools=[_weather_tool()]
+            ):
+                events.append(event)
+        assert "get_weather (toolu_1)" in str(raised.value)
+        assert "max_response_tokens" in str(raised.value)
+        assert raised.value.fallback_reason is None
+        # The text already streamed; no turn was handed over.
+        assert [e.text for e in events if e.text] == ["It is ", "sunny."]
+        assert all(e.turn is None for e in events)
+
+    def test_a_tool_call_with_malformed_input_is_refused(self) -> None:
+        list_events = _tool_turn_events()
+        list_events[12] = _ns(
+            type="content_block_delta",
+            index=2,
+            delta=_ns(type="input_json_delta", partial_json='"Paris"]'),
+        )
+        client = _anthropic_client()
+        client.client.messages.create.return_value = iter(list_events)
+        with pytest.raises(AiProviderRequestError) as raised:
+            _collect(
+                client.send_conversation_streaming(
+                    "s", MESSAGES, tools=[_weather_tool()]
+                )
+            )
+        assert "stop_reason 'tool_use'" in str(raised.value)
+
     def test_open_error_is_typed(self) -> None:
         client = _anthropic_client()
         client.client.messages.create.side_effect = anthropic.APIConnectionError(

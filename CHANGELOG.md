@@ -55,6 +55,10 @@ version lives in `pyproject.toml` (see the README release section).
   A chain or router stream the caller stops at its finished turn is metered
   as served. Guardrail check calls on a stream are metered as their own
   request, as on `send_prompt_streaming`.
+- A streamed `claude` turn whose tool call input was cut off (the turn hit
+  `max_response_tokens`) or is not a JSON object raises
+  `AiProviderRequestError` naming the tool call, after the call is metered.
+  It is never handed over with empty arguments.
 
 ## 3.45.0
 

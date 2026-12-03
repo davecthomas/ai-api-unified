@@ -1696,6 +1696,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 callable_build_result_summary=_build_summary,
                 legacy_caller_id=self.user,
             )
+            # A tool call cut off mid-input is refused after metering, so
+            # the tokens are still counted.
+            accumulator.raise_if_incomplete()
             # The turn comes last, once the call above has been metered.
             yield AIConversationStreamEvent(
                 turn=self._build_turn_result(accumulator.response())
@@ -2701,6 +2704,10 @@ class _MessageStreamAccumulator:
         self.output_tokens: int | None = None
         self.int_chunk_count: int = 0
         self.bool_completed: bool = False
+        # Tool calls whose streamed input did not parse as a JSON object,
+        # as (name, id). A turn with any is refused, never handed over with
+        # empty arguments.
+        self.list_incomplete_tool_calls: list[tuple[str, str]] = []
 
     @staticmethod
     def _start_block(content_block: Any) -> dict[str, Any]:
@@ -2807,12 +2814,49 @@ class _MessageStreamAccumulator:
             # Early return: not a tool call with streamed input.
             return
         str_json: str = "".join(list_parts).strip()
+        parsed: Any
         try:
-            parsed: Any = json.loads(str_json) if str_json else {}
+            parsed = json.loads(str_json) if str_json else {}
         except json.JSONDecodeError:
+            parsed = None
+        dict_block: dict[str, Any] = self.list_blocks[int_index]
+        if not isinstance(parsed, dict):
+            # Cut off (max_tokens) or malformed: the arguments are unknown.
+            self.list_incomplete_tool_calls.append(
+                (str(dict_block.get("name") or ""), str(dict_block.get("id") or ""))
+            )
             parsed = {}
-        self.list_blocks[int_index]["input"] = (
-            parsed if isinstance(parsed, dict) else {}
+        dict_block["input"] = parsed
+
+    def raise_if_incomplete(self) -> None:
+        """
+        Refuses a finished stream whose tool call input was cut off or not
+        valid JSON. Handing it over with empty arguments would let a caller
+        run the tool on input the model never wrote.
+
+        Raises:
+            AiProviderRequestError: A tool call's input is incomplete.
+        """
+        # Loop over tool calls the stream never closed; each is judged too.
+        for int_index in list(self.dict_partial_json):
+            self._close_tool_input(int_index)
+        if not self.list_incomplete_tool_calls:
+            # Early return: every tool call parsed.
+            return
+        str_calls: str = ", ".join(
+            f"{str_name} ({str_id})"
+            for str_name, str_id in self.list_incomplete_tool_calls
+        )
+        str_hint: str = (
+            " The turn hit max_response_tokens; raise it and retry."
+            if self.stop_reason == "max_tokens"
+            else ""
+        )
+        raise AiProviderRequestError(
+            f"Claude's streamed tool call input is incomplete for {str_calls} "
+            f"(stop_reason {self.stop_reason!r}).{str_hint}",
+            provider_engine="claude",
+            fallback_reason=None,
         )
 
     def response(self) -> Any:
