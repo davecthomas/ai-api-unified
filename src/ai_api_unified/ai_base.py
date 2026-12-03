@@ -826,6 +826,7 @@ class AITemperatureResolution(BaseModel):
     Attributes:
         requested: The call's `temperature` argument.
         applied: The value sent to the provider; None when it was dropped.
+            With reason `provider_option`, the caller's own field's value.
         reason: Why they differ, when they do: `model_rejects_temperature`
             (the model takes only its default), `thinking_on` (the provider
             requires its default while the model thinks),
@@ -3245,6 +3246,28 @@ def iterate_in_copied_context(
             ctx.run(close)
 
 
+# Closers for the provider streams open under one aiter_in_thread call. An
+# engine registers its stream's close() when it opens one, so a cancelled
+# consumer can close the connection from the event loop while the worker
+# thread is blocked waiting for the provider's next event.
+STREAM_CLOSERS: ContextVar[list[Callable[[], Any]] | None] = ContextVar(
+    "ai_api_unified_stream_closers", default=None
+)
+# How long a cancelled consumer waits for the worker thread after closing
+# its streams; past it the worker is left to finish on its own.
+FLOAT_STREAM_CANCEL_WAIT_SECONDS: float = 5.0
+
+
+def register_stream_closer(close: Callable[[], Any]) -> None:
+    """
+    Lets a cancelled async consumer close a provider stream this thread is
+    reading. A no-op outside aiter_in_thread.
+    """
+    list_closers: list[Callable[[], Any]] | None = STREAM_CLOSERS.get()
+    if list_closers is not None:
+        list_closers.append(close)
+
+
 async def aiter_in_thread(iterator: Iterator[Any]) -> AsyncIterator[Any]:
     """
     Consumes a blocking iterator on one worker thread and yields its items
@@ -3253,7 +3276,10 @@ async def aiter_in_thread(iterator: Iterator[Any]) -> AsyncIterator[Any]:
     The whole iteration runs in one copied context, so a request cost scope
     or observability tags the iterator opens stay valid from its first item
     to its last. Stopping early (break, cancel) asks the worker to close the
-    iterator after its current item.
+    iterator after its current item, and closes any provider stream the
+    worker registered (register_stream_closer), so a worker blocked on a
+    stalled provider wakes up. Cleanup waits for the worker at most
+    FLOAT_STREAM_CANCEL_WAIT_SECONDS.
 
     Args:
         iterator: A blocking iterator, such as send_prompt_streaming's.
@@ -3282,9 +3308,10 @@ async def aiter_in_thread(iterator: Iterator[Any]) -> AsyncIterator[Any]:
         except BaseException as exception:
             loop.call_soon_threadsafe(queue.put_nowait, (True, exception))
 
-    future: asyncio.Future[None] = loop.run_in_executor(
-        None, contextvars.copy_context().run, _pump
-    )
+    list_closers: list[Callable[[], Any]] = []
+    ctx: contextvars.Context = contextvars.copy_context()
+    ctx.run(STREAM_CLOSERS.set, list_closers)
+    future: asyncio.Future[None] = loop.run_in_executor(None, ctx.run, _pump)
     try:
         # Loop over the worker's items until it reports the end.
         while True:
@@ -3296,7 +3323,20 @@ async def aiter_in_thread(iterator: Iterator[Any]) -> AsyncIterator[Any]:
             yield value
     finally:
         stop[0] = True
-        await future
+        if not future.done():
+            # Loop over the open provider streams, waking a blocked worker.
+            for close in list(list_closers):
+                try:
+                    close()
+                except Exception:
+                    pass
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(future), FLOAT_STREAM_CANCEL_WAIT_SECONDS
+                )
+            except (asyncio.TimeoutError, Exception):
+                # The worker ends on its own; its error belongs to no caller.
+                pass
 
 
 # True while an outer completions call owns the result envelope, so the
@@ -3880,7 +3920,11 @@ class AIBaseCompletions(AIBase):
         return result.model_copy(update={"temperature": resolution})
 
     def _temperature_request_kwargs(
-        self, *, str_reject_reason: str | None = None, bool_caller_set: bool = False
+        self,
+        *,
+        str_reject_reason: str | None = None,
+        bool_caller_set: bool = False,
+        caller_value: Any = None,
     ) -> dict[str, float]:
         """
         The provider's `temperature` field for this call, or nothing.
@@ -3888,16 +3932,23 @@ class AIBaseCompletions(AIBase):
         Engines call this after merging provider_options into a conversation
         or structured-output request, passing the reason when this request
         cannot take a temperature, and whether the caller already set the
-        provider's own field (which then wins).
+        provider's own field (which then wins), with that field's value so
+        the resolution records what was actually sent.
         """
         call: _TemperatureCall | None = TEMPERATURE_CALL.get()
         if call is None:
             # Early return: the call set no temperature.
             return {}
         if bool_caller_set:
+            float_sent: float | None = (
+                float(caller_value)
+                if isinstance(caller_value, (int, float))
+                and not isinstance(caller_value, bool)
+                else None
+            )
             call.resolution = AITemperatureResolution(
                 requested=call.requested,
-                applied=None,
+                applied=float_sent,
                 reason=TEMPERATURE_REASON_PROVIDER_OPTION,
             )
             # Early return: the caller's native field decides.
@@ -5686,6 +5737,8 @@ class AIBaseCompletions(AIBase):
                 max_response_tokens=max_response_tokens,
             )
         )
+        # Before any per-call context is set, so a bad value leaves none behind.
+        self._validated_temperature(temperature)
         provider_options, thinking_override = self._split_thinking_option(
             provider_options
         )
@@ -5922,6 +5975,8 @@ class AIBaseCompletions(AIBase):
             tool_choice=tool_choice,
         )
         list_messages: list[dict[str, Any]] = self._normalize_messages(messages) or []
+        # Before any per-call context is set, so a bad value leaves none behind.
+        self._validated_temperature(temperature)
         provider_options, thinking_override = self._split_thinking_option(
             provider_options
         )
@@ -6344,6 +6399,8 @@ class AIBaseCompletions(AIBase):
                 max_response_tokens=max_response_tokens,
             )
         )
+        # Before any per-call context is set, so a bad value leaves none behind.
+        self._validated_temperature(temperature)
         provider_options, thinking_override = self._split_thinking_option(
             provider_options
         )
@@ -6425,6 +6482,8 @@ class AIBaseCompletions(AIBase):
             tool_choice=tool_choice,
         )
         list_messages: list[dict[str, Any]] = self._normalize_messages(messages) or []
+        # Before any per-call context is set, so a bad value leaves none behind.
+        self._validated_temperature(temperature)
         provider_options, thinking_override = self._split_thinking_option(
             provider_options
         )

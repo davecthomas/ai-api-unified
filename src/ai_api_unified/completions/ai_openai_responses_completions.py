@@ -645,9 +645,32 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         dict_request_kwargs.update(self._thinking_request_kwargs())
         # provider_options merge last so callers can extend the raw request.
         dict_request_kwargs.update(dict_merge_options)
+        self._apply_reasoning_summary(dict_request_kwargs)
         apply_openai_temperature(self, dict_request_kwargs)
         # Normal return with the Responses-shaped conversation request.
         return dict_request_kwargs
+
+    @staticmethod
+    def _apply_reasoning_summary(dict_request_kwargs: dict[str, Any]) -> None:
+        """
+        Asks for a reasoning summary on a caller's own `reasoning` when the
+        call set include_thinking. Run after provider_options merge: the
+        caller's value replaces the library's, which carried the request.
+        Leaves an explicit summary, reasoning effort `none`, and the caller's
+        own dict unchanged (a copy is stored).
+        """
+        if not THINKING_TEXT_REQUESTED.get():
+            # Early return: the call did not ask for thinking text.
+            return
+        dict_reasoning: Any = dict_request_kwargs.get("reasoning")
+        if (
+            not isinstance(dict_reasoning, dict)
+            or "summary" in dict_reasoning
+            or dict_reasoning.get("effort") == "none"
+        ):
+            # Early return: no reasoning, the caller decided, or it is off.
+            return
+        dict_request_kwargs["reasoning"] = {**dict_reasoning, "summary": "auto"}
 
     def _sdk_option_method(self) -> tuple[Any, str] | None:
         """

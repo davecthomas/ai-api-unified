@@ -278,3 +278,95 @@ class TestBedrock:
         )
         assert turn.text == "Rayleigh scattering."
         assert turn.thinking_text == "Think about light."
+
+
+# ── Second review: include_thinking where the caller or model owns thinking ─
+
+
+class TestIncludeThinkingSecondReview:
+    def test_responses_adds_a_summary_to_the_callers_own_reasoning(self) -> None:
+        client = _responses_client("gpt-5.6-luna")
+        client.client.responses.create.return_value = _responses_result([])
+        dict_reasoning: dict[str, Any] = {"effort": "high"}
+        client.send_conversation(
+            "s",
+            MESSAGES,
+            provider_options={"include_thinking": True, "reasoning": dict_reasoning},
+        )
+        sent = client.client.responses.create.call_args.kwargs["reasoning"]
+        assert sent == {"effort": "high", "summary": "auto"}
+        # The caller's own dict is left as it was.
+        assert dict_reasoning == {"effort": "high"}
+
+    def test_responses_keeps_an_explicit_summary_and_reasoning_off(self) -> None:
+        client = _responses_client("gpt-5.6-luna")
+        client.client.responses.create.return_value = _responses_result([])
+        for dict_reasoning in (
+            {"effort": "high", "summary": "concise"},
+            {"effort": "none"},
+        ):
+            client.send_conversation(
+                "s",
+                MESSAGES,
+                provider_options={
+                    "include_thinking": True,
+                    "reasoning": dict_reasoning,
+                },
+            )
+            sent = client.client.responses.create.call_args.kwargs["reasoning"]
+            assert sent == dict_reasoning
+
+    def test_gemini_adds_include_thoughts_to_the_callers_thinking_config(
+        self,
+    ) -> None:
+        mock_client = Mock()
+        mock_client.models.generate_content.return_value = _gemini_response(
+            [_gemini_part("Rayleigh.")]
+        )
+        client = _gemini_client(mock_client)
+        dict_config: dict[str, Any] = {"thinking_budget": 1024}
+        client.send_conversation(
+            "s",
+            MESSAGES,
+            provider_options={"include_thinking": True, "thinking_config": dict_config},
+        )
+        config = mock_client.models.generate_content.call_args.kwargs["config"]
+        assert config.thinking_config.include_thoughts is True
+        assert config.thinking_config.thinking_budget == 1024
+        assert dict_config == {"thinking_budget": 1024}
+
+    def test_gemini_leaves_a_zero_budget_alone(self) -> None:
+        mock_client = Mock()
+        mock_client.models.generate_content.return_value = _gemini_response(
+            [_gemini_part("Rayleigh.")]
+        )
+        client = _gemini_client(mock_client)
+        client.send_conversation(
+            "s",
+            MESSAGES,
+            provider_options={
+                "include_thinking": True,
+                "thinking_config": {"thinking_budget": 0},
+            },
+        )
+        config = mock_client.models.generate_content.call_args.kwargs["config"]
+        assert not config.thinking_config.include_thoughts
+
+    def test_bedrock_always_on_claude_gets_a_display_request(self) -> None:
+        with patch("ai_api_unified.ai_bedrock_base.boto3"):
+            client = AiBedrockCompletions(model="us.anthropic.claude-fable-5-2-v1:0")
+        client.client = Mock()
+        client.backoff_delays = [0.0]
+        client._sleep_with_backoff = lambda base_delay: None
+        client.client.converse.return_value = {
+            "output": {"message": {"role": "assistant", "content": [{"text": "Hi."}]}},
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 5, "outputTokens": 2, "totalTokens": 7},
+        }
+        client.send_conversation(
+            "s",
+            [{"role": "user", "content": [{"text": "Hi"}]}],
+            provider_options={"include_thinking": True},
+        )
+        fields = client.client.converse.call_args.kwargs["additionalModelRequestFields"]
+        assert fields["thinking"] == {"type": "adaptive", "display": "summarized"}

@@ -958,6 +958,39 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         # Normal return with the provider config for the level.
         return {"thinking_config": dict_thinking}
 
+    @staticmethod
+    def _apply_include_thoughts(dict_config_kwargs: dict[str, Any]) -> None:
+        """
+        Asks for thought summaries on a caller's own `thinking_config` when
+        the call set include_thinking. Run after provider_options merge: the
+        caller's config replaces the library's, which carried the request.
+        Leaves an explicit include_thoughts, a zero thinking_budget, and the
+        caller's own object unchanged (a copy is stored).
+        """
+        if not THINKING_TEXT_REQUESTED.get():
+            # Early return: the call did not ask for thinking text.
+            return
+        config: Any = dict_config_kwargs.get("thinking_config")
+        if isinstance(config, dict):
+            if "include_thoughts" in config or config.get("thinking_budget") == 0:
+                # Early return: the caller decided, or thinking is off.
+                return
+            dict_config_kwargs["thinking_config"] = {**config, "include_thoughts": True}
+            # Early return with the copied dict config.
+            return
+        if config is None or not hasattr(config, "model_copy"):
+            # Early return: nothing the request can be added to.
+            return
+        if (
+            getattr(config, "include_thoughts", None) is not None
+            or getattr(config, "thinking_budget", None) == 0
+        ):
+            # Early return: the caller decided, or thinking is off.
+            return
+        dict_config_kwargs["thinking_config"] = config.model_copy(
+            update={"include_thoughts": True}
+        )
+
     def _build_config(
         self,
         params: AICompletionsPromptParamsGoogle,
@@ -1529,9 +1562,11 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             )
         dict_config_kwargs.update(self._thinking_config_kwargs())
         dict_config_kwargs.update(dict_merge_options)
+        self._apply_include_thoughts(dict_config_kwargs)
         dict_config_kwargs.update(
             self._temperature_request_kwargs(
-                bool_caller_set="temperature" in dict_config_kwargs
+                bool_caller_set="temperature" in dict_merge_options,
+                caller_value=dict_merge_options.get("temperature"),
             )
         )
         # Normal return with the conversation config kwargs.
@@ -1802,9 +1837,12 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             )
         dict_config_kwargs.update(self._thinking_config_kwargs())
         dict_config_kwargs.update(dict_merge_options)
+        # Only the caller's own field wins over the call's temperature, not
+        # the structured-output default set above.
         dict_config_kwargs.update(
             self._temperature_request_kwargs(
-                bool_caller_set="temperature" in dict_config_kwargs
+                bool_caller_set="temperature" in dict_merge_options,
+                caller_value=dict_merge_options.get("temperature"),
             )
         )
         # Normal return with contents and config kwargs.

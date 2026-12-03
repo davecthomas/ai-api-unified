@@ -32,6 +32,7 @@ from pydantic import ValidationError
 
 from ..ai_anthropic_base import AIAnthropicBase
 from ..ai_base import (
+    register_stream_closer,
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
@@ -57,11 +58,13 @@ from ..ai_base import (
     SupportedDataType,
 )
 from ..thinking import (
+    CLAUDE_CLASS_ALWAYS_ON,
     THINKING_REASON_FORCED_TOOL_CHOICE,
     THINKING_TEXT_REQUESTED,
     THINKING_REASON_NO_CONTROL,
     AIThinkingLevel,
     claude_thinking_capabilities,
+    claude_thinking_class,
     claude_thinking_request_fields,
 )
 from ..ai_provider_exceptions import (
@@ -1305,6 +1308,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         self._temperature_request_kwargs(
             str_reject_reason=TEMPERATURE_REASON_API_VERSION,
             bool_caller_set=bool_caller_set,
+            caller_value=dict_extra.get("temperature") if bool_caller_set else None,
         )
 
     def _apply_thinking_display(self, dict_request_kwargs: dict[str, Any]) -> None:
@@ -1322,7 +1326,17 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             # Early return: this model returns thinking text by default.
             return
         dict_thinking: Any = dict_request_kwargs.get("thinking")
-        if (
+        if dict_thinking is None and (
+            claude_thinking_class(str(self.completions_model or ""))
+            == CLAUDE_CLASS_ALWAYS_ON
+        ):
+            # Always-on models get no `thinking` field from the level, so
+            # the display request brings its own (accepted live, 2026-12).
+            dict_request_kwargs["thinking"] = {
+                "type": "adaptive",
+                "display": "summarized",
+            }
+        elif (
             isinstance(dict_thinking, dict)
             and dict_thinking.get("type") in ("adaptive", "enabled")
             and "display" not in dict_thinking
@@ -1657,6 +1671,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             except Exception as exception:
                 self._raise_request_error(exception)
                 raise
+            close_stream: Any = getattr(stream, "close", None)
+            if callable(close_stream):
+                # A cancelled async consumer closes it while this thread waits.
+                register_stream_closer(close_stream)
             try:
                 # Loop over Messages stream events so callers see each piece as it arrives.
                 for event in stream:

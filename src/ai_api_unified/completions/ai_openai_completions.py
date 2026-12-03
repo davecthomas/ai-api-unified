@@ -285,14 +285,19 @@ def apply_openai_temperature(client: Any, dict_request_kwargs: dict[str, Any]) -
     OpenAI reasoning models take only their default temperature. A request
     counts as one when it carries a reasoning control (the library's or the
     caller's own `reasoning_effort` / `reasoning`) or names a reasoning
-    model family (o-series, gpt-5, gpt-6), so an Azure deployment named
-    after its model is covered too. A caller's own `temperature` wins.
+    model family (o-series, gpt-5, gpt-6). An Azure deployment is judged by
+    the model it is mapped to (providers.azure_openai.deployments), since
+    its name (`prod-gpt`) need not name the model. A caller's own
+    `temperature` wins.
     """
-    str_model: str = str(getattr(client, "model_name", "") or "").lower()
+    list_names: list[str] = [str(getattr(client, "model_name", "") or "").lower()]
+    target: Any = getattr(client, "_pricing_target", None)
+    if isinstance(target, tuple) and len(target) == 2:
+        list_names.append(str(target[1] or "").lower())
     bool_reasoning: bool = (
         "reasoning_effort" in dict_request_kwargs
         or "reasoning" in dict_request_kwargs
-        or bool(_RE_OPENAI_REASONING_MODEL.search(str_model))
+        or any(_RE_OPENAI_REASONING_MODEL.search(name) for name in list_names)
     )
     dict_request_kwargs.update(
         client._temperature_request_kwargs(
@@ -300,6 +305,7 @@ def apply_openai_temperature(client: Any, dict_request_kwargs: dict[str, Any]) -
                 TEMPERATURE_REASON_MODEL_REJECTS if bool_reasoning else None
             ),
             bool_caller_set="temperature" in dict_request_kwargs,
+            caller_value=dict_request_kwargs.get("temperature"),
         )
     )
 

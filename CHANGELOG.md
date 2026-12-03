@@ -59,6 +59,21 @@ version lives in `pyproject.toml` (see the README release section).
   `max_response_tokens`) or is not a JSON object raises
   `AiProviderRequestError` naming the tool call, after the call is metered.
   It is never handed over with empty arguments.
+- Cancelling `asend_conversation_streaming` closes a stalled `claude`
+  stream's connection at once, and cleanup waits for the worker thread at
+  most 5 seconds (`register_stream_closer`).
+- An invalid `temperature` is refused before any per-call thinking,
+  include_thinking, or purpose setting is applied, so none leaks into later
+  calls.
+- When a caller's own provider temperature wins, `result.temperature.applied`
+  records the value sent. Gemini structured output's own default (0.1) no
+  longer counts as the caller's, so the call's `temperature` applies.
+- An Azure OpenAI deployment is judged by the model it is mapped to, so a
+  deployment of a reasoning model drops temperature whatever its name.
+- `include_thinking` also works on always-on Claude models (Fable, Mythos,
+  Opus 5.5) directly and on Bedrock, on Gemini with the caller's own
+  `thinking_config`, and on OpenAI Responses with the caller's own
+  `reasoning`, without overriding an explicit setting.
 
 ## 3.45.0
 

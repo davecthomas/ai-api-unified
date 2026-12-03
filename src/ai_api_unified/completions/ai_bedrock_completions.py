@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from ..ai_completions_exceptions import StructuredResponseTokenLimitError
 from ..thinking import (
+    CLAUDE_CLASS_ALWAYS_ON,
     CLAUDE_CLASS_BUDGET,
     THINKING_REASON_FORCED_TOOL_CHOICE,
     THINKING_TEXT_REQUESTED,
@@ -1849,17 +1850,30 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             dict_fields.get("thinking") if isinstance(dict_fields, dict) else None
         )
         str_model: str = str(self.model or "").lower()
+        bool_omitted: bool = THINKING_TEXT_REQUESTED.get() and any(
+            m in str_model for m in self.TUPLE_THINKING_OMITTED_MODEL_MARKERS
+        )
+        dict_display: dict[str, Any] | None = None
         if (
-            THINKING_TEXT_REQUESTED.get()
+            bool_omitted
+            and dict_thinking is None
+            and claude_thinking_class(str(self.model or "")) == CLAUDE_CLASS_ALWAYS_ON
+        ):
+            # Always-on models get no `thinking` field from the level, so the
+            # display request brings its own, as on the Messages API.
+            dict_display = {"type": "adaptive", "display": "summarized"}
+        elif (
+            bool_omitted
             and isinstance(dict_thinking, dict)
             and dict_thinking.get("type") in ("adaptive", "enabled")
             and "display" not in dict_thinking
-            and any(m in str_model for m in self.TUPLE_THINKING_OMITTED_MODEL_MARKERS)
         ):
+            dict_display = {**dict_thinking, "display": "summarized"}
+        if dict_display is not None:
             # Copies, so a caller's own provider_options dicts stay unchanged.
             dict_request_kwargs["additionalModelRequestFields"] = {
-                **dict_fields,
-                "thinking": {**dict_thinking, "display": "summarized"},
+                **(dict_fields if isinstance(dict_fields, dict) else {}),
+                "thinking": dict_display,
             }
         raw_inference: Any = dict_request_kwargs.get("inferenceConfig")
         inference_config: dict[str, Any] = (
@@ -1872,6 +1886,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                     dict_request_kwargs
                 ),
                 bool_caller_set="temperature" in inference_config,
+                caller_value=inference_config.get("temperature"),
             )
         )
 

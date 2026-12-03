@@ -413,3 +413,148 @@ def test_gemini_native_temperature_option_wins() -> None:
     assert getattr(config, "temperature", None) == 0.9
     assert turn.temperature is not None
     assert turn.temperature.reason == "provider_option"
+
+
+# ── Second review ───────────────────────────────────────────────────────────
+
+
+def test_always_on_claude_gets_a_display_request() -> None:
+    client = _claude("claude-opus-5-5")
+    client.send_conversation("s", MESSAGES, provider_options={"include_thinking": True})
+    assert client.client.messages.create.call_args.kwargs["thinking"] == {
+        "type": "adaptive",
+        "display": "summarized",
+    }
+
+
+def test_an_invalid_temperature_leaves_no_call_context_behind() -> None:
+    from ai_api_unified.middleware.observability_runtime import (
+        get_observability_context,
+    )
+    from ai_api_unified.thinking import THINKING_CALL_OVERRIDE
+
+    client = _claude()
+    tags_before: dict[str, Any] = dict(get_observability_context().tags or {})
+    for method in (client.send_conversation, client.send_structured_output):
+        kwargs: dict[str, Any] = {
+            "provider_options": {
+                "thinking_level": "high",
+                "include_thinking": True,
+                "purpose": "summarize",
+            },
+            "temperature": 3.0,
+        }
+        with pytest.raises(ValueError, match="temperature"):
+            if method == client.send_conversation:
+                method("s", MESSAGES, **kwargs)
+            else:
+                method(response_schema={"type": "object"}, prompt="hi", **kwargs)
+        assert THINKING_CALL_OVERRIDE.get() is None
+        assert THINKING_TEXT_REQUESTED.get() is False
+        assert TEMPERATURE_CALL.get() is None
+        assert dict(get_observability_context().tags or {}) == tags_before
+
+
+def test_a_native_temperature_is_recorded_as_applied() -> None:
+    client = _chat("gpt-4o-mini")
+    turn = client.send_conversation(
+        "s", MESSAGES, temperature=0.4, provider_options={"temperature": 0.9}
+    )
+    assert client.client.chat.completions.create.call_args.kwargs["temperature"] == 0.9
+    assert turn.temperature is not None
+    assert turn.temperature.applied == 0.9
+    assert turn.temperature.reason == "provider_option"
+
+
+def test_an_azure_deployment_of_a_reasoning_model_drops_temperature() -> None:
+    client = Mock(model_name="prod-gpt", _pricing_target=("openai", "gpt-6.1-sol"))
+    client._temperature_request_kwargs = lambda **kw: (
+        {} if kw["str_reject_reason"] else {"temperature": 0.5}
+    )
+    dict_kwargs: dict[str, Any] = {}
+    apply_openai_temperature(client, dict_kwargs)
+    assert "temperature" not in dict_kwargs
+    # A deployment of a model that takes temperature still sends it.
+    client._pricing_target = ("openai", "gpt-4.1")
+    apply_openai_temperature(client, dict_kwargs)
+    assert dict_kwargs == {"temperature": 0.5}
+
+
+def test_gemini_structured_output_applies_the_calls_temperature() -> None:
+    # The structured default (0.1) is the library's, not the caller's, so
+    # it must not win over the call's temperature.
+    mock_client = Mock()
+    part = Mock(spec=["function_call", "text", "thought", "model_dump"])
+    part.function_call = None
+    part.text = '{"a": 1}'
+    part.thought = None
+    part.model_dump = Mock(side_effect=TypeError("test double"))
+    mock_client.models.generate_content.return_value = Mock(
+        candidates=[
+            Mock(content=Mock(parts=[part]), finish_reason="FinishReason.STOP")
+        ],
+        text='{"a": 1}',
+        parsed=None,
+        usage_metadata=Mock(
+            prompt_token_count=5,
+            candidates_token_count=2,
+            total_token_count=7,
+            cached_content_token_count=None,
+        ),
+    )
+    with patch.object(
+        GoogleGeminiCompletions,
+        "_initialize_client",
+        lambda self: setattr(self, "client", mock_client),
+    ):
+        client = GoogleGeminiCompletions(model="gemini-2.5-flash")
+    result = client.send_structured_output(
+        response_schema={"type": "object"}, prompt="hi", temperature=0.7
+    )
+    config = mock_client.models.generate_content.call_args.kwargs["config"]
+    assert config.temperature == 0.7
+    assert result.temperature is not None
+    assert result.temperature.applied == 0.7
+
+
+def test_cancelling_an_async_stream_closes_a_stalled_provider_stream() -> None:
+    import asyncio
+    import threading
+    import time
+
+    from ai_api_unified import ai_base
+
+    released = threading.Event()
+    closed: list[bool] = []
+
+    def _stalled() -> Any:
+        def _close() -> None:
+            closed.append(True)
+            released.set()
+
+        ai_base.register_stream_closer(_close)
+        yield "first"
+        # The provider stalls until the connection is closed.
+        released.wait(30)
+        yield "never seen"
+
+    async def _consume() -> list[str]:
+        seen: list[str] = []
+
+        async def _run() -> None:
+            async for item in ai_base.aiter_in_thread(_stalled()):
+                seen.append(item)
+
+        task = asyncio.create_task(_run())
+        while not seen:
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return seen
+
+    float_start: float = time.monotonic()
+    seen = asyncio.run(_consume())
+    assert seen == ["first"]
+    assert closed == [True]
+    assert time.monotonic() - float_start < 5
