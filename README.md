@@ -1,4 +1,4 @@
-# ai-api-unified 3.43.0
+# ai-api-unified 3.44.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -874,6 +874,12 @@ before it is returned. Streaming gets the input checks only.
   the router's), unless `settings.classifier` names another engine or
   model. It does not need an OpenAI key: Claude Haiku or Gemini Flash
   serve as the judge.
+- **Whose account pays** (from 3.44.0): on a client built with
+  [per-call keys](#per-caller-keys-and-documents), the classifier and
+  OpenAI Moderation run on the caller's key for their provider when the
+  caller gave one, so the caller's account pays for the checks on the
+  caller's calls. Otherwise they run on the process's keys. A classifier
+  set with `set_guardrail_classifier` serves every call.
 - **Cost:** while guardrails are on, a call and its checks are one
   request. The classifier calls a check makes are line items on the
   result's `cost` (role `classifier`, so they never count as the answer),
@@ -2932,6 +2938,13 @@ call can never fall back to the environment's key.
 
 - Every client the call builds uses those keys: the primary, each fallback,
   each router tier, and the router's classifier.
+- [Guardrail](#guardrails) checks on that client's calls use them too
+  (from 3.44.0): the guardrail classifier when the caller gave a key for
+  its provider, and OpenAI Moderation when the caller gave an `openai`
+  key. A check whose backend the caller has no key for runs on the
+  process's configuration, as do Mistral, Azure AI Content Safety, Bedrock
+  Guardrails, and Google Cloud Natural Language, which need resources in
+  the deployment's own account.
 - None of them reads a key from the environment. An engine whose provider has
   no entry fails to build. A fallback or tier model on such a provider is
   pruned by the [configured-model check](#configured-model-check), and a

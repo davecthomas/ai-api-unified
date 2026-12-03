@@ -1063,6 +1063,11 @@ class AIBase(ABC):
     # with (ai_credentials.py), or None for the process's own. It keeps the
     # client's cached answers and cooldowns apart from other callers'.
     credential_id: str | None = None
+    # The per-call credentials themselves (an AICredentials), set by the
+    # factory on the client it returns, or None. Guardrail checks read them
+    # so a check's provider calls bill the caller's account, not the
+    # process's. Never logged; the credentials' repr names providers only.
+    _call_credentials: Any = None
 
     def __init__(self, model: str | None = None, **kwargs):
         super().__init__()

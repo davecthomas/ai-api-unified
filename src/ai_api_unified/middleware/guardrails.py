@@ -39,6 +39,15 @@ calls a check makes are metered on the request like the router's
 classifier, under the `classifier` role, so they are never mistaken for
 the answer.
 
+Whose account pays: a client built with per-call credentials
+(`api_keys`) runs its checks on the caller's keys where the caller gave
+one for the backend's provider: the classifier (any engine that takes a
+per-call key) and OpenAI Moderation (an `openai` key). A backend the
+caller has no key for, and the provider services that need resources in
+the operator's own account (Mistral, Azure AI Content Safety, Bedrock
+Guardrails, Google Cloud Natural Language), run on the process's
+configuration as before.
+
 Tool results are recognized by their wire shape, not guessed: OpenAI Chat
 `role: tool`, OpenAI Responses `function_call_output`, Anthropic
 `tool_result`, Gemini `function_response`, and Bedrock `toolResult`, which
@@ -54,8 +63,10 @@ import json
 import logging
 import re
 import threading
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -165,6 +176,18 @@ _SETTINGS: GuardrailsSettingsModel | None = None
 _BOOL_RESOLVED: bool = False
 _CLASSIFIER: Any = None
 _MODERATION_CLIENT: Any = None
+# True when an app supplied the backend; a supplied one serves every call.
+_BOOL_CLASSIFIER_SUPPLIED: bool = False
+_BOOL_MODERATION_SUPPLIED: bool = False
+# Backends built on callers' keys, by credential_id, least recently used
+# first. A rotated key comes with a new credential_id, so it gets its own.
+INT_CALLER_BACKENDS_MAX: int = 256
+_CALLER_CLASSIFIERS: OrderedDict[str, Any] = OrderedDict()
+_CALLER_MODERATION_CLIENTS: OrderedDict[str, Any] = OrderedDict()
+# The guarded call's per-call credentials (an AICredentials), or None.
+_CALL_CREDENTIALS: ContextVar[Any] = ContextVar(
+    "ai_guardrail_call_credentials", default=None
+)
 
 
 def get_guardrails_settings() -> GuardrailsSettingsModel | None:
@@ -191,6 +214,7 @@ def get_guardrails_settings() -> GuardrailsSettingsModel | None:
 def reset_guardrails() -> None:
     """Forgets the settings and the built backends (tests, or a reload)."""
     global _SETTINGS, _BOOL_RESOLVED, _CLASSIFIER, _MODERATION_CLIENT
+    global _BOOL_CLASSIFIER_SUPPLIED, _BOOL_MODERATION_SUPPLIED
     from .moderation_backends import reset_moderation_backends
 
     with _LOCK:
@@ -198,26 +222,72 @@ def reset_guardrails() -> None:
         _BOOL_RESOLVED = False
         _CLASSIFIER = None
         _MODERATION_CLIENT = None
+        _BOOL_CLASSIFIER_SUPPLIED = False
+        _BOOL_MODERATION_SUPPLIED = False
+        _CALLER_CLASSIFIERS.clear()
+        _CALLER_MODERATION_CLIENTS.clear()
     reset_moderation_backends()
 
 
 def set_guardrail_classifier(classifier: Any) -> None:
-    """Supplies the classifier the model-backed checks use (tests, or an app's own)."""
-    global _CLASSIFIER
+    """
+    Supplies the classifier the model-backed checks use (tests, or an app's
+    own). A supplied classifier serves every call, per-call credentials or
+    not; None goes back to building one.
+    """
+    global _CLASSIFIER, _BOOL_CLASSIFIER_SUPPLIED
     with _LOCK:
         _CLASSIFIER = classifier
+        _BOOL_CLASSIFIER_SUPPLIED = classifier is not None
 
 
 def set_guardrail_moderation_client(client: Any) -> None:
-    """Supplies the OpenAI client Moderation runs on (tests)."""
-    global _MODERATION_CLIENT
+    """Supplies the OpenAI client Moderation runs on for every call (tests)."""
+    global _MODERATION_CLIENT, _BOOL_MODERATION_SUPPLIED
     with _LOCK:
         _MODERATION_CLIENT = client
+        _BOOL_MODERATION_SUPPLIED = client is not None
+
+
+def _caller_openai_key() -> str | None:
+    """The guarded call's own OpenAI key, or None."""
+    from ..ai_credentials import PROVIDER_OPENAI
+
+    credentials: Any = _CALL_CREDENTIALS.get()
+    if credentials is None:
+        # Early return: the call runs on the process's keys.
+        return None
+    str_key: Any = credentials.key_for_provider(PROVIDER_OPENAI)
+    if not isinstance(str_key, str) or not str_key.strip():
+        # Early return: the caller gave no OpenAI key.
+        return None
+    # Normal return with the caller's key.
+    return str_key.strip()
+
+
+def _cached(cache: OrderedDict[str, Any], str_id: str, build: Any) -> Any:
+    """The cached backend for one credential_id, built on first use."""
+    with _LOCK:
+        if str_id in cache:
+            cache.move_to_end(str_id)
+            # Early return with the cached backend.
+            return cache[str_id]
+    built: Any = build()
+    with _LOCK:
+        cache[str_id] = built
+        cache.move_to_end(str_id)
+        while len(cache) > INT_CALLER_BACKENDS_MAX:
+            cache.popitem(last=False)
+    # Normal return with the new backend.
+    return built
 
 
 def _openai_key_present() -> bool:
     from ..util.env_settings import EnvSettings
 
+    if _caller_openai_key() is not None:
+        # Early return: the caller's own key pays for Moderation.
+        return True
     try:
         # Normal return: whether a key is configured.
         return bool(
@@ -228,9 +298,59 @@ def _openai_key_present() -> bool:
         return False
 
 
+def _caller_classifier(settings: GuardrailsSettingsModel, credentials: Any) -> Any:
+    """
+    The classifier built on the caller's key, or None when the caller gave
+    no key for the classifier's provider (the process's classifier then
+    serves). The engine resolves as it would for the process, except that
+    an unset CLASSIFIER_ENGINE defaults on the caller's OpenAI key.
+    """
+    from ..ai_factory import AIFactory, _CallSettings
+
+    call_settings: Any = _CallSettings.for_call(None, credentials)
+    try:
+        str_engine: str = AIFactory._resolve_classifier_engine(
+            env_settings=call_settings,
+            str_engine_override=settings.classifier.engine,
+        )
+    except ValueError:
+        # Early return: nothing names an engine the caller can pay for.
+        return None
+    if credentials.key_for_engine(str_engine) is None:
+        # Early return: no caller key for this provider.
+        return None
+
+    def _build() -> Any:
+        classifier: Any = AIFactory._build_classifier_client(
+            env_settings=call_settings,
+            classifier_engine=str_engine,
+            model_name=settings.classifier.model,
+            base_url=None,
+        )
+        try:
+            classifier.thinking_level = "off"
+        except Exception:
+            pass
+        # Normal return with the caller's classifier.
+        return classifier
+
+    # Normal return with the cached or new classifier.
+    return _cached(_CALLER_CLASSIFIERS, credentials.credential_id, _build)
+
+
 def _classifier(settings: GuardrailsSettingsModel) -> Any:
-    """The classifier for model-backed checks, built once."""
+    """
+    The classifier for model-backed checks: the caller's when the guarded
+    call has per-call credentials covering it, else the process's, built
+    once.
+    """
     global _CLASSIFIER
+    credentials: Any = _CALL_CREDENTIALS.get()
+    if credentials is not None and not _BOOL_CLASSIFIER_SUPPLIED:
+        caller: Any = _caller_classifier(settings, credentials)
+        if caller is not None:
+            # Early return: the caller's account pays.
+            return caller
     if _CLASSIFIER is not None:
         # Early return with the built or supplied classifier.
         return _CLASSIFIER
@@ -251,8 +371,23 @@ def _classifier(settings: GuardrailsSettingsModel) -> Any:
 
 
 def _moderation_client() -> Any:
-    """The OpenAI client Moderation runs on, built once from the environment."""
+    """
+    The OpenAI client Moderation runs on: on the caller's OpenAI key when the
+    guarded call has one, else built once from the environment.
+    """
     global _MODERATION_CLIENT
+    str_caller_key: str | None = (
+        None if _BOOL_MODERATION_SUPPLIED else _caller_openai_key()
+    )
+    if str_caller_key is not None:
+        from ..ai_openai_base import AIOpenAIBase
+
+        # Early return with the caller's client.
+        return _cached(
+            _CALLER_MODERATION_CLIENTS,
+            _CALL_CREDENTIALS.get().credential_id,
+            lambda: AIOpenAIBase(api_key=str_caller_key).client,
+        )
     if _MODERATION_CLIENT is not None:
         # Early return with the built or supplied client.
         return _MODERATION_CLIENT
@@ -1082,6 +1217,11 @@ def guard_input(
 
     dict_tags: Any = getattr(client, "_dict_config_tags", None) or None
     scope: Any = None
+    # The checks below, and guard_output's inside this block, bill the
+    # caller's keys when the client was built with per-call credentials.
+    token_credentials: Any = _CALL_CREDENTIALS.set(
+        getattr(client, "_call_credentials", None)
+    )
     try:
         with (
             request_cost_scope(str_operation, dict_default_tags=dict_tags) as scope,
@@ -1115,6 +1255,7 @@ def guard_input(
                 if token is not None:
                     reset_observability_context(token)
     finally:
+        _CALL_CREDENTIALS.reset(token_credentials)
         if (
             client is not None
             and scope is not None
