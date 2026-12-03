@@ -1,4 +1,4 @@
-# ai-api-unified 3.46.0
+# ai-api-unified 4.0.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -816,10 +816,10 @@ reasons. A Responses reasoning summary needs a verified OpenAI organization.
 `send_conversation`, `send_structured_output`, and
 `send_conversation_streaming` (and their async twins) take
 `temperature=` from 0 to 2. Each engine sends it through its own field;
-Anthropic and Bedrock cap it at 1.0. Claude 4.7 and later and OpenAI
-reasoning models take only their default, Claude takes only its default while
-thinking, and anthropic SDK 2.x sends an API version that rejects sampling
-parameters, so those calls drop it and warn once. A temperature you set
+Bedrock caps it at 1.0. OpenAI reasoning models and Claude on Bedrock (while
+thinking, or 4.7 and later) take only their default, so those calls drop it
+and warn once. The `claude` engine never sends it: anthropic SDK 2.x sends
+an API version that rejects sampling parameters on every model. A temperature you set
 yourself in `provider_options` wins. `result.temperature` records the
 requested value, the value sent, and the reason they differ.
 

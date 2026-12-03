@@ -4,7 +4,13 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
-## 3.46.0
+## 4.0.0
+
+### Breaking
+
+- The `anthropic` extra requires anthropic SDK 2.x (`>=2.0.0,<3.0.0`, was
+  `>=0.116.0`). An application on anthropic SDK 0.x or 1.x must upgrade it
+  before installing this release. The lock file already resolved 2.16.0.
 
 ### Added
 
@@ -34,14 +40,13 @@ version lives in `pyproject.toml` (see the README release section).
   `send_conversation_streaming`, and their async twins (0 to 2). Each
   engine sends it through its own field: `temperature` on `openai`,
   `openai-responses`, and `google-gemini`; `inferenceConfig.temperature` on
-  Bedrock (capped at 1.0); and on `claude` (capped at 1.0) the keyword on
-  anthropic SDK 0.x or `extra_body` on 1.x. Calls drop it, with a one-time
-  warning, on models that take only their default (Claude 4.7 and later,
-  OpenAI reasoning models, judged by a reasoning control or the model name),
-  on Claude while it thinks (the library's or the caller's own `thinking`),
-  on Nova 2 at high reasoning effort,
-  and on anthropic SDK 2.x, whose API version rejects sampling parameters.
-  A caller's own provider field wins. Results carry
+  Bedrock (capped at 1.0). Calls drop it, with a one-time warning, on
+  models that take only their default (OpenAI reasoning models, judged by a
+  reasoning control or the model name), on Claude on Bedrock while it
+  thinks or on Claude 4.7 and later, and on Nova 2 at high reasoning effort.
+  `claude` never sends it: anthropic SDK 2.x sends API version 2026-10-21,
+  which rejects sampling parameters on every model. A caller's own provider
+  field wins. Results carry
   `temperature: AITemperatureResolution` (requested, applied, reason).
 - Streamed conversations run in a copy of the caller's context, so a call
   made while the caller holds the stream (or after it stops early) gets its

@@ -68,46 +68,56 @@ class TestValidation:
         assert turn.temperature is None
 
 
+API_VERSION_REASON = "api_version_rejects_temperature"
+
+
 class TestAnthropic:
-    def test_applied_when_thinking_is_off(self) -> None:
+    """anthropic SDK 2.x sends API version 2026-10-21, which rejects sampling
+    fields on every model, so claude records a temperature and never sends it."""
+
+    @staticmethod
+    def _assert_not_sent(client: Any) -> None:
+        sent = _sent(client)
+        assert "temperature" not in sent
+        assert "temperature" not in (sent.get("extra_body") or {})
+
+    def test_never_sent_with_thinking_off(self, caplog) -> None:
         client = _claude("claude-sonnet-4-5")
         turn = client.send_conversation(
             "s", MESSAGES, temperature=0.4, provider_options={"thinking_level": "off"}
         )
-        assert _sent(client)["temperature"] == 0.4
+        self._assert_not_sent(client)
         assert turn.temperature is not None
-        assert (turn.temperature.applied, turn.temperature.reason) == (0.4, None)
-
-    def test_clamped_to_one(self) -> None:
-        client = _claude("claude-sonnet-4-5")
-        turn = client.send_conversation(
-            "s", MESSAGES, temperature=1.5, provider_options={"thinking_level": "off"}
-        )
-        assert _sent(client)["temperature"] == 1.0
-        assert turn.temperature is not None
-        assert turn.temperature.reason == "clamped_to_provider_max"
-
-    def test_dropped_while_thinking(self) -> None:
-        client = _claude("claude-sonnet-4-5")
-        turn = client.send_conversation("s", MESSAGES, temperature=0.4)
-        assert "temperature" not in _sent(client)
-        assert turn.temperature is not None
-        assert (turn.temperature.applied, turn.temperature.reason) == (
-            None,
-            "thinking_on",
-        )
-
-    def test_dropped_on_models_that_take_only_their_default(self, caplog) -> None:
-        client = _claude("claude-opus-4-8")
-        turn = client.send_conversation(
-            "s", MESSAGES, temperature=0.4, provider_options={"thinking_level": "off"}
-        )
-        assert "temperature" not in _sent(client)
-        assert turn.temperature is not None
-        assert turn.temperature.reason == "model_rejects_temperature"
+        assert (
+            turn.temperature.requested,
+            turn.temperature.applied,
+            turn.temperature.reason,
+        ) == (0.4, None, API_VERSION_REASON)
         assert "TEMPERATURE" in caplog.text
 
-    def test_structured_output_takes_temperature(self) -> None:
+    def test_never_sent_while_thinking(self) -> None:
+        client = _claude("claude-opus-4-8")
+        turn = client.send_conversation("s", MESSAGES, temperature=0.4)
+        self._assert_not_sent(client)
+        assert turn.temperature is not None
+        assert turn.temperature.reason == API_VERSION_REASON
+
+    def test_caller_extra_body_temperature_wins(self) -> None:
+        client = _claude("claude-sonnet-4-5")
+        turn = client.send_conversation(
+            "s",
+            MESSAGES,
+            temperature=0.4,
+            provider_options={
+                "thinking_level": "off",
+                "extra_body": {"temperature": 0.9},
+            },
+        )
+        assert _sent(client)["extra_body"] == {"temperature": 0.9}
+        assert turn.temperature is not None
+        assert turn.temperature.reason == "provider_option"
+
+    def test_structured_output_records_temperature(self) -> None:
         client = _claude("claude-sonnet-4-5")
         client.client.messages.create.return_value = Mock(
             content=[
@@ -122,8 +132,9 @@ class TestAnthropic:
             temperature=0.2,
             provider_options={"thinking_level": "off"},
         )
-        assert _sent(client)["temperature"] == 0.2
-        assert result.temperature is not None and result.temperature.applied == 0.2
+        self._assert_not_sent(client)
+        assert result.temperature is not None
+        assert result.temperature.reason == API_VERSION_REASON
 
     def test_streamed_turn_records_temperature(self) -> None:
         client = _claude("claude-opus-4-8")
@@ -133,8 +144,8 @@ class TestAnthropic:
         )
         turn = events[-1].turn
         assert turn is not None and turn.temperature is not None
-        assert turn.temperature.reason == "model_rejects_temperature"
-        assert "temperature" not in _sent(client)
+        assert turn.temperature.reason == API_VERSION_REASON
+        self._assert_not_sent(client)
 
 
 # ── OpenAI chat and Responses ───────────────────────────────────────────────
@@ -351,7 +362,7 @@ def test_fallback_chain_forwards_temperature() -> None:
     )
 
 
-def test_async_conversation_applies_temperature() -> None:
+def test_async_conversation_records_temperature() -> None:
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -371,5 +382,9 @@ def test_async_conversation_applies_temperature() -> None:
                 provider_options={"thinking_level": "off"},
             )
         )
-    assert client._async_client.messages.create.call_args.kwargs["temperature"] == 0.3
-    assert turn.temperature is not None and turn.temperature.applied == 0.3
+    assert "temperature" not in client._async_client.messages.create.call_args.kwargs
+    assert turn.temperature is not None
+    assert (turn.temperature.requested, turn.temperature.reason) == (
+        0.3,
+        API_VERSION_REASON,
+    )

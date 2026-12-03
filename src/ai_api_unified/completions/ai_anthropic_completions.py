@@ -43,8 +43,6 @@ from ..ai_base import (
     AIConversationStreamEvent,
     AIFinishReason,
     TEMPERATURE_REASON_API_VERSION,
-    TEMPERATURE_REASON_MODEL_REJECTS,
-    TEMPERATURE_REASON_THINKING_ON,
     AIStructuredOutputResult,
     AIStructuredPrompt,
     AICompletionsCapabilitiesBase,
@@ -1278,10 +1276,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
     # ── Conversation turns and tool use ─────────────────────────────────────
 
-    # The Messages API caps temperature at 1.0.
-    PROVIDER_TEMPERATURE_MAX: ClassVar[float] = 1.0
-    # Models that reject a non-default temperature (Claude 4.7 and later).
-    TUPLE_NO_TEMPERATURE_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
+    # Models whose thinking text is omitted unless the request asks for
+    # display: "summarized" (Claude Opus 4.7 and later, the 5.x family).
+    TUPLE_THINKING_OMITTED_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
         "claude-opus-4-7",
         "claude-opus-4-8",
         "claude-opus-5",
@@ -1290,42 +1287,25 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         "claude-fable-5",
         "claude-mythos",
     )
-    # Models whose thinking text is omitted unless the request asks for
-    # display: "summarized".
-    TUPLE_THINKING_OMITTED_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
-        TUPLE_NO_TEMPERATURE_MODEL_MARKERS
-    )
 
     def _apply_call_options(self, dict_request_kwargs: dict[str, Any]) -> None:
         """
-        Applies the call's thinking-text request and temperature to a built
-        request, after provider_options are merged so a caller's own
-        `thinking`, `temperature`, or `extra_body` is taken into account.
+        Applies the call's thinking-text request and records its temperature,
+        after provider_options are merged so a caller's own `thinking` or
+        `extra_body` is taken into account.
+
+        The anthropic SDK 2.x sends API version 2026-10-21, which rejects
+        sampling fields on every model, so a temperature is never sent.
         """
         self._apply_thinking_display(dict_request_kwargs)
-        int_major: int = _anthropic_sdk_major()
-        str_reject: str | None = self._temperature_reject_reason(dict_request_kwargs)
-        if str_reject is None and int_major >= 2:
-            # SDK 2.x sends API version 2026-10-21, which rejects sampling fields.
-            str_reject = TEMPERATURE_REASON_API_VERSION
         dict_extra: Any = dict_request_kwargs.get("extra_body")
-        bool_caller_set: bool = "temperature" in dict_request_kwargs or (
-            isinstance(dict_extra, dict) and "temperature" in dict_extra
+        bool_caller_set: bool = isinstance(dict_extra, dict) and (
+            "temperature" in dict_extra
         )
-        dict_fields: dict[str, float] = self._temperature_request_kwargs(
-            str_reject_reason=str_reject, bool_caller_set=bool_caller_set
+        self._temperature_request_kwargs(
+            str_reject_reason=TEMPERATURE_REASON_API_VERSION,
+            bool_caller_set=bool_caller_set,
         )
-        if not dict_fields:
-            # Early return: no temperature to send.
-            return
-        if int_major >= 1:
-            # SDK 1.x dropped the keyword; the request body still takes it.
-            dict_request_kwargs["extra_body"] = {
-                **(dict_extra if isinstance(dict_extra, dict) else {}),
-                **dict_fields,
-            }
-        else:
-            dict_request_kwargs.update(dict_fields)
 
     def _apply_thinking_display(self, dict_request_kwargs: dict[str, Any]) -> None:
         """
@@ -1348,30 +1328,6 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             and "display" not in dict_thinking
         ):
             dict_request_kwargs["thinking"] = {**dict_thinking, "display": "summarized"}
-
-    def _temperature_reject_reason(
-        self, dict_request_kwargs: dict[str, Any]
-    ) -> str | None:
-        """
-        Why this request cannot carry a temperature, or None when it can:
-        the model takes only its default, or extended thinking is on, which
-        requires the default.
-        """
-        str_model: str = str(self.completions_model or "").lower()
-        if any(
-            marker in str_model for marker in self.TUPLE_NO_TEMPERATURE_MODEL_MARKERS
-        ):
-            # Early return: the model takes only its default.
-            return TEMPERATURE_REASON_MODEL_REJECTS
-        dict_thinking: Any = dict_request_kwargs.get("thinking")
-        if isinstance(dict_thinking, dict) and dict_thinking.get("type") not in (
-            None,
-            "disabled",
-        ):
-            # Early return: thinking requires the default temperature.
-            return TEMPERATURE_REASON_THINKING_ON
-        # Normal return: the request can carry a temperature.
-        return None
 
     def _build_conversation_request_kwargs(
         self,
@@ -2718,18 +2674,6 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             list_results.append(self._normalize_batch_result_item(result))
         # Normal return with the per-request batch results.
         return list_results
-
-
-def _anthropic_sdk_major() -> int:
-    """The installed anthropic SDK's major version (0 when unreadable)."""
-    try:
-        from anthropic import __version__ as str_version
-
-        # Normal return with the leading number.
-        return int(str(str_version).split(".")[0])
-    except Exception:
-        # Early return: an unreadable version is treated as 0.x.
-        return 0
 
 
 class _StreamedBlock(SimpleNamespace):

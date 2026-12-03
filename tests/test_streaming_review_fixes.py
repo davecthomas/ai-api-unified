@@ -22,9 +22,6 @@ MESSAGES: list[dict[str, Any]] = [{"role": "user", "content": "Hi."}]
 
 anthropic = pytest.importorskip("anthropic")
 
-from ai_api_unified.completions import (
-    ai_anthropic_completions as anthropic_module,
-)  # noqa: E402
 from ai_api_unified.completions.ai_anthropic_completions import (  # noqa: E402
     AiAnthropicCompletions,
 )
@@ -119,63 +116,6 @@ class TestContextIsolation:
         assert ENVELOPE_ACTIVE.get() is False
         assert TEMPERATURE_CALL.get() is None
         assert client.send_conversation("s", MESSAGES).cost is not None
-
-
-# ── Finding 2: native thinking in provider_options ──────────────────────────
-
-
-def test_native_thinking_option_drops_temperature() -> None:
-    client = _claude()
-    turn = client.send_conversation(
-        "s",
-        MESSAGES,
-        temperature=0.4,
-        provider_options={"thinking": {"type": "enabled", "budget_tokens": 2048}},
-    )
-    kwargs = client.client.messages.create.call_args.kwargs
-    assert "temperature" not in kwargs
-    assert turn.temperature is not None
-    assert turn.temperature.reason == "thinking_on"
-
-
-def test_native_temperature_option_wins() -> None:
-    client = _claude()
-    turn = client.send_conversation(
-        "s",
-        MESSAGES,
-        temperature=0.4,
-        provider_options={"thinking_level": "off", "temperature": 0.9},
-    )
-    assert client.client.messages.create.call_args.kwargs["temperature"] == 0.9
-    assert turn.temperature is not None
-    assert turn.temperature.reason == "provider_option"
-
-
-# ── anthropic SDK major-version routes ──────────────────────────────────────
-
-
-def test_sdk_1x_sends_temperature_in_extra_body() -> None:
-    client = _claude()
-    with patch.object(anthropic_module, "_anthropic_sdk_major", lambda: 1):
-        turn = client.send_conversation(
-            "s", MESSAGES, temperature=0.4, provider_options={"thinking_level": "off"}
-        )
-    kwargs = client.client.messages.create.call_args.kwargs
-    assert "temperature" not in kwargs
-    assert kwargs["extra_body"]["temperature"] == 0.4
-    assert turn.temperature is not None and turn.temperature.applied == 0.4
-
-
-def test_sdk_2x_drops_temperature() -> None:
-    client = _claude()
-    with patch.object(anthropic_module, "_anthropic_sdk_major", lambda: 2):
-        turn = client.send_conversation(
-            "s", MESSAGES, temperature=0.4, provider_options={"thinking_level": "off"}
-        )
-    kwargs = client.client.messages.create.call_args.kwargs
-    assert "temperature" not in kwargs and "extra_body" not in kwargs
-    assert turn.temperature is not None
-    assert turn.temperature.reason == "api_version_rejects_temperature"
 
 
 # ── Finding 5: include_thinking asks Claude for summarized thinking ─────────

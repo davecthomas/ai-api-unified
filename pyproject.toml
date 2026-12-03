@@ -36,7 +36,7 @@
 [project]
 name = "ai_api_unified"
 
-version = "3.46.0" # keep in sync with src/ai_api_unified/__version__.py and the README.md title
+version = "4.0.0" # keep in sync with src/ai_api_unified/__version__.py and the README.md title
 description = "Unified access layer for AI completions (LLM), embedding (semantic), image, video, and voice services"
 authors = [{ name = "Dave Thomas", email = "davidcthomas@gmail.com" }]
 license = "MIT"
@@ -100,7 +100,7 @@ openai = ["openai>=2.0.0,<4.0.0"]
 # Azure OpenAI completions (the azure-openai engine). Key auth needs only
 # openai; azure-identity adds Entra ID auth (AZURE_OPENAI_AUTH=entra_id).
 azure_openai = ["openai>=2.0.0,<4.0.0", "azure-identity>=1.20.0,<2.0.0"]
-anthropic =["anthropic>=0.116.0,<3.0.0"]
+anthropic =["anthropic>=2.0.0,<3.0.0"]
 azure_tts = [
   "azure-cognitiveservices-speech>=1.37.0,<2.0.0",
   "pydub>=0.25.1,<0.26.0",
