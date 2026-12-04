@@ -5727,14 +5727,7 @@ class AIBaseCompletions(AIBase):
         list_parts: list[Any] = neutral_parts(
             message["content"], str(message.get("role") or "user")
         )
-        if any(part.kind == "image" for part in list_parts) and not getattr(
-            self.capabilities, "accepts_conversation_images", True
-        ):
-            # Refused here, not by the provider with an opaque 400.
-            raise AiProviderCapabilityUnsupportedError(
-                f"{type(self).__name__} model {getattr(self, 'model', None)!r} "
-                "does not accept image input."
-            )
+        self._require_conversation_images(list_parts)
         str_text: str | None = joined_text(list_parts)
         # Normal return with the translated message.
         return {
@@ -5745,6 +5738,24 @@ class AIBaseCompletions(AIBase):
                 else self._neutral_media_content(list_parts)
             ),
         }
+
+    def _require_conversation_images(self, list_parts: list[Any]) -> None:
+        """
+        Refuses neutral image parts on a model whose capabilities say it
+        reads no images. Engines that translate messages in their own
+        _normalize_messages call it too.
+
+        Raises:
+            AiProviderCapabilityUnsupportedError: An image on a text-only model.
+        """
+        if any(part.kind == "image" for part in list_parts) and not getattr(
+            self.capabilities, "accepts_conversation_images", True
+        ):
+            # Refused here, not by the provider with an opaque 400.
+            raise AiProviderCapabilityUnsupportedError(
+                f"{type(self).__name__} model {getattr(self, 'model', None)!r} "
+                "does not accept image input."
+            )
 
     def _neutral_media_content(self, list_parts: list[Any]) -> Any:
         """

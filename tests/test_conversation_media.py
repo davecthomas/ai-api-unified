@@ -465,3 +465,20 @@ class TestThirdReview:
         client.send_conversation("sys", [{"role": "user", "content": [part]}])
         sent = client.client.messages.create.call_args.kwargs["messages"]
         assert sent[-1]["content"][0]["source"]["media_type"] == "image/jpeg"
+
+
+def test_a_text_only_bedrock_model_refuses_images() -> None:
+    # Bedrock translates messages in its own override; it applies the same
+    # check, so DeepSeek on Bedrock is never sent an image.
+    client = _build_bedrock_client("deepseek.v3-v1:0")
+    assert client.capabilities.accepts_conversation_images is False
+    with pytest.raises(AiProviderCapabilityUnsupportedError, match="image"):
+        client.send_conversation(
+            "sys", [{"role": "user", "content": [media_part(PNG, "image/png")]}]
+        )
+    client.client.converse.assert_not_called()
+    # A PDF is not an image: the check leaves it alone.
+    client.client.converse.return_value = _converse_response([{"text": "ok"}])
+    client.send_conversation(
+        "sys", [{"role": "user", "content": [media_part(PDF, "application/pdf")]}]
+    )

@@ -2242,12 +2242,13 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             if is_neutral_content(content):
                 # Neutral text, image, and PDF parts become Converse blocks.
                 str_neutral_role: str = str(dict_message.get("role", "user"))
+                list_neutral: list[Any] = neutral_parts(content, str_neutral_role)
+                # A text-only model (DeepSeek, Qwen, GLM) refuses images here.
+                self._require_conversation_images(list_neutral)
                 list_normalized.append(
                     {
                         "role": str_neutral_role,
-                        "content": self._converse_blocks_for_neutral(
-                            neutral_parts(content, str_neutral_role)
-                        ),
+                        "content": self._converse_blocks_for_neutral(list_neutral),
                     }
                 )
                 continue
