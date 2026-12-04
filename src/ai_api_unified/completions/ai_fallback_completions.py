@@ -59,6 +59,7 @@ from typing import Any, ClassVar, Type, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 
+from ..conversation_media import is_neutral_content
 from ..ai_base import (
     iterate_in_copied_context,
     AIBaseCompletions,
@@ -367,7 +368,8 @@ def history_family_of(messages: list[dict[str, Any]]) -> str | None:
             # assistant message carrying SDK fields.
             return "openai"
         content: Any = message.get("content")
-        if not isinstance(content, list):
+        if not isinstance(content, list) or is_neutral_content(content):
+            # A string, or neutral text and media parts any engine replays.
             continue
         for block in content:
             if isinstance(block, dict):
@@ -1426,8 +1428,10 @@ class AiFallbackCompletions(AIBaseCompletions):
         Reports whether a conversation history can replay on any engine.
 
         Neutral history is user, assistant, and system messages whose
-        content is plain text and that carry no other keys, since a key one
-        provider's SDK adds (annotations, refusal) is one another rejects.
+        content is plain text or a neutral parts list (text, images, PDFs;
+        see conversation_media.py) and that carry no other keys, since a key
+        one provider's SDK adds (annotations, refusal) is one another
+        rejects.
 
         Args:
             messages: Caller-managed message history.
@@ -1439,7 +1443,10 @@ class AiFallbackCompletions(AIBaseCompletions):
         return all(
             isinstance(message, dict)
             and str(message.get("role", "")) in FROZENSET_NEUTRAL_ROLES
-            and isinstance(message.get("content"), str)
+            and (
+                isinstance(message.get("content"), str)
+                or is_neutral_content(message.get("content"))
+            )
             and set(message) <= FROZENSET_NEUTRAL_MESSAGE_KEYS
             for message in messages
         )

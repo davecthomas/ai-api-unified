@@ -950,6 +950,35 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         # Normal return with the caller-facing conversation turn.
         return observed_result.return_value
 
+    def _neutral_media_content(self, list_parts: list[Any]) -> Any:
+        """
+        Chat Completions content parts: `text`, `image_url` with a data URL,
+        and `file` with a data URL for a PDF.
+        """
+        from ..conversation_media import MEDIA_KIND_IMAGE, MEDIA_KIND_PDF
+
+        list_content: list[dict[str, Any]] = []
+        # Loop over the parts in order.
+        for part in list_parts:
+            if part.kind == MEDIA_KIND_IMAGE:
+                list_content.append(
+                    {"type": "image_url", "image_url": {"url": part.data_url}}
+                )
+            elif part.kind == MEDIA_KIND_PDF:
+                list_content.append(
+                    {
+                        "type": "file",
+                        "file": {
+                            "filename": part.filename or "document.pdf",
+                            "file_data": part.data_url,
+                        },
+                    }
+                )
+            else:
+                list_content.append({"type": "text", "text": part.text})
+        # Normal return with the content parts.
+        return list_content
+
     def _build_tool_result_message_provider(
         self,
         *,

@@ -405,6 +405,9 @@ DICT_REVIEWED_OPENAI_METHODS: dict[str, str] = {
     "_build_structured_output_result_from_parts": "shared",
     "_build_tool_result_message_provider": "shared",
     "_build_turn_result_from_chat": "shared",
+    # image_url data URLs are the Chat Completions standard; a server that
+    # cannot read a PDF file part refuses it in its own error.
+    "_neutral_media_content": "shared",
     "_build_user_message_content": "overridden",
     "_client_for_call": "shared",
     "_extend_messages_with_turn_provider": "shared",

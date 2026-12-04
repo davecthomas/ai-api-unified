@@ -1,4 +1,4 @@
-# ai-api-unified 4.0.1
+# ai-api-unified 4.1.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -781,6 +781,41 @@ tool-result shape, so the loop above runs unchanged on `claude`, `openai`,
 `openai-responses`, `openai-compatible`, `google-gemini`, and tool-capable
 Bedrock models (Nova, Claude, DeepSeek V3.2, Qwen3, and GLM). On Gemini, tool calls carry no provider ids, so
 `AIToolCall.id` is the function name.
+
+### Images, PDFs, and files in conversations (from 4.1.0)
+
+A user message's `content` may be a list of text and media parts. Build a
+media part with `media_part`:
+
+```python
+from ai_api_unified import media_part
+
+messages = [{"role": "user", "content": [
+    {"type": "text", "text": "Does this contract renew automatically?"},
+    media_part(pdf_bytes, "application/pdf", filename="contract.pdf"),
+    media_part(png_bytes, "image/png"),
+]}]
+turn = client.send_conversation(system_prompt, messages, tools=tools)
+```
+
+- **Accepted:** PNG, JPEG, GIF, and WebP images; PDF; and text files
+  (`text/*`, JSON, XML), which are sent as text headed with the file name.
+- **Every engine** translates the list into its own shape: `claude` and
+  Bedrock as image and document blocks, `openai` (and OpenAI-compatible,
+  Azure) as `image_url` and `file` parts, `openai-responses` as
+  `input_image` and `input_file`, `google-gemini` as inline data. The same
+  history runs on every engine, so a fallback chain can move it and a router
+  can route it. `send_structured_output` and `send_conversation_streaming`
+  take it too.
+- **Limits:** media goes on user messages only. Each part and each message
+  is capped at 20 MB, the strictest inline limit among the providers. A
+  list of text parts alone stays as it is, since it is also Claude's and
+  Chat Completions' own shape.
+- **Bedrock** names a PDF from its file name (letters, digits, spaces,
+  hyphens, parentheses, and brackets), and adds a short text block when a
+  message carries a document and no text, which Converse requires.
+- **Guardrails** read attached text files like the caller's own text. They
+  cannot read images or PDFs. A conversation with media is not cached.
 
 ### Streaming a conversation turn (send_conversation_streaming)
 

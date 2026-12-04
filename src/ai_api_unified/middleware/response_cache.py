@@ -246,6 +246,11 @@ def _canonical(value: Any) -> Any:
 
 def _has_media(dict_args: dict[str, Any]) -> bool:
     """True when any argument carries media attachments."""
+    from ..conversation_media import has_neutral_media
+
+    if has_neutral_media(dict_args.get("messages")):
+        # Early return: a conversation carries an image or a file.
+        return True
     # Loop over the arguments for a params object with media.
     for value in dict_args.values():
         checker: Any = getattr(value, "has_included_media", None)

@@ -4,6 +4,7 @@ import asyncio
 import itertools
 import json
 import logging
+import re
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -24,6 +25,12 @@ from ..thinking import (
     claude_thinking_request_fields,
     nova_thinking_capabilities,
     nova_thinking_request_fields,
+)
+from ..conversation_media import (
+    MEDIA_KIND_IMAGE,
+    MEDIA_KIND_PDF,
+    is_neutral_content,
+    neutral_parts,
 )
 from ..ai_base import (
     TEMPERATURE_REASON_MODEL_REJECTS,
@@ -2222,6 +2229,18 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         # Loop over messages so each interface-shaped entry maps to blocks.
         for dict_message in messages:
             content: Any = dict_message.get("content")
+            if is_neutral_content(content):
+                # Neutral text, image, and PDF parts become Converse blocks.
+                str_neutral_role: str = str(dict_message.get("role", "user"))
+                list_normalized.append(
+                    {
+                        "role": str_neutral_role,
+                        "content": self._converse_blocks_for_neutral(
+                            neutral_parts(content, str_neutral_role)
+                        ),
+                    }
+                )
+                continue
             if isinstance(content, list) and self._is_converse_block_list(content):
                 # Already Converse-shaped: helper output passes through.
                 list_normalized.append(dict_message)
@@ -2248,6 +2267,61 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             )
         # Normal return with Converse-shaped messages.
         return list_normalized
+
+    @staticmethod
+    def _converse_blocks_for_neutral(list_parts: list[Any]) -> list[dict[str, Any]]:
+        """
+        Converse content blocks for neutral parts: `text`, `image` with raw
+        bytes, and `document` (PDF) with raw bytes and a name.
+
+        Converse names a document with letters, digits, spaces, hyphens,
+        parentheses, and square brackets, no two spaces together, and unique
+        within the message; it also wants a text block beside a document, so
+        one is added when the message has none.
+        """
+        list_blocks: list[dict[str, Any]] = []
+        set_names: set[str] = set()
+        bool_has_document: bool = False
+        # Loop over the parts in order.
+        for int_index, part in enumerate(list_parts):
+            if part.kind == MEDIA_KIND_IMAGE:
+                list_blocks.append(
+                    {
+                        "image": {
+                            "format": part.mime_type.split("/", 1)[1],
+                            "source": {"bytes": part.data},
+                        }
+                    }
+                )
+            elif part.kind == MEDIA_KIND_PDF:
+                str_stem: str = re.sub(
+                    r"\.pdf$", "", part.filename or "", flags=re.IGNORECASE
+                )
+                str_name: str = (
+                    re.sub(
+                        r"\s{2,}", " ", re.sub(r"[^A-Za-z0-9 ()\[\]-]", " ", str_stem)
+                    ).strip()
+                    or f"document {int_index + 1}"
+                )
+                while str_name in set_names:
+                    str_name = f"{str_name} ({int_index + 1})"
+                set_names.add(str_name)
+                bool_has_document = True
+                list_blocks.append(
+                    {
+                        "document": {
+                            "format": "pdf",
+                            "name": str_name,
+                            "source": {"bytes": part.data},
+                        }
+                    }
+                )
+            else:
+                list_blocks.append({"text": part.text})
+        if bool_has_document and not any("text" in block for block in list_blocks):
+            list_blocks.append({"text": "See the attached document."})
+        # Normal return with the Converse blocks.
+        return list_blocks
 
     @classmethod
     def _converse_content_block_keys(cls) -> frozenset[str]:
