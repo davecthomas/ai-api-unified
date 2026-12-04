@@ -471,11 +471,15 @@ def _texts_from_content(content: Any) -> list[str]:
             if isinstance(part, str):
                 list_texts.append(part)
             elif isinstance(part, dict) and part.get("type") == NEUTRAL_PART_MEDIA:
-                # An attached text file is read like the caller's own text;
-                # images and PDFs carry none the checks can read.
+                # An attached text file is read like the caller's own text
+                # (its heading names the file). An image or PDF carries no
+                # text the checks can read, but its file name reaches the
+                # model (a PDF's title, an OpenAI file name), so it is read.
                 str_file_text: str | None = media_text(part)
                 if str_file_text is not None:
                     list_texts.append(str_file_text)
+                elif isinstance(part.get("filename"), str) and part["filename"]:
+                    list_texts.append(part["filename"])
             elif isinstance(part, dict):
                 for str_key in TUPLE_TEXT_KEYS:
                     value: Any = part.get(str_key)

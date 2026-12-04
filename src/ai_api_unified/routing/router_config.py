@@ -513,11 +513,20 @@ def classification_text_for(
             # Early return with plain text content.
             return content
         if isinstance(content, list):
-            list_parts: list[str] = [
-                str(block.get("text"))
-                for block in content
-                if isinstance(block, dict) and isinstance(block.get("text"), str)
-            ]
+            from ..conversation_media import media_text
+
+            list_parts: list[str] = []
+            # Loop over the blocks: text, and attached text files, which the
+            # model reads as text, so they weigh in the request's difficulty.
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if isinstance(block.get("text"), str):
+                    list_parts.append(str(block["text"]))
+                    continue
+                str_file_text: str | None = media_text(block)
+                if str_file_text is not None:
+                    list_parts.append(str_file_text)
             if list_parts:
                 # Early return with the text blocks joined.
                 return "\n".join(list_parts)

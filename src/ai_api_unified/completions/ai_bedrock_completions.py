@@ -79,6 +79,10 @@ from ..util.env_settings import EnvSettings
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
+# Converse's inline limits per image and per document (AWS Bedrock docs).
+INT_CONVERSE_MAX_IMAGE_BYTES: int = 3_750_000
+INT_CONVERSE_MAX_DOCUMENT_BYTES: int = 4_500_000
+
 
 class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
     """
@@ -229,6 +233,8 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
                 for marker in cls.TUPLE_REASONING_MODEL_MARKERS
             ),
             supported_data_types=list_data_types,
+            # Open-weight families (DeepSeek, Qwen, GLM) read text only.
+            accepts_conversation_images=not bool_open_weight,
             supports_streaming=True,
             supports_async=True,
             supports_token_counting=not bool_open_weight,
@@ -2288,6 +2294,21 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         bool_has_document: bool = False
         # Loop over the parts in order.
         for int_index, part in enumerate(list_parts):
+            int_limit: int | None = (
+                INT_CONVERSE_MAX_IMAGE_BYTES
+                if part.kind == MEDIA_KIND_IMAGE
+                else (
+                    INT_CONVERSE_MAX_DOCUMENT_BYTES
+                    if part.kind == MEDIA_KIND_PDF
+                    else None
+                )
+            )
+            if int_limit is not None and len(part.data) > int_limit:
+                # Refused here, not by Converse with a ValidationException.
+                raise ValueError(
+                    f"A {part.kind} of {len(part.data)} bytes exceeds Bedrock "
+                    f"Converse's limit of {int_limit} bytes."
+                )
             if part.kind == MEDIA_KIND_IMAGE:
                 list_blocks.append(
                     {
