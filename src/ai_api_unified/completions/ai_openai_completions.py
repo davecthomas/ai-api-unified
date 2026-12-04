@@ -20,6 +20,7 @@ from ai_api_unified.ai_completions_exceptions import (
 from ai_api_unified.ai_openai_base import AIOpenAIBase
 
 from ..ai_base import (
+    TEMPERATURE_REASON_MODEL_REJECTS,
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
@@ -271,6 +272,42 @@ class AICompletionsPromptParamsOpenAI(AICompletionsPromptParamsBase):
         if not self.detail_hints or index >= len(self.detail_hints):
             return self.DETAIL_VALUE_AUTO
         return self.detail_hints[index]
+
+
+_RE_OPENAI_REASONING_MODEL: re.Pattern[str] = re.compile(r"(^|[/:_-])(o\d|gpt-5|gpt-6)")
+
+
+def apply_openai_temperature(client: Any, dict_request_kwargs: dict[str, Any]) -> None:
+    """
+    Applies a call's temperature to a merged OpenAI request (Chat
+    Completions or Responses), or records why it was dropped.
+
+    OpenAI reasoning models take only their default temperature. A request
+    counts as one when it carries a reasoning control (the library's or the
+    caller's own `reasoning_effort` / `reasoning`) or names a reasoning
+    model family (o-series, gpt-5, gpt-6). An Azure deployment is judged by
+    the model it is mapped to (providers.azure_openai.deployments), since
+    its name (`prod-gpt`) need not name the model. A caller's own
+    `temperature` wins.
+    """
+    list_names: list[str] = [str(getattr(client, "model_name", "") or "").lower()]
+    target: Any = getattr(client, "_pricing_target", None)
+    if isinstance(target, tuple) and len(target) == 2:
+        list_names.append(str(target[1] or "").lower())
+    bool_reasoning: bool = (
+        "reasoning_effort" in dict_request_kwargs
+        or "reasoning" in dict_request_kwargs
+        or any(_RE_OPENAI_REASONING_MODEL.search(name) for name in list_names)
+    )
+    dict_request_kwargs.update(
+        client._temperature_request_kwargs(
+            str_reject_reason=(
+                TEMPERATURE_REASON_MODEL_REJECTS if bool_reasoning else None
+            ),
+            bool_caller_set="temperature" in dict_request_kwargs,
+            caller_value=dict_request_kwargs.get("temperature"),
+        )
+    )
 
 
 class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
@@ -636,9 +673,19 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         if getattr(message, "refusal", None):
             finish_reason = AIFinishReason.REFUSAL
         str_text: str | None = getattr(message, "content", None) or None
+        # OpenAI itself returns no reasoning text on Chat Completions;
+        # OpenAI-compatible servers (vLLM, DeepSeek, Ollama) send it in
+        # reasoning_content or reasoning.
+        str_thinking: str | None = None
+        for str_field in ("reasoning_content", "reasoning"):
+            value: Any = getattr(message, str_field, None)
+            if isinstance(value, str) and value:
+                str_thinking = value
+                break
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text,
+            thinking_text=str_thinking,
             tool_calls=list_tool_calls,
             finish_reason=finish_reason,
             raw_content=self._serialize_chat_assistant_message(message),
@@ -709,6 +756,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         dict_request_kwargs.update(self._thinking_request_kwargs())
         # provider_options merge last so callers can extend the raw request.
         dict_request_kwargs.update(dict_merge_options)
+        apply_openai_temperature(self, dict_request_kwargs)
         # Normal return with the chat-shaped conversation request.
         return dict_request_kwargs
 
@@ -1156,6 +1204,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         dict_request_kwargs.update(self._build_prompt_cache_kwargs(prompt_cache))
         dict_request_kwargs.update(self._thinking_request_kwargs())
         dict_request_kwargs.update(dict_merge_options)
+        apply_openai_temperature(self, dict_request_kwargs)
         # Normal return with the chat-shaped structured request.
         return dict_request_kwargs
 

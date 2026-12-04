@@ -24,6 +24,7 @@ import json
 import logging
 import urllib.parse
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any, ClassVar, Type
 
 from anthropic import APIConnectionError, APIStatusError, APITimeoutError
@@ -31,6 +32,8 @@ from pydantic import ValidationError
 
 from ..ai_anthropic_base import AIAnthropicBase
 from ..ai_base import (
+    register_stream_closer,
+    stream_interrupter,
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
@@ -39,7 +42,9 @@ from ..ai_base import (
     AIBatchRequestItem,
     AIBatchResultItem,
     AIBatchStatus,
+    AIConversationStreamEvent,
     AIFinishReason,
+    TEMPERATURE_REASON_API_VERSION,
     AIStructuredOutputResult,
     AIStructuredPrompt,
     AICompletionsCapabilitiesBase,
@@ -54,10 +59,13 @@ from ..ai_base import (
     SupportedDataType,
 )
 from ..thinking import (
+    CLAUDE_CLASS_ALWAYS_ON,
     THINKING_REASON_FORCED_TOOL_CHOICE,
+    THINKING_TEXT_REQUESTED,
     THINKING_REASON_NO_CONTROL,
     AIThinkingLevel,
     claude_thinking_capabilities,
+    claude_thinking_class,
     claude_thinking_request_fields,
 )
 from ..ai_provider_exceptions import (
@@ -894,6 +902,12 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 "name": str(getattr(block, "name", "") or ""),
                 "input": dict(getattr(block, "input", None) or {}),
             }
+        if str_block_type == "thinking":
+            return {
+                "type": "thinking",
+                "thinking": getattr(block, "thinking", "") or "",
+                "signature": getattr(block, "signature", "") or "",
+            }
         # Normal return with a minimal typed placeholder for unknown blocks.
         return {"type": str_block_type}
 
@@ -949,6 +963,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         Maps one Messages API response onto the provider-neutral AITurnResult.
         """
         list_text_parts: list[str] = []
+        list_thinking_parts: list[str] = []
         list_tool_calls: list[AIToolCall] = []
         list_raw_blocks: list[dict[str, Any]] = []
         # Loop over response blocks so text, tool calls, and raw replay content align.
@@ -957,6 +972,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             str_block_type: str = str(getattr(block, "type", "") or "")
             if str_block_type == "text":
                 list_text_parts.append(getattr(block, "text", "") or "")
+            elif str_block_type == "thinking":
+                str_thinking: Any = getattr(block, "thinking", None)
+                if isinstance(str_thinking, str) and str_thinking:
+                    list_thinking_parts.append(str_thinking)
             elif str_block_type == "tool_use":
                 list_tool_calls.append(
                     AIToolCall(
@@ -971,9 +990,11 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             self.DICT_FINISH_REASON_MAP,
         )
         str_text: str = "".join(list_text_parts)
+        str_thinking_text: str = "\n\n".join(list_thinking_parts)
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
+            thinking_text=str_thinking_text or None,
             tool_calls=list_tool_calls,
             finish_reason=finish_reason,
             raw_content=list_raw_blocks,
@@ -1259,6 +1280,70 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
     # ── Conversation turns and tool use ─────────────────────────────────────
 
+    # Models whose thinking text is omitted unless the request asks for
+    # display: "summarized" (Claude Opus 4.7 and later, the 5.x family).
+    TUPLE_THINKING_OMITTED_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
+        "claude-opus-4-7",
+        "claude-opus-4-8",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-5",
+        "claude-fable-5",
+        "claude-mythos",
+    )
+
+    def _apply_call_options(self, dict_request_kwargs: dict[str, Any]) -> None:
+        """
+        Applies the call's thinking-text request and records its temperature,
+        after provider_options are merged so a caller's own `thinking` or
+        `extra_body` is taken into account.
+
+        The anthropic SDK 2.x sends API version 2026-10-21, which rejects
+        sampling fields on every model, so a temperature is never sent.
+        """
+        self._apply_thinking_display(dict_request_kwargs)
+        dict_extra: Any = dict_request_kwargs.get("extra_body")
+        bool_caller_set: bool = isinstance(dict_extra, dict) and (
+            "temperature" in dict_extra
+        )
+        self._temperature_request_kwargs(
+            str_reject_reason=TEMPERATURE_REASON_API_VERSION,
+            bool_caller_set=bool_caller_set,
+            caller_value=dict_extra.get("temperature") if bool_caller_set else None,
+        )
+
+    def _apply_thinking_display(self, dict_request_kwargs: dict[str, Any]) -> None:
+        """
+        Asks for summarized thinking text when the call set
+        include_thinking and the model omits it by default.
+        """
+        if not THINKING_TEXT_REQUESTED.get():
+            # Early return: the call did not ask for thinking text.
+            return
+        str_model: str = str(self.completions_model or "").lower()
+        if not any(
+            marker in str_model for marker in self.TUPLE_THINKING_OMITTED_MODEL_MARKERS
+        ):
+            # Early return: this model returns thinking text by default.
+            return
+        dict_thinking: Any = dict_request_kwargs.get("thinking")
+        if dict_thinking is None and (
+            claude_thinking_class(str(self.completions_model or ""))
+            == CLAUDE_CLASS_ALWAYS_ON
+        ):
+            # Always-on models get no `thinking` field from the level, so
+            # the display request brings its own (accepted live, 2026-12).
+            dict_request_kwargs["thinking"] = {
+                "type": "adaptive",
+                "display": "summarized",
+            }
+        elif (
+            isinstance(dict_thinking, dict)
+            and dict_thinking.get("type") in ("adaptive", "enabled")
+            and "display" not in dict_thinking
+        ):
+            dict_request_kwargs["thinking"] = {**dict_thinking, "display": "summarized"}
+
     def _build_conversation_request_kwargs(
         self,
         *,
@@ -1320,6 +1405,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # provider_options merge last so callers can extend the raw request;
         # unknown keys are the provider's to accept or reject.
         dict_request_kwargs.update(dict_merge_options)
+        self._apply_call_options(dict_request_kwargs)
         # Normal return with the Messages-shaped conversation request.
         return dict_request_kwargs
 
@@ -1529,6 +1615,127 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # Normal return with the caller-facing conversation turn.
         return observed_result.return_value
 
+    def _send_conversation_streaming_provider(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[AITool],
+        tool_choice: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None = None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """
+        Streams one conversation turn from the Messages API.
+
+        Yields text and thinking deltas as they arrive, rebuilds the content
+        blocks (tool calls and thinking signatures included) from the stream,
+        and yields the finished turn last, after the call is metered. No
+        retry wrapper: retrying a partly consumed stream would repeat output.
+        """
+        dict_merge_options, str_retry_override = self._split_provider_options(
+            provider_options
+        )
+        call_client: Any = self._client_for_call(
+            request_timeout_seconds=request_timeout_seconds,
+            retry_policy_override=str_retry_override,
+        )
+        dict_request_kwargs: dict[str, Any] = self._build_conversation_request_kwargs(
+            system_prompt=system_prompt,
+            messages=messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            max_response_tokens=max_response_tokens,
+            dict_merge_options=dict_merge_options,
+            **self._prompt_cache_hook_kwargs(prompt_cache),
+        )
+        dict_request_kwargs.pop("stream", None)
+        dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
+            self._build_conversation_observability_metadata(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_response_tokens=max_response_tokens,
+            )
+        )
+        dict_input_metadata["response_streaming"] = True
+        accumulator: _MessageStreamAccumulator = _MessageStreamAccumulator()
+
+        def _open_stream() -> Iterator[AIConversationStreamEvent]:
+            try:
+                stream: Any = call_client.messages.create(
+                    stream=True, **dict_request_kwargs
+                )
+            except Exception as exception:
+                self._raise_request_error(exception)
+                raise
+            interrupt: Any = stream_interrupter(stream)
+            if interrupt is not None:
+                # A cancelled async consumer wakes this thread's blocked read;
+                # the finally below then closes the stream on this thread.
+                register_stream_closer(interrupt)
+            try:
+                # Loop over Messages stream events so callers see each piece as it arrives.
+                for event in stream:
+                    event_out: AIConversationStreamEvent | None = accumulator.add(event)
+                    if event_out is not None:
+                        yield event_out
+            except Exception as exception:
+                self._raise_request_error(exception)
+                raise
+            finally:
+                # Release the HTTP connection, also when the caller stops early.
+                close: Any = getattr(stream, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
+            if not accumulator.bool_message_stop:
+                # The connection ended early: without message_stop the turn
+                # (its stop reason, its last blocks) cannot be trusted.
+                raise AiProviderRequestError(
+                    "Claude's stream ended before message_stop (stop_reason "
+                    f"{accumulator.stop_reason!r}); the turn is incomplete.",
+                    provider_engine="claude",
+                    fallback_reason=None,
+                )
+            accumulator.bool_completed = True
+
+        def _build_summary(provider_elapsed_ms: float) -> AiApiCallResultSummaryModel:
+            observed: AiApiObservedCompletionsResultModel[AITurnResult] = (
+                self._observed_turn_result(accumulator.response())
+            )
+            # Normal return with the streaming summary built from the rebuilt message.
+            return self._build_streaming_completions_observability_result_summary(
+                observed_result=observed,
+                provider_elapsed_ms=provider_elapsed_ms,
+                int_chunk_count=accumulator.int_chunk_count,
+                bool_stream_completed=accumulator.bool_completed,
+            )
+
+        def _events() -> Iterator[AIConversationStreamEvent]:
+            yield from self._execute_streaming_provider_call_with_observability(
+                operation="send_conversation_streaming",
+                dict_input_metadata=dict_input_metadata,
+                callable_open_stream=_open_stream,
+                callable_build_result_summary=_build_summary,
+                legacy_caller_id=self.user,
+            )
+            # A tool call cut off mid-input is refused after metering, so
+            # the tokens are still counted.
+            accumulator.raise_if_incomplete()
+            # The turn comes last, once the call above has been metered.
+            yield AIConversationStreamEvent(
+                turn=self._build_turn_result(accumulator.response())
+            )
+
+        # Normal return with the event stream.
+        return _events()
+
     def _build_tool_result_message_provider(
         self,
         *,
@@ -1609,6 +1816,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         )
         dict_request_kwargs.update(dict_thinking_kwargs)
         dict_request_kwargs.update(dict_merge_options)
+        self._apply_call_options(dict_request_kwargs)
         # Normal return with the Messages-shaped structured request.
         return dict_request_kwargs
 
@@ -2498,3 +2706,212 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             list_results.append(self._normalize_batch_result_item(result))
         # Normal return with the per-request batch results.
         return list_results
+
+
+class _StreamedBlock(SimpleNamespace):
+    """A content block rebuilt from a Messages stream; dumps as its dict."""
+
+    def model_dump(self) -> dict[str, Any]:
+        """The block as a replayable dictionary."""
+        # Normal return with a copy of the block's fields.
+        return dict(vars(self))
+
+
+class _MessageStreamAccumulator:
+    """
+    Rebuilds a Messages response from its stream events: the content blocks
+    (text, thinking with its signature, tool calls with their JSON input),
+    the stop reason, and usage. Turns each text or thinking delta into a
+    stream event for the caller.
+    """
+
+    def __init__(self) -> None:
+        self.list_blocks: list[dict[str, Any]] = []
+        self.dict_partial_json: dict[int, list[str]] = {}
+        self.stop_reason: str | None = None
+        self.start_usage: Any = None
+        self.output_tokens: int | None = None
+        self.int_chunk_count: int = 0
+        self.bool_completed: bool = False
+        # True once the provider's terminal event (message_stop) arrived.
+        self.bool_message_stop: bool = False
+        # Tool calls whose streamed input did not parse as a JSON object,
+        # as (name, id). A turn with any is refused, never handed over with
+        # empty arguments.
+        self.list_incomplete_tool_calls: list[tuple[str, str]] = []
+
+    @staticmethod
+    def _start_block(content_block: Any) -> dict[str, Any]:
+        """The opening dictionary for one content_block_start."""
+        model_dump: Any = getattr(content_block, "model_dump", None)
+        if callable(model_dump):
+            try:
+                dict_block: Any = model_dump()
+                if isinstance(dict_block, dict):
+                    # Early return with the SDK's own block shape.
+                    return dict_block
+            except TypeError:
+                pass
+        str_type: str = str(getattr(content_block, "type", "") or "")
+        if str_type == "tool_use":
+            # Early return with an empty tool call to fill from JSON deltas.
+            return {
+                "type": "tool_use",
+                "id": str(getattr(content_block, "id", "") or ""),
+                "name": str(getattr(content_block, "name", "") or ""),
+                "input": {},
+            }
+        if str_type == "thinking":
+            # Early return with an empty thinking block to fill.
+            return {"type": "thinking", "thinking": "", "signature": ""}
+        if str_type == "redacted_thinking":
+            # Early return with the opaque redacted block as sent.
+            return {
+                "type": "redacted_thinking",
+                "data": str(getattr(content_block, "data", "") or ""),
+            }
+        # Normal return with a text block (or an unknown type) to fill.
+        return {"type": str_type or "text", "text": ""}
+
+    def _block_at(self, int_index: int) -> dict[str, Any]:
+        """The block at a stream index, opening a text block if none came."""
+        while len(self.list_blocks) <= int_index:
+            self.list_blocks.append({"type": "text", "text": ""})
+        # Normal return with the block.
+        return self.list_blocks[int_index]
+
+    def add(self, event: Any) -> AIConversationStreamEvent | None:
+        """Takes one stream event; returns the caller's event for a delta."""
+        str_type: str = str(getattr(event, "type", "") or "")
+        int_index: Any = getattr(event, "index", None)
+        int_at: int = int_index if isinstance(int_index, int) else 0
+        if str_type == "message_start":
+            message: Any = getattr(event, "message", None)
+            self.start_usage = getattr(message, "usage", None)
+        elif str_type == "content_block_start":
+            dict_block: dict[str, Any] = self._start_block(
+                getattr(event, "content_block", None)
+            )
+            if dict_block.get("type") == "tool_use":
+                dict_block["input"] = {}
+            self._block_at(int_at)
+            self.list_blocks[int_at] = dict_block
+        elif str_type == "content_block_delta":
+            delta: Any = getattr(event, "delta", None)
+            str_delta_type: str = str(getattr(delta, "type", "") or "")
+            dict_block = self._block_at(int_at)
+            if str_delta_type == "text_delta":
+                str_text: str = getattr(delta, "text", "") or ""
+                dict_block["text"] = (dict_block.get("text") or "") + str_text
+                if str_text:
+                    self.int_chunk_count += 1
+                    # Early return with the text piece.
+                    return AIConversationStreamEvent(text=str_text)
+            elif str_delta_type == "thinking_delta":
+                str_thought: str = getattr(delta, "thinking", "") or ""
+                dict_block["thinking"] = (
+                    dict_block.get("thinking") or ""
+                ) + str_thought
+                if str_thought:
+                    # Early return with the thinking piece.
+                    return AIConversationStreamEvent(thinking=str_thought)
+            elif str_delta_type == "signature_delta":
+                dict_block["signature"] = (dict_block.get("signature") or "") + (
+                    getattr(delta, "signature", "") or ""
+                )
+            elif str_delta_type == "input_json_delta":
+                self.dict_partial_json.setdefault(int_at, []).append(
+                    getattr(delta, "partial_json", "") or ""
+                )
+        elif str_type == "content_block_stop":
+            self._close_tool_input(int_at)
+        elif str_type == "message_delta":
+            delta = getattr(event, "delta", None)
+            str_stop: Any = getattr(delta, "stop_reason", None)
+            if str_stop is not None:
+                self.stop_reason = str(str_stop)
+            int_output: Any = getattr(
+                getattr(event, "usage", None), "output_tokens", None
+            )
+            if isinstance(int_output, int):
+                self.output_tokens = int_output
+        elif str_type == "message_stop":
+            self.bool_message_stop = True
+        # Normal return: this event carries nothing for the caller.
+        return None
+
+    def _close_tool_input(self, int_index: int) -> None:
+        """Parses a finished tool call's streamed JSON input."""
+        list_parts: list[str] | None = self.dict_partial_json.pop(int_index, None)
+        if list_parts is None or int_index >= len(self.list_blocks):
+            # Early return: not a tool call with streamed input.
+            return
+        str_json: str = "".join(list_parts).strip()
+        parsed: Any
+        try:
+            parsed = json.loads(str_json) if str_json else {}
+        except json.JSONDecodeError:
+            parsed = None
+        dict_block: dict[str, Any] = self.list_blocks[int_index]
+        if not isinstance(parsed, dict):
+            # Cut off (max_tokens) or malformed: the arguments are unknown.
+            self.list_incomplete_tool_calls.append(
+                (str(dict_block.get("name") or ""), str(dict_block.get("id") or ""))
+            )
+            parsed = {}
+        dict_block["input"] = parsed
+
+    def raise_if_incomplete(self) -> None:
+        """
+        Refuses a finished stream whose tool call input was cut off or not
+        valid JSON. Handing it over with empty arguments would let a caller
+        run the tool on input the model never wrote.
+
+        Raises:
+            AiProviderRequestError: A tool call's input is incomplete.
+        """
+        # Loop over tool calls the stream never closed; each is judged too.
+        for int_index in list(self.dict_partial_json):
+            self._close_tool_input(int_index)
+        if not self.list_incomplete_tool_calls:
+            # Early return: every tool call parsed.
+            return
+        str_calls: str = ", ".join(
+            f"{str_name} ({str_id})"
+            for str_name, str_id in self.list_incomplete_tool_calls
+        )
+        str_hint: str = (
+            " The turn hit max_response_tokens; raise it and retry."
+            if self.stop_reason == "max_tokens"
+            else ""
+        )
+        raise AiProviderRequestError(
+            f"Claude's streamed tool call input is incomplete for {str_calls} "
+            f"(stop_reason {self.stop_reason!r}).{str_hint}",
+            provider_engine="claude",
+            fallback_reason=None,
+        )
+
+    def response(self) -> Any:
+        """The rebuilt Messages response, complete or as far as it got."""
+        # Loop over tool calls the stream left open (an abandoned stream).
+        for int_index in list(self.dict_partial_json):
+            self._close_tool_input(int_index)
+
+        def _count(name: str) -> int | None:
+            value: Any = getattr(self.start_usage, name, None)
+            return value if isinstance(value, int) else None
+
+        usage: SimpleNamespace = SimpleNamespace(
+            input_tokens=_count("input_tokens"),
+            cache_read_input_tokens=_count("cache_read_input_tokens"),
+            cache_creation_input_tokens=_count("cache_creation_input_tokens"),
+            cache_creation=getattr(self.start_usage, "cache_creation", None),
+            output_tokens=self.output_tokens,
+        )
+        # Normal return with a response-shaped namespace.
+        return SimpleNamespace(
+            content=[_StreamedBlock(**dict_block) for dict_block in self.list_blocks],
+            stop_reason=self.stop_reason,
+            usage=usage,
+        )

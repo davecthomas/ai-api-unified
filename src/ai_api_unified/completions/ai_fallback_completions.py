@@ -60,6 +60,7 @@ from typing import Any, ClassVar, Type, TypeVar
 from pydantic import BaseModel, ConfigDict
 
 from ..ai_base import (
+    iterate_in_copied_context,
     AIBaseCompletions,
     aenveloped_completions_call,
     enveloped_completions_call,
@@ -68,6 +69,7 @@ from ..ai_base import (
     AIBatchResultItem,
     AICompletionsCapabilitiesBase,
     AICompletionsPromptParamsBase,
+    AIConversationStreamEvent,
     AIPromptCacheHint,
     AIProviderOrgInfoBase,
     AIProviderOrgInfoCapability,
@@ -1674,6 +1676,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AIStructuredOutputResult:
         """
         Runs send_structured_output, failing over while messages are neutral.
@@ -1698,6 +1701,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 tuple_capabilities=("supports_structured_output",),
                 bool_allow_fallback=bool_allowed,
@@ -1718,6 +1722,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AIStructuredOutputResult:
         """Async twin of send_structured_output."""
         int_start, bool_allowed, dict_options, str_family = self._routing_for(
@@ -1737,6 +1742,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 tuple_capabilities=("supports_async", "supports_structured_output"),
                 bool_allow_fallback=bool_allowed,
@@ -1758,6 +1764,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AITurnResult:
         """
         Sends one conversation turn, failing over while the history is neutral.
@@ -1781,6 +1788,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 tuple_capabilities=("supports_tool_use",),
                 bool_allow_fallback=bool_allowed,
@@ -1800,6 +1808,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AITurnResult:
         """Async twin of send_conversation."""
         int_start, bool_allowed, dict_options, str_family = self._routing_for(
@@ -1818,12 +1827,163 @@ class AiFallbackCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 tuple_capabilities=("supports_async", "supports_tool_use"),
                 bool_allow_fallback=bool_allowed,
                 int_start=int_start,
                 str_family=str_family,
             )
+
+    def send_conversation_streaming(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[AITool] | None = None,
+        tool_choice: str | None = None,
+        max_response_tokens: int | None = None,
+        request_timeout_seconds: float | None = None,
+        provider_options: dict[str, Any] | None = None,
+        prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """
+        Streams one conversation turn, failing over only before the first
+        event, with the same history rules as send_conversation.
+        """
+        str_operation: str = self.STREAM_OPERATION_CONVERSATION
+        int_start, bool_allowed, dict_options, str_family = self._routing_for(
+            messages, self._stream_provider_options(provider_options)
+        )
+
+        def _open() -> Iterator[AIConversationStreamEvent]:
+            # Normal return with the failover-aware stream, charged to one request.
+            return self._stream_with_request_cost_scope(
+                str_operation,
+                lambda: self._stream_conversation_with_fallback(
+                    system_prompt=system_prompt,
+                    messages=messages,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    max_response_tokens=max_response_tokens,
+                    request_timeout_seconds=request_timeout_seconds,
+                    provider_options=dict_options,
+                    prompt_cache=prompt_cache,
+                    temperature=temperature,
+                    int_start=int_start,
+                    bool_allowed=bool_allowed,
+                    str_family=str_family,
+                    purpose_options=provider_options,
+                ),
+            )
+
+        # Normal return with the enveloped stream, isolated from the caller's context.
+        return iterate_in_copied_context(
+            lambda: self._enveloped_stream(str_operation, _open)
+        )
+
+    def _stream_conversation_with_fallback(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[AITool] | None,
+        tool_choice: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None,
+        temperature: float | None = None,
+        int_start: int,
+        bool_allowed: bool,
+        str_family: str | None,
+        purpose_options: dict[str, Any] | None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """Generator behind send_conversation_streaming."""
+        str_operation: str = self.STREAM_OPERATION_CONVERSATION
+        last_error: AiProviderRequestError | None = None
+        int_failed_from: int = int_start
+        set_failed_accounts: set[tuple[str, str | None]] = set()
+        with self._purpose_scope(purpose_options):
+            # Loop over the chain until a candidate yields its first event.
+            for int_index, client, bool_is_last, int_next in self._attempts(
+                int_start=int_start,
+                bool_allow_fallback=bool_allowed,
+                tuple_capabilities=("supports_tool_use",),
+                set_failed_accounts=set_failed_accounts,
+                str_family=str_family,
+            ):
+                # The candidate's index tags its calls for the stream's whole
+                # life, as on blocking calls. This generator runs in its own
+                # copied context (iterate_in_copied_context), so the scope
+                # never shows in the caller's between events.
+                with candidate_index_scope(int_index):
+                    try:
+                        iterator: Iterator[AIConversationStreamEvent] = (
+                            client.send_conversation_streaming(
+                                system_prompt,
+                                messages,
+                                tools=tools,
+                                tool_choice=tool_choice,
+                                max_response_tokens=max_response_tokens,
+                                request_timeout_seconds=request_timeout_seconds,
+                                provider_options=provider_options,
+                                prompt_cache=prompt_cache,
+                                temperature=temperature,
+                            )
+                        )
+                        first: AIConversationStreamEvent = next(iterator)
+                    except StopIteration:
+                        self._mark_served(int_index)
+                        self._last_route_index = int_index
+                        # Early return: the candidate served an empty stream.
+                        return
+                    except Exception as exception:
+                        error: AiProviderRequestError | None = self._typed_error(
+                            client, exception
+                        )
+                        if error is None:
+                            raise
+                        if not self._should_continue(
+                            error,
+                            int_index=int_index,
+                            bool_is_last=bool_is_last,
+                            str_operation=str_operation,
+                            set_failed_accounts=set_failed_accounts,
+                            int_next=int_next,
+                        ):
+                            # A later candidate's history rejection does not
+                            # hide the failure that moved the call.
+                            raised: AiProviderRequestError = self._first_failure(
+                                error, last_error, int_index, str_operation, str_family
+                            )
+                            if raised is error and error is exception:
+                                # Bare re-raise keeps the engine's own cause chain.
+                                raise
+                            raise raised from exception
+                        if last_error is None:
+                            int_failed_from = int_index
+                        last_error = error
+                        continue
+                    if last_error is not None:
+                        self._log_served_by_fallback(
+                            int_index, int_failed_from, str_operation, last_error
+                        )
+                    self._mark_served(int_index)
+                    # Loop over the serving candidate's events, stamping the turn.
+                    for event in _chain_first(first, iterator):
+                        if event.turn is not None:
+                            event = event.model_copy(
+                                update={
+                                    "turn": self._stamp_route(event.turn, int_index)
+                                }
+                            )
+                        yield event
+                    # Early return: the stream completed on this candidate.
+                    return
+        # Normal exit: every later candidate was skipped after a failure.
+        raise self._exhausted(last_error, int_start, str_operation)
 
     def _client_for_history(self, messages: list[dict[str, Any]]) -> AIBaseCompletions:
         """
@@ -1948,3 +2108,9 @@ class AiFallbackCompletions(AIBaseCompletions):
             timeout_seconds=timeout_seconds,
             poll_interval_seconds=poll_interval_seconds,
         )
+
+
+def _chain_first(first: Any, iterator: Iterator[Any]) -> Iterator[Any]:
+    """Yields an already-taken first item, then the rest of its iterator."""
+    yield first
+    yield from iterator

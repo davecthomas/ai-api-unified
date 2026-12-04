@@ -44,6 +44,7 @@ from decimal import Decimal
 from typing import Any, ClassVar, Type, TypeVar
 
 from ..ai_base import (
+    iterate_in_copied_context,
     AIBaseClassifier,
     aenveloped_completions_call,
     enveloped_completions_call,
@@ -55,6 +56,7 @@ from ..ai_base import (
     AIClassificationResult,
     AICompletionsCapabilitiesBase,
     AICompletionsPromptParamsBase,
+    AIConversationStreamEvent,
     AIPromptCacheHint,
     AIProviderOrgInfoBase,
     AIProviderOrgInfoCapability,
@@ -2081,6 +2083,7 @@ class AiRouterCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AIStructuredOutputResult:
         str_route_id: str = uuid.uuid4().hex
         dict_options, str_route, str_floor, str_ceiling = self._strip_route_option(
@@ -2110,6 +2113,7 @@ class AiRouterCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 int_index=int_index,
                 str_method=str_method,
@@ -2137,6 +2141,7 @@ class AiRouterCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AIStructuredOutputResult:
         str_route_id: str = uuid.uuid4().hex
         dict_options, str_route, str_floor, str_ceiling = self._strip_route_option(
@@ -2166,6 +2171,7 @@ class AiRouterCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 int_index=int_index,
                 str_method=str_method,
@@ -2192,6 +2198,7 @@ class AiRouterCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AITurnResult:
         str_route_id: str = uuid.uuid4().hex
         dict_options, str_route, str_floor, str_ceiling = self._strip_route_option(
@@ -2220,6 +2227,7 @@ class AiRouterCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 int_index=int_index,
                 str_method=str_method,
@@ -2246,6 +2254,7 @@ class AiRouterCompletions(AIBaseCompletions):
         request_timeout_seconds: float | None = None,
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
     ) -> AITurnResult:
         str_route_id: str = uuid.uuid4().hex
         dict_options, str_route, str_floor, str_ceiling = self._strip_route_option(
@@ -2274,6 +2283,7 @@ class AiRouterCompletions(AIBaseCompletions):
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
+                    temperature=temperature,
                 ),
                 int_index=int_index,
                 str_method=str_method,
@@ -2287,6 +2297,161 @@ class AiRouterCompletions(AIBaseCompletions):
             return await self._awith_request_cost_scope(
                 "asend_conversation", _routed, request_id=str_route_id
             )
+
+    def send_conversation_streaming(
+        self,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[AITool] | None = None,
+        tool_choice: str | None = None,
+        max_response_tokens: int | None = None,
+        request_timeout_seconds: float | None = None,
+        provider_options: dict[str, Any] | None = None,
+        prompt_cache: AIPromptCacheHint | None = None,
+        temperature: float | None = None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """
+        Classifies once, then streams the turn from the chosen tier;
+        escalation happens only before the first event.
+        """
+        str_operation: str = self.STREAM_OPERATION_CONVERSATION
+        str_route_id: str = uuid.uuid4().hex
+        dict_options, str_route, str_floor, str_ceiling = self._strip_route_option(
+            self._stream_provider_options(provider_options)
+        )
+
+        def _open() -> Iterator[AIConversationStreamEvent]:
+            # Normal return with the routing stream, charged to one request.
+            return self._stream_with_request_cost_scope(
+                str_operation,
+                lambda: self._stream_conversation(
+                    system_prompt=system_prompt,
+                    messages=messages,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    max_response_tokens=max_response_tokens,
+                    request_timeout_seconds=request_timeout_seconds,
+                    provider_options=dict_options,
+                    prompt_cache=prompt_cache,
+                    temperature=temperature,
+                    str_route=str_route,
+                    str_floor=str_floor,
+                    str_ceiling=str_ceiling,
+                    str_route_id=str_route_id,
+                    purpose_options=provider_options,
+                ),
+                request_id=str_route_id,
+            )
+
+        # Normal return with the enveloped stream, isolated from the caller's context.
+        return iterate_in_copied_context(
+            lambda: self._enveloped_stream(str_operation, _open)
+        )
+
+    def _stream_conversation(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[AITool] | None,
+        tool_choice: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None,
+        temperature: float | None = None,
+        str_route: str | None,
+        str_floor: str | None,
+        str_ceiling: str | None,
+        str_route_id: str,
+        purpose_options: dict[str, Any] | None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """Generator behind send_conversation_streaming."""
+        str_operation: str = self.STREAM_OPERATION_CONVERSATION
+        with self._purpose_scope(purpose_options):
+            int_index, str_method, decision = self._select(
+                str_text=classification_text_for(None, messages),
+                messages=messages,
+                str_route=str_route,
+                str_floor=str_floor,
+                str_ceiling=str_ceiling,
+                str_operation=str_operation,
+                str_route_id=str_route_id,
+            )
+            self._log_routed(
+                str_operation, str_route_id, int_index, str_method, decision
+            )
+            str_family: str | None = history_family_of(messages or [])
+            int_current: int | None = int_index
+            # Loop over tiers until one yields its first event.
+            while True:
+                client: AIBaseCompletions | None = self._client_at(int_current)
+                if client is None:
+                    int_current = self._next_after_unbuildable(
+                        int_current, int_index, str_operation, str_route_id, str_family
+                    )
+                    continue
+                token = self._push_tags(
+                    {
+                        TAG_ROUTE_ID: str_route_id,
+                        TAG_ROUTE_TIER: self._tier_label(int_current),
+                        TAG_ROUTE_METHOD: str_method,
+                    }
+                )
+                try:
+                    iterator: Iterator[AIConversationStreamEvent] = (
+                        client.send_conversation_streaming(
+                            system_prompt,
+                            messages,
+                            tools=tools,
+                            tool_choice=tool_choice,
+                            max_response_tokens=max_response_tokens,
+                            request_timeout_seconds=request_timeout_seconds,
+                            provider_options=provider_options,
+                            prompt_cache=prompt_cache,
+                            temperature=temperature,
+                        )
+                    )
+                    first: AIConversationStreamEvent = next(iterator)
+                except StopIteration:
+                    reset_observability_context(token)
+                    self._last_tier_index = int_current
+                    self._last_route_client = client
+                    # Early return: an empty stream.
+                    return
+                except Exception as exception:
+                    reset_observability_context(token)
+                    if not self._should_escalate(
+                        int_current, int_index, exception, str_family
+                    ):
+                        raise
+                    assert int_current is not None and int_index is not None
+                    int_next: int | None = self._next_tier(
+                        int_current, int_index, str_family
+                    )
+                    assert int_next is not None
+                    self._log_tier_exhausted(
+                        str_operation, str_route_id, int_current, int_next, exception
+                    )
+                    int_current = int_next
+                    continue
+                note_served_route(
+                    route_tier=self._tier_label(int_current),
+                    route_method=str_method,
+                    route_confidence=(
+                        decision.confidence if decision is not None else None
+                    ),
+                )
+                self._last_tier_index = int_current
+                self._last_route_client = client
+                try:
+                    yield first
+                    yield from iterator
+                finally:
+                    reset_observability_context(token)
+                # Early return: the stream completed on this tier.
+                return
 
     # ── History helpers ─────────────────────────────────────────────────────
 

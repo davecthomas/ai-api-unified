@@ -1,4 +1,4 @@
-# ai-api-unified 3.45.0
+# ai-api-unified 4.0.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -781,6 +781,52 @@ tool-result shape, so the loop above runs unchanged on `claude`, `openai`,
 `openai-responses`, `openai-compatible`, `google-gemini`, and tool-capable
 Bedrock models (Nova, Claude, DeepSeek V3.2, Qwen3, and GLM). On Gemini, tool calls carry no provider ids, so
 `AIToolCall.id` is the function name.
+
+### Streaming a conversation turn (send_conversation_streaming)
+
+`send_conversation_streaming` takes `send_conversation`'s arguments and
+yields events as the model writes: `event.text` and `event.thinking` pieces,
+then one last event whose `event.turn` is the finished `AITurnResult`. Run
+the tool loop from that turn as above. `asend_conversation_streaming` is the
+async twin.
+
+```python
+for event in client.send_conversation_streaming("You are a support agent.", messages, tools=tools):
+    if event.text:
+        show(event.text)                 # the answer, as it arrives
+    elif event.turn is not None:
+        turn = event.turn                # tool calls, raw_content, usage, cost
+```
+
+`claude` streams natively, including thinking and tool calls. Other engines
+send the whole answer as one piece, then the turn. A fallback chain or router
+moves to another model only before the first event. Streamed turns skip the
+response cache and the output guardrail checks, and a model pin
+(`provider_options["model"]`) is refused.
+
+`AITurnResult.thinking_text` holds the model's reasoning, on blocking and
+streamed turns. Claude Opus 4.7 and later, Sonnet 5 and 5.5, Haiku 5.5,
+Fable, Mythos, Gemini, and the OpenAI Responses API return it only when
+asked: pass `provider_options={"include_thinking": True}`. Older Claude
+models, Bedrock, and OpenAI-compatible servers return it whenever the model
+reasons. A Responses reasoning summary needs a verified OpenAI organization.
+
+### Temperature
+
+`send_conversation`, `send_structured_output`, and
+`send_conversation_streaming` (and their async twins) take
+`temperature=` from 0 to 2. Each engine sends it through its own field;
+Bedrock caps it at 1.0. OpenAI reasoning models and Claude on Bedrock (while
+thinking, or 4.7 and later) take only their default, so those calls drop it
+and warn once. The `claude` engine never sends it: anthropic SDK 2.x sends
+an API version that rejects sampling parameters on every model. A temperature you set
+yourself in `provider_options` wins. `result.temperature` records the
+requested value, the value sent, and the reason they differ.
+
+```python
+turn = client.send_conversation(system, messages, temperature=0.2)
+turn.temperature   # AITemperatureResolution(requested=0.2, applied=0.2, reason=None)
+```
 
 ### Async variants
 

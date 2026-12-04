@@ -117,6 +117,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_anthropic_batches.py": ("completions", "engine_anthropic"),
     "test_anthropic_completions.py": ("completions", "engine_anthropic"),
     "test_completions_conversation_api.py": ("completions", "engine_anthropic"),
+    "test_conversation_streaming.py": ("completions", "engine_anthropic"),
     # OpenAI engines
     "test_openai_responses_completions.py": ("completions", "engine_openai"),
     "test_openai_us_endpoint.py": ("completions", "engine_openai"),
@@ -152,6 +153,26 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "engine_bedrock",
     ),
     "test_multi_engine_conversation_api.py": (
+        "completions",
+        "engine_openai",
+        "engine_gemini",
+        "engine_bedrock",
+    ),
+    "test_streaming_review_fixes.py": (
+        "completions",
+        "engine_anthropic",
+        "engine_openai",
+        "engine_gemini",
+        "engine_bedrock",
+    ),
+    "test_temperature.py": (
+        "completions",
+        "engine_anthropic",
+        "engine_openai",
+        "engine_gemini",
+        "engine_bedrock",
+    ),
+    "test_thinking_text.py": (
         "completions",
         "engine_openai",
         "engine_gemini",

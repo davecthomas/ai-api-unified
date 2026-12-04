@@ -119,6 +119,11 @@ _WRAPPED_MARKER: str = "_ai_response_cache_wrapped"
 # only (a chain or router sets BOOL_ROUTES_CALLS), since the chain calls
 # each candidate's stream and that one is guarded there.
 STREAMING_METHOD: str = "send_prompt_streaming"
+# Every streaming method: input checks run before the stream opens.
+TUPLE_STREAMING_METHODS: tuple[str, ...] = (
+    STREAMING_METHOD,
+    "send_conversation_streaming",
+)
 
 # True while an outer public call owns the cache decision.
 RESPONSE_CACHE_ACTIVE: ContextVar[bool] = ContextVar(
@@ -780,6 +785,52 @@ def _stamp_flags(client: Any, result: Any) -> Any:
     return result
 
 
+def _guarded_conversation_stream(
+    client: Any, str_method: str, dict_args: dict[str, Any], stream: Any
+) -> Iterator[Any]:
+    """
+    Runs a streamed conversation turn inside one guard: the input checks
+    run at the first event, before the provider stream opens (the stream
+    is lazy), and their classifier calls, the turn's provider calls, and
+    the input flags all belong to one request. The finished turn is
+    stamped with the flags and the whole request's cost, as a blocking
+    turn is; output checks do not run on a stream.
+
+    The cache flag is set for the guard's life, as the blocking envelope
+    sets it, so a classifier call a check makes is not cached or guarded
+    again. Run through iterate_in_copied_context, so none of this shows in
+    the caller's context between events.
+    """
+    bool_turn_seen: bool = False
+    RESPONSE_CACHE_ACTIVE.set(True)
+    try:
+        with guard_input(str_method, dict_args, client) as list_flags:
+            _note_flags(client, list_flags)
+            # Loop over the stream's events, stamping the finished turn.
+            for event in stream:
+                if getattr(event, "turn", None) is not None:
+                    event = event.model_copy(
+                        update={
+                            "turn": guard_output(
+                                str_method, event.turn, list_flags, bool_check=False
+                            )
+                        }
+                    )
+                    bool_turn_seen = True
+                try:
+                    yield event
+                except GeneratorExit:
+                    if not bool_turn_seen:
+                        raise
+                    # Early exit: the caller stopped at the finished turn,
+                    # so the request closes as served.
+                    break
+    finally:
+        close: Any = getattr(stream, "close", None)
+        if callable(close):
+            close()
+
+
 def guarded_stream(func: Callable[..., Any]) -> Callable[..., Any]:
     """Runs the input checks before a streaming call opens; output is unchecked."""
     if getattr(func, _WRAPPED_MARKER, False):
@@ -789,10 +840,24 @@ def guarded_stream(func: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(func)
     def _wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         dict_args: dict[str, Any] = _bound_args(func, (self, *args), kwargs)
+        if func.__name__ == "send_conversation_streaming":
+            from ..ai_base import iterate_in_copied_context
+
+            # The request is validated now; the checks and the provider call
+            # run when the caller takes the first event.
+            stream: Any = func(self, *args, **kwargs)
+            # Normal return with the guarded event stream, isolated from the
+            # caller's context.
+            return iterate_in_copied_context(
+                lambda: _guarded_conversation_stream(
+                    self, func.__name__, dict_args, stream
+                )
+            )
         with guard_input(func.__name__, dict_args, self) as list_flags:
             _note_flags(self, list_flags)
-            # Normal return with the provider's stream, opened under the flags.
-            return func(self, *args, **kwargs)
+            stream: Any = func(self, *args, **kwargs)
+        # Normal return with the provider's stream, opened under the flags.
+        return stream
 
     setattr(_wrapper, _WRAPPED_MARKER, True)
     return _wrapper
@@ -919,12 +984,14 @@ def wrap_cacheable_methods(cls: type) -> None:
         ):
             continue
         setattr(cls, str_name, cached_call(str_operation)(func))
-    func_stream: Any = cls.__dict__.get(STREAMING_METHOD)
-    if (
-        func_stream is not None
-        and callable(func_stream)
-        and not cls.__dict__.get("BOOL_ROUTES_CALLS", False)
-    ):
-        setattr(cls, STREAMING_METHOD, guarded_stream(func_stream))
+    # Loop over the streaming methods this class defines in its own body.
+    for str_stream_method in TUPLE_STREAMING_METHODS:
+        func_stream: Any = cls.__dict__.get(str_stream_method)
+        if (
+            func_stream is not None
+            and callable(func_stream)
+            and not cls.__dict__.get("BOOL_ROUTES_CALLS", False)
+        ):
+            setattr(cls, str_stream_method, guarded_stream(func_stream))
     # Normal return after wrapping.
     return None

@@ -4,6 +4,92 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.0.0
+
+### Breaking
+
+- The `anthropic` extra requires anthropic SDK 2.x (`>=2.0.0,<3.0.0`, was
+  `>=0.116.0`). An application on anthropic SDK 0.x or 1.x must upgrade it
+  before installing this release. The lock file already resolved 2.16.0.
+
+### Added
+
+- `send_conversation_streaming` and `asend_conversation_streaming` stream one
+  conversation turn. They take `send_conversation`'s arguments and yield
+  `AIConversationStreamEvent`s: `text` (and `thinking`) pieces as the model
+  writes them, then one last event whose `turn` is the finished
+  `AITurnResult`, with tool calls, replayable `raw_content`, usage,
+  provider, route, and cost. `claude` streams natively, tool calls and
+  thinking included. The other engines send the turn as one text piece,
+  then the turn. Fallback chains and the router move to another model only
+  before the first event. Streamed turns skip the response cache and the
+  output guardrail checks, as `send_prompt_streaming` does, and a model pin
+  (`provider_options["model"]`) raises `ValueError`.
+- `AITurnResult.thinking_text`: the model's reasoning for the turn, on
+  blocking and streamed turns. Bedrock fills it from `reasoningContent`
+  blocks, `openai`-family chat engines from an OpenAI-compatible server's
+  `reasoning_content`, and `claude` from thinking blocks. Claude Opus 4.7
+  and later, Sonnet 5 and 5.5, Haiku 5.5, Fable, and Mythos omit thinking
+  text by default, as do Gemini and the OpenAI Responses API. On those, set
+  the new reserved `provider_options["include_thinking"]: True`, which asks
+  for summarized thinking (`display: "summarized"`, `include_thoughts`, or
+  a reasoning `summary`). A Responses summary needs a verified OpenAI
+  organization.
+- Gemini thought parts no longer join the answer `text`.
+- `temperature` on `send_conversation`, `send_structured_output`,
+  `send_conversation_streaming`, and their async twins (0 to 2). Each
+  engine sends it through its own field: `temperature` on `openai`,
+  `openai-responses`, and `google-gemini`; `inferenceConfig.temperature` on
+  Bedrock (capped at 1.0). Calls drop it, with a one-time warning, on
+  models that take only their default (OpenAI reasoning models, judged by a
+  reasoning control or the model name), on Claude on Bedrock while it
+  thinks or on Claude 4.7 and later, and on Nova 2 at high reasoning effort.
+  `claude` never sends it: anthropic SDK 2.x sends API version 2026-10-21,
+  which rejects sampling parameters on every model. A caller's own provider
+  field wins. Results carry
+  `temperature: AITemperatureResolution` (requested, applied, reason).
+- Streamed conversations run in a copy of the caller's context, so a call
+  made while the caller holds the stream (or after it stops early) gets its
+  own guardrails, cache, and cost. A streamed turn carries the input
+  guardrail flags, and an abandoned `claude` stream closes its connection.
+  A chain or router stream the caller stops at its finished turn is metered
+  as served. Guardrail check calls on a stream are metered as their own
+  request, as on `send_prompt_streaming`.
+- A streamed `claude` turn whose tool call input was cut off (the turn hit
+  `max_response_tokens`) or is not a JSON object raises
+  `AiProviderRequestError` naming the tool call, after the call is metered.
+  It is never handed over with empty arguments.
+- Cancelling or closing `asend_conversation_streaming` interrupts a
+  `claude` stream's read at once, even while the provider is stalled: the
+  socket is shut down (closing the response from another thread would not
+  wake the read), and the worker thread closes the stream. Cleanup waits for
+  the worker at most 5 seconds. Closing the async stream also closes the
+  thread adapter at once, not when it is garbage collected.
+- An invalid `temperature` is refused before any per-call thinking,
+  include_thinking, or purpose setting is applied, so none leaks into later
+  calls.
+- When a caller's own provider temperature wins, `result.temperature.applied`
+  records the value sent. Gemini structured output's own default (0.1) no
+  longer counts as the caller's, so the call's `temperature` applies.
+- An Azure OpenAI deployment is judged by the model it is mapped to, so a
+  deployment of a reasoning model drops temperature whatever its name.
+- `include_thinking` also works on always-on Claude models (Fable, Mythos,
+  Opus 5.5) directly and on Bedrock, on Gemini with the caller's own
+  `thinking_config`, and on OpenAI Responses with the caller's own
+  `reasoning`, without overriding an explicit setting.
+- A `claude` stream that ends before `message_stop` raises
+  `AiProviderRequestError` instead of handing over a turn whose end is
+  unknown.
+- A streamed turn and its input guardrail checks are one request: the
+  checks run when the caller takes the first event (before the provider
+  stream opens), their classifier calls are in the turn's `cost`, and the
+  turn carries the input flags. A check's classifier call is not cached or
+  guarded again. This replaces the earlier limit, where check calls on a
+  stream were metered as their own request.
+- Fallback chain streams tag each try with its `candidate_index`, and a
+  sibling that rejects a family-bound history raises the failure that moved
+  the call, with the rejection as its cause, as blocking turns do.
+
 ## 3.45.0
 
 ### Added

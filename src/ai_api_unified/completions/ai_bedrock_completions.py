@@ -13,8 +13,10 @@ from pydantic import ValidationError
 
 from ..ai_completions_exceptions import StructuredResponseTokenLimitError
 from ..thinking import (
+    CLAUDE_CLASS_ALWAYS_ON,
     CLAUDE_CLASS_BUDGET,
     THINKING_REASON_FORCED_TOOL_CHOICE,
+    THINKING_TEXT_REQUESTED,
     THINKING_REASON_NO_CONTROL,
     AIThinkingLevel,
     claude_thinking_capabilities,
@@ -24,6 +26,8 @@ from ..thinking import (
     nova_thinking_request_fields,
 )
 from ..ai_base import (
+    TEMPERATURE_REASON_MODEL_REJECTS,
+    TEMPERATURE_REASON_THINKING_ON,
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
@@ -1822,6 +1826,109 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             cache_write_1h_tokens=dict_writes.get("provider_cache_write_1h_tokens"),
         )
 
+    # Converse caps temperature at 1.0 on Claude, Nova, Llama and Mistral.
+    PROVIDER_TEMPERATURE_MAX: ClassVar[float] = 1.0
+    # Claude models whose thinking text is omitted unless asked for.
+    TUPLE_THINKING_OMITTED_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
+        "claude-opus-4-7",
+        "claude-opus-4-8",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-5",
+        "claude-fable-5",
+        "claude-mythos",
+    )
+
+    def _apply_converse_call_options(self, dict_request_kwargs: dict[str, Any]) -> None:
+        """
+        Applies the call's thinking-text request and temperature to a built
+        Converse request, after provider_options are merged so a caller's
+        own inferenceConfig or thinking fields are taken into account.
+        """
+        dict_fields: Any = dict_request_kwargs.get("additionalModelRequestFields")
+        dict_thinking: Any = (
+            dict_fields.get("thinking") if isinstance(dict_fields, dict) else None
+        )
+        str_model: str = str(self.model or "").lower()
+        bool_omitted: bool = THINKING_TEXT_REQUESTED.get() and any(
+            m in str_model for m in self.TUPLE_THINKING_OMITTED_MODEL_MARKERS
+        )
+        dict_display: dict[str, Any] | None = None
+        if (
+            bool_omitted
+            and dict_thinking is None
+            and claude_thinking_class(str(self.model or "")) == CLAUDE_CLASS_ALWAYS_ON
+        ):
+            # Always-on models get no `thinking` field from the level, so the
+            # display request brings its own, as on the Messages API.
+            dict_display = {"type": "adaptive", "display": "summarized"}
+        elif (
+            bool_omitted
+            and isinstance(dict_thinking, dict)
+            and dict_thinking.get("type") in ("adaptive", "enabled")
+            and "display" not in dict_thinking
+        ):
+            dict_display = {**dict_thinking, "display": "summarized"}
+        if dict_display is not None:
+            # Copies, so a caller's own provider_options dicts stay unchanged.
+            dict_request_kwargs["additionalModelRequestFields"] = {
+                **(dict_fields if isinstance(dict_fields, dict) else {}),
+                "thinking": dict_display,
+            }
+        raw_inference: Any = dict_request_kwargs.get("inferenceConfig")
+        inference_config: dict[str, Any] = (
+            dict(raw_inference) if isinstance(raw_inference, dict) else {}
+        )
+        dict_request_kwargs["inferenceConfig"] = inference_config
+        inference_config.update(
+            self._temperature_request_kwargs(
+                str_reject_reason=self._converse_temperature_reject_reason(
+                    dict_request_kwargs
+                ),
+                bool_caller_set="temperature" in inference_config,
+                caller_value=inference_config.get("temperature"),
+            )
+        )
+
+    def _converse_temperature_reject_reason(
+        self, dict_request_kwargs: dict[str, Any]
+    ) -> str | None:
+        """
+        Why this Converse request cannot carry a temperature, or None: the
+        model takes only its default sampling parameters, or Claude's
+        extended thinking is on.
+        """
+        str_model: str = str(self.model or "").lower()
+        if any(
+            marker in str_model
+            for marker in AICompletionsCapabilitiesBedrock.TUPLE_NO_SAMPLING_PARAMS_MODEL_MARKERS
+        ):
+            # Early return: the model takes only its default.
+            return TEMPERATURE_REASON_MODEL_REJECTS
+        dict_fields: Any = dict_request_kwargs.get("additionalModelRequestFields")
+        dict_thinking: Any = (
+            dict_fields.get("thinking") if isinstance(dict_fields, dict) else None
+        )
+        if isinstance(dict_thinking, dict) and dict_thinking.get("type") not in (
+            None,
+            "disabled",
+        ):
+            # Early return: Claude thinking requires the default temperature.
+            return TEMPERATURE_REASON_THINKING_ON
+        dict_reasoning: Any = (
+            dict_fields.get("reasoningConfig")
+            if isinstance(dict_fields, dict)
+            else None
+        )
+        if (
+            isinstance(dict_reasoning, dict)
+            and str(dict_reasoning.get("maxReasoningEffort") or "").lower() == "high"
+        ):
+            # Early return: Nova 2 at high effort rejects sampling parameters.
+            return TEMPERATURE_REASON_THINKING_ON
+        # Normal return: the request can carry a temperature.
+        return None
+
     def _build_turn_result_from_converse(
         self, dict_response: dict[str, Any]
     ) -> AITurnResult:
@@ -1836,11 +1943,26 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             dict_response.get("output", {}).get("message", {}).get("content", []) or []
         )
         list_text_parts: list[str] = []
+        list_thinking_parts: list[str] = []
         list_tool_calls: list[AIToolCall] = []
         # Loop over content blocks so text and tool calls align with replay.
         for dict_block in list_content:
             if "text" in dict_block:
                 list_text_parts.append(str(dict_block.get("text") or ""))
+            elif "reasoningContent" in dict_block:
+                dict_reasoning: Any = dict_block.get("reasoningContent") or {}
+                dict_reasoning_text: Any = (
+                    dict_reasoning.get("reasoningText")
+                    if isinstance(dict_reasoning, dict)
+                    else None
+                ) or {}
+                str_reasoning: Any = (
+                    dict_reasoning_text.get("text")
+                    if isinstance(dict_reasoning_text, dict)
+                    else None
+                )
+                if isinstance(str_reasoning, str) and str_reasoning:
+                    list_thinking_parts.append(str_reasoning)
             elif "toolUse" in dict_block:
                 dict_tool_use: dict[str, Any] = dict_block.get("toolUse") or {}
                 list_tool_calls.append(
@@ -1859,6 +1981,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
+            thinking_text="\n\n".join(list_thinking_parts) or None,
             tool_calls=list_tool_calls,
             finish_reason=finish_reason,
             raw_content=list_content,
@@ -1960,6 +2083,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             )
         )
         dict_request_kwargs.update(dict_merge_options)
+        self._apply_converse_call_options(dict_request_kwargs)
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
             self._build_conversation_observability_metadata(
                 system_prompt=system_prompt,
@@ -2329,6 +2453,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             )
         )
         dict_request_kwargs.update(dict_merge_options)
+        self._apply_converse_call_options(dict_request_kwargs)
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = {
             "response_mode": self.RESPONSE_MODE_STRUCTURED,
             "prompt_char_count": len(prompt) if prompt else 0,
