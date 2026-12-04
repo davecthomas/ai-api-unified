@@ -74,6 +74,7 @@ from ..ai_provider_exceptions import (
     classify_fallback_reason_by_status,
     classify_transport_fallback_reason,
 )
+from ..util.sdk_http import TUPLE_HTTP_TIMEOUT_ERRORS, TUPLE_HTTP_TRANSPORT_ERRORS
 from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
@@ -245,9 +246,15 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         "stop_sequence": AIFinishReason.COMPLETE,
         "pause_turn": AIFinishReason.COMPLETE,
         "max_tokens": AIFinishReason.LENGTH,
+        # The turn ran out of context window: cut off, as on max_tokens.
+        "model_context_window_exceeded": AIFinishReason.LENGTH,
         "tool_use": AIFinishReason.TOOL_USE,
         "refusal": AIFinishReason.REFUSAL,
     }
+    # Stop reasons that cut a turn off mid-output.
+    FROZENSET_CUT_OFF_STOP_REASONS: ClassVar[frozenset[str]] = frozenset(
+        {"max_tokens", "model_context_window_exceeded"}
+    )
 
     def __init__(self, model: str = "", **kwargs: Any):
         """
@@ -811,15 +818,21 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 provider_engine=self.PROVIDER_ENGINE_CLAUDE,
                 fallback_reason=self._classify_fallback_reason(exception),
             ) from exception
-        if isinstance(exception, (APITimeoutError, APIConnectionError)):
+        # The SDK wraps a transport error met while opening a request, but a
+        # stream re-raises the HTTP package's own error met while reading
+        # the body; both are the same transport failure.
+        bool_timeout: bool = isinstance(
+            exception, (APITimeoutError, *TUPLE_HTTP_TIMEOUT_ERRORS)
+        )
+        if bool_timeout or isinstance(
+            exception, (APIConnectionError, *TUPLE_HTTP_TRANSPORT_ERRORS)
+        ):
             raise AiProviderRequestError(
                 f"Anthropic request failed before a status was available: "
-                f"{exception}",
+                f"{type(exception).__name__}: {exception}",
                 status_code=None,
                 provider_engine=self.PROVIDER_ENGINE_CLAUDE,
-                fallback_reason=classify_transport_fallback_reason(
-                    isinstance(exception, APITimeoutError)
-                ),
+                fallback_reason=classify_transport_fallback_reason(bool_timeout),
             ) from exception
         # Normal return so non-transport exceptions propagate unchanged.
         return None
@@ -1437,13 +1450,14 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     @staticmethod
     def _raise_if_tool_call_cut_off(turn: AITurnResult) -> None:
         """
-        Refuses a turn that hit max_tokens while writing a tool call.
+        Refuses a turn that was cut off while writing a tool call.
 
         The Messages API returns such a call with whatever input it parsed
         before the cut (required fields missing, a string stopped mid-word),
         so handing it over would let a caller run the tool on input the model
         never finished. A tool call is cut off when the turn stopped on
-        max_tokens and the call is the turn's last content block.
+        max_tokens or model_context_window_exceeded (both LENGTH) and the
+        call is the turn's last content block.
 
         Raises:
             AiProviderRequestError: The last tool call is incomplete.
@@ -1457,9 +1471,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             return
         raise AiProviderRequestError(
             "Claude's tool call input is incomplete for "
-            f"{dict_last.get('name') or ''} ({dict_last.get('id') or ''}) "
-            "(stop_reason 'max_tokens'). The turn hit max_response_tokens; "
-            "raise it and retry.",
+            f"{dict_last.get('name') or ''} ({dict_last.get('id') or ''}). The "
+            "turn hit max_response_tokens or the context window; raise "
+            "max_response_tokens or shorten the history, and retry.",
             provider_engine="claude",
             fallback_reason=None,
         )
@@ -1721,6 +1735,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 self._raise_request_error(exception)
                 raise
             finally:
+                if interrupt is not None:
+                    # Disarmed first: once closed, the connection is back in
+                    # the pool and may carry another request.
+                    interrupt.mark_closed()
                 # Release the HTTP connection, also when the caller stops early.
                 close: Any = getattr(stream, "close", None)
                 if callable(close):
@@ -2943,16 +2961,34 @@ class _MessageStreamAccumulator:
         # Loop over tool calls the stream never closed; each is judged too.
         for int_index in list(self.dict_partial_json):
             self._close_tool_input(int_index)
+        bool_cut_off: bool = (
+            self.stop_reason in AiAnthropicCompletions.FROZENSET_CUT_OFF_STOP_REASONS
+        )
+        if bool_cut_off and self.list_blocks:
+            dict_last: dict[str, Any] = self.list_blocks[-1]
+            tuple_last: tuple[str, str] = (
+                str(dict_last.get("name") or ""),
+                str(dict_last.get("id") or ""),
+            )
+            if (
+                dict_last.get("type") == "tool_use"
+                and tuple_last not in self.list_incomplete_tool_calls
+            ):
+                # The turn was cut off while writing this call. Its input
+                # may parse (an empty first delta parses as {}) and still not
+                # be what the model meant: the same rule as a blocking turn.
+                self.list_incomplete_tool_calls.append(tuple_last)
         if not self.list_incomplete_tool_calls:
-            # Early return: every tool call parsed.
+            # Early return: every tool call parsed and none was cut off.
             return
         str_calls: str = ", ".join(
             f"{str_name} ({str_id})"
             for str_name, str_id in self.list_incomplete_tool_calls
         )
         str_hint: str = (
-            " The turn hit max_response_tokens; raise it and retry."
-            if self.stop_reason == "max_tokens"
+            " The turn hit max_response_tokens or the context window; raise "
+            "max_response_tokens or shorten the history, and retry."
+            if bool_cut_off
             else ""
         )
         raise AiProviderRequestError(

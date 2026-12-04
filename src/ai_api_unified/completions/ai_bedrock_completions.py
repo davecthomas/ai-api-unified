@@ -1912,6 +1912,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         ):
             # Early return: the model takes only its default.
             return TEMPERATURE_REASON_MODEL_REJECTS
+        if claude_thinking_class(str(self.model or "")) == CLAUDE_CLASS_ALWAYS_ON:
+            # Early return: an always-on Claude (Fable, Mythos) always thinks,
+            # with or without a thinking field, so it takes only the default.
+            return TEMPERATURE_REASON_THINKING_ON
         dict_fields: Any = dict_request_kwargs.get("additionalModelRequestFields")
         dict_thinking: Any = (
             dict_fields.get("thinking") if isinstance(dict_fields, dict) else None

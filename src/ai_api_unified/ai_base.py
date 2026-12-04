@@ -14,6 +14,7 @@ import mimetypes
 import re
 import socket
 import tempfile
+import threading
 import time
 import urllib.parse
 import uuid
@@ -3269,15 +3270,48 @@ def register_stream_closer(close: Callable[[], Any]) -> None:
         list_closers.append(close)
 
 
-def stream_interrupter(sdk_stream: Any) -> Callable[[], None] | None:
+class StreamInterrupter:
     """
-    A callable that wakes a thread blocked reading an SDK stream, or None
-    when the stream exposes no socket.
+    Wakes a thread blocked reading one SDK stream, until that stream closes.
+
+    Call it to interrupt; call `mark_closed` from the reading thread before
+    it closes the stream. After that the interrupter does nothing: a closed
+    stream's connection goes back to the HTTP pool, where another request
+    may already be using it, so shutting its socket would kill that request.
+    A lock orders the two, so an interrupt cannot land between the check and
+    the close.
+    """
+
+    def __init__(self, get_extra_info: Callable[[str], Any]) -> None:
+        self._get_extra_info: Callable[[str], Any] = get_extra_info
+        self._lock: threading.Lock = threading.Lock()
+        self._bool_closed: bool = False
+
+    def __call__(self) -> None:
+        with self._lock:
+            if self._bool_closed:
+                # Early return: the connection may belong to another request.
+                return
+            sock: Any = self._get_extra_info("socket")
+            if sock is not None:
+                sock.shutdown(socket.SHUT_RDWR)
+
+    def mark_closed(self) -> None:
+        """Disarms the interrupter; call before closing the stream."""
+        with self._lock:
+            self._bool_closed = True
+
+
+def stream_interrupter(sdk_stream: Any) -> StreamInterrupter | None:
+    """
+    An interrupter that wakes a thread blocked reading an SDK stream, or
+    None when the stream exposes no socket.
 
     Closing the HTTP response from another thread does not wake a blocked
     read (it can leave it waiting for good), so this shuts the socket down
     instead, through httpx's documented `network_stream` extension. The
-    reading thread then fails its read and closes the stream itself.
+    reading thread then fails its read and closes the stream itself, after
+    calling `mark_closed`.
 
     Args:
         sdk_stream: A provider SDK stream with an httpx `response`.
@@ -3294,14 +3328,8 @@ def stream_interrupter(sdk_stream: Any) -> Callable[[], None] | None:
     if not callable(get_extra_info):
         # Early return: no socket to reach.
         return None
-
-    def _interrupt() -> None:
-        sock: Any = get_extra_info("socket")
-        if sock is not None:
-            sock.shutdown(socket.SHUT_RDWR)
-
     # Normal return with the interrupter.
-    return _interrupt
+    return StreamInterrupter(get_extra_info)
 
 
 async def aiter_in_thread(iterator: Iterator[Any]) -> AsyncIterator[Any]:
@@ -3330,6 +3358,10 @@ async def aiter_in_thread(iterator: Iterator[Any]) -> AsyncIterator[Any]:
     queue: asyncio.Queue[tuple[bool, Any]] = asyncio.Queue()
     stop: list[bool] = [False]
 
+    # Set by the worker once it stops reading: the provider stream is closed
+    # then, and nothing may interrupt it.
+    finished: threading.Event = threading.Event()
+
     def _pump() -> None:
         try:
             # Loop over the blocking iterator on this worker thread.
@@ -3340,8 +3372,10 @@ async def aiter_in_thread(iterator: Iterator[Any]) -> AsyncIterator[Any]:
                     if callable(close):
                         close()
                     break
+            finished.set()
             loop.call_soon_threadsafe(queue.put_nowait, (True, None))
         except BaseException as exception:
+            finished.set()
             loop.call_soon_threadsafe(queue.put_nowait, (True, exception))
 
     list_closers: list[Callable[[], Any]] = []
@@ -3359,8 +3393,9 @@ async def aiter_in_thread(iterator: Iterator[Any]) -> AsyncIterator[Any]:
             yield value
     finally:
         stop[0] = True
-        if not future.done():
+        if not future.done() and not finished.is_set():
             # Loop over the open provider streams, waking a blocked worker.
+            # Each interrupter also disarms itself once its stream closed.
             for close in list(list_closers):
                 try:
                     close()
