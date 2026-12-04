@@ -240,3 +240,173 @@ class TestModelCheckNeverSendsAKeyToARefusedUrl:
             probes._checked_base("http://localhost:8080/v1", "X")
             == "http://localhost:8080/v1"
         )
+
+
+# ── Adversarial review of the fixes ─────────────────────────────────────────
+
+
+def _split(provider_options: dict[str, Any]) -> dict[str, Any]:
+    """What an OpenAI engine would merge into its request."""
+    client: Any = AIFactory.get_ai_completions_client(
+        completions_engine="openai",
+        model_name="gpt-4.1-mini",
+        api_keys={"openai": "sk-test"},
+        credential_id="t",
+    )
+    merged, _ = client._split_provider_options(provider_options)
+    return merged
+
+
+class TestFilterHolds:
+    def test_a_mapping_extra_body_is_filtered_too(self) -> None:
+        from types import MappingProxyType
+
+        merged = _split(
+            {
+                "extra_body": MappingProxyType(
+                    {"messages": ["FORBIDDEN"], "model": "gpt-5-pro", "top_k": 3}
+                )
+            }
+        )
+        assert merged["extra_body"] == {"top_k": 3}
+
+    def test_a_non_mapping_extra_body_is_dropped(self) -> None:
+        assert "extra_body" not in _split({"extra_body": [("messages", "x")]})
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "functions",
+            "function_call",
+            "previous_response_id",
+            "conversation",
+            "web_search_options",
+            "http_options",
+            "httpOptions",
+        ],
+    )
+    def test_keys_that_add_content_tools_or_a_host_are_dropped(self, key: str) -> None:
+        with patch.object(
+            type(
+                AIFactory.get_ai_completions_client(
+                    completions_engine="openai",
+                    model_name="gpt-4.1-mini",
+                    api_keys={"openai": "sk-test"},
+                    credential_id="t",
+                )
+            ),
+            "_known_provider_option_keys",
+            return_value=None,
+        ):
+            assert key not in _split({key: {"x": 1}})
+
+    def test_credential_headers_are_dropped_and_others_kept(self) -> None:
+        merged = _split(
+            {
+                "extra_headers": {
+                    "Authorization": "Bearer sk-OTHER",
+                    "OpenAI-Project": "proj_other",
+                    "X-Trace": "t1",
+                }
+            }
+        )
+        assert merged["extra_headers"] == {"X-Trace": "t1"}
+
+    def test_bedrock_additional_fields_cannot_carry_messages(self) -> None:
+        client: Any = AIFactory.get_ai_completions_client(
+            completions_engine="nova",
+            model_name="amazon.nova-lite-v1:0",
+            api_keys={
+                "aws": {
+                    "access_key_id": "AKIA",
+                    "secret_access_key": "s",
+                    "region": "us-east-1",
+                }
+            },
+            credential_id="t",
+        )
+        client._drop_request_owned_keys(
+            options := {
+                "additionalModelRequestFields": {
+                    "system": "FORBIDDEN",
+                    "top_k": 5,
+                }
+            }
+        )
+        assert options["additionalModelRequestFields"] == {"top_k": 5}
+
+
+class TestProbesNeverFollowTheSdkVariables:
+    def test_the_probe_passes_the_provider_host_explicitly(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("OPENAI_BASE_URL", "http://evil-openai.example/v1")
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://evil-anthropic.example")
+        assert (
+            probes._checked_base(
+                None, "OPENAI_BASE_URL_OVERRIDE", "https://api.openai.com/v1"
+            )
+            == "https://api.openai.com/v1"
+        )
+        seen: list[dict[str, Any]] = []
+
+        class _FakeOpenAI:
+            def __init__(self, **kwargs: Any) -> None:
+                seen.append(kwargs)
+
+        import openai
+
+        with patch.object(openai, "OpenAI", _FakeOpenAI):
+            probes._openai_client(None, api_key="sk-PROC")
+        assert seen[0]["base_url"] == "https://api.openai.com/v1"
+
+
+class TestALateRefusalCarriesItsCost:
+    def test_a_cut_off_claude_tool_call_carries_the_billed_cost(self) -> None:
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+
+        from ai_api_unified import AITool
+        from ai_api_unified.ai_provider_exceptions import AiProviderRequestError
+
+        def _block(**fields: Any) -> Any:
+            block = Mock(spec=list(fields))
+            for name, value in fields.items():
+                setattr(block, name, value)
+            return block
+
+        response = Mock(
+            content=[
+                _block(type="text", text="Saving."),
+                _block(type="tool_use", id="t1", name="save", input={"a": "p"}),
+            ],
+            stop_reason="max_tokens",
+            usage=Mock(
+                input_tokens=40000, output_tokens=12000, cache_read_input_tokens=None
+            ),
+        )
+        client: Any = AIFactory.get_ai_completions_client(
+            completions_engine="claude",
+            model_name="claude-sonnet-4-5",
+            api_keys={"anthropic": "sk-test"},
+            credential_id="t",
+        )
+        sdk = Mock()
+        sdk.messages.create = AsyncMock(return_value=response)
+        sdk.with_options.return_value = sdk
+        client._async_client = sdk
+        tool = AITool(
+            name="save",
+            description="d",
+            input_schema={"type": "object", "properties": {"a": {"type": "string"}}},
+        )
+
+        async def _turn() -> Any:
+            return await client.asend_conversation(
+                "sys", [{"role": "user", "content": "x"}], tools=[tool]
+            )
+
+        with pytest.raises(AiProviderRequestError) as raised:
+            asyncio.run(_turn())
+        assert raised.value.cost is not None
+        assert raised.value.cost.total_usd > 0

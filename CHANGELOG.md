@@ -19,7 +19,24 @@ version lives in `pyproject.toml` (see the README release section).
 - The configured-model check validates every `base_url` (the candidate's and
   each `*_BASE_URL_OVERRIDE` setting) the way the engines do before probing.
   A plain-http remote URL used to receive the process's provider key from
-  the probe before the factory refused it.
+  the probe before the factory refused it. The probes also pass each
+  provider's own host explicitly, so the SDKs never follow their base-URL
+  variables (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
+  `GOOGLE_GEMINI_BASE_URL`) unchecked; the Gemini engine does the same.
+- The `provider_options` filter also covers: an `extra_body` that is any
+  mapping (a non-mapping one is dropped), Bedrock
+  `additionalModelRequestFields`, Gemini `http_options` (per-request host,
+  headers, and body), legacy `functions`/`function_call`, Responses
+  `previous_response_id`/`conversation`, `web_search_options`, and the
+  credential headers in `extra_headers` (`Authorization`, `api-key`,
+  `x-api-key`, `x-goog-api-key`, `OpenAI-Organization`, `OpenAI-Project`).
+
+### Fixed
+
+- An error raised after a billed provider call (a Claude tool call cut off
+  at the token limit, an output guardrail block) now carries the call's
+  cost as `exception.cost`. It raised after the engine's request scope had
+  closed, so a caller charging failures (a spend limit) saw no cost.
 
 ## 4.2.0
 

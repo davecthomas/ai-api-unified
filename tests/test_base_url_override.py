@@ -368,8 +368,11 @@ class TestGeminiOverride:
                 base.get_client(model="gemini-2.5-flash")
         # google-genai 3.x defaults the Developer API to v1; the engine pins
         # the v1beta that 2.x used.
+        # The host is explicit too, so the SDK never reads
+        # GOOGLE_GEMINI_BASE_URL unchecked.
         assert mock_genai.Client.call_args.kwargs["http_options"] == {
-            "api_version": "v1beta"
+            "base_url": "https://generativelanguage.googleapis.com/",
+            "api_version": "v1beta",
         }
 
     def test_the_sdk_variable_overrides_the_pin(self):
@@ -384,8 +387,12 @@ class TestGeminiOverride:
             },
         ):
             with patch("ai_api_unified.ai_google_base.genai") as mock_genai:
+                mock_genai.types.HttpOptions = lambda **kw: kw
                 base.get_client(model="gemini-2.5-flash")
-        assert "http_options" not in mock_genai.Client.call_args.kwargs
+        # No version pin, so the SDK variable picks it; the host stays explicit.
+        assert mock_genai.Client.call_args.kwargs["http_options"] == {
+            "base_url": "https://generativelanguage.googleapis.com/"
+        }
 
     def test_plaintext_override_rejected(self):
         base = AIGoogleBase()

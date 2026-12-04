@@ -39,6 +39,12 @@ from typing import Any
 from .ai_model_checker import AiModelChecker, AiModelCheckStatus
 from .env_settings import EnvSettings
 
+# The providers' own hosts, passed explicitly so an SDK never falls back to
+# its base-URL environment variable (the engines never do).
+DEFAULT_OPENAI_PROBE_BASE_URL: str = "https://api.openai.com/v1"
+ANTHROPIC_DEFAULT_BASE_URL: str = "https://api.anthropic.com"
+GEMINI_DEFAULT_BASE_URL: str = "https://generativelanguage.googleapis.com/"
+
 # Bedrock cross-region inference profile ids carry a geo prefix and live in
 # a different catalog from foundation models.
 TUPLE_BEDROCK_PROFILE_PREFIXES: tuple[str, ...] = ("us.", "eu.", "apac.", "global.")
@@ -120,11 +126,16 @@ def _unreachable(str_detail: str) -> TypeProbeAnswer:
     return AiModelCheckStatus.UNREACHABLE, str_detail
 
 
-def _checked_base(base_url: str | None, str_setting: str) -> str | None:
+def _checked_base(
+    base_url: str | None, str_setting: str, str_default: str | None = None
+) -> str | None:
     """
-    The probe's base URL (the argument, else the setting), validated the way
-    the engine validates it, so a probe never sends a key where the engine
-    would refuse to.
+    The probe's base URL (the argument, else the setting, else the
+    provider's default), validated the way the engine validates it, so a
+    probe never sends a key where the engine would refuse to. Passing the
+    default explicitly keeps the SDK from reading its own base-URL variable
+    (OPENAI_BASE_URL, ANTHROPIC_BASE_URL, GOOGLE_GEMINI_BASE_URL), which the
+    engines never follow unchecked.
 
     Raises:
         AiProviderConfigurationError: A plain-http or malformed URL.
@@ -135,8 +146,8 @@ def _checked_base(base_url: str | None, str_setting: str) -> str | None:
         base_url or str(EnvSettings().get_setting(str_setting, "") or "")
     ).strip()
     if not str_base:
-        # Early return: no override.
-        return None
+        # Early return: no override, so the provider's own host.
+        return str_default
     # Normal return with the validated URL.
     return validate_base_url_override(str_base, str_env_key=f"base_url ({str_setting})")
 
@@ -179,7 +190,9 @@ def _openai_client(
         # Early return: nothing to authenticate with.
         return None
     dict_kwargs: dict[str, Any] = {"api_key": str_key, "max_retries": 0}
-    str_base: str | None = _checked_base(base_url, "OPENAI_BASE_URL_OVERRIDE")
+    str_base: str | None = _checked_base(
+        base_url, "OPENAI_BASE_URL_OVERRIDE", DEFAULT_OPENAI_PROBE_BASE_URL
+    )
     if str_base:
         dict_kwargs["base_url"] = str_base
     # Normal return with the client.
@@ -366,7 +379,9 @@ def probe_anthropic(
             else "ANTHROPIC_API_KEY not set"
         )
     dict_kwargs: dict[str, Any] = {"api_key": str_key, "max_retries": 0}
-    str_base: str | None = _checked_base(base_url, "ANTHROPIC_BASE_URL_OVERRIDE")
+    str_base: str | None = _checked_base(
+        base_url, "ANTHROPIC_BASE_URL_OVERRIDE", ANTHROPIC_DEFAULT_BASE_URL
+    )
     if str_base:
         dict_kwargs["base_url"] = str_base
     client: Any = Anthropic(**dict_kwargs)
@@ -432,7 +447,9 @@ def probe_google_gemini(
             else "GOOGLE_GEMINI_API_KEY not set"
         )
     dict_kwargs: dict[str, Any] = {"api_key": str_key}
-    str_base: str | None = _checked_base(base_url, "GOOGLE_GEMINI_BASE_URL_OVERRIDE")
+    str_base: str | None = _checked_base(
+        base_url, "GOOGLE_GEMINI_BASE_URL_OVERRIDE", GEMINI_DEFAULT_BASE_URL
+    )
     dict_http_options: dict[str, Any] = {}
     if str_base:
         dict_http_options["base_url"] = str_base

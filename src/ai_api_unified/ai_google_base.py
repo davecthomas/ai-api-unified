@@ -46,6 +46,8 @@ DEFAULT_GOOGLE_LOCATION: str = GOOGLE_LOCATION_GLOBAL
 # The Gemini Developer API version the client pins, the default before
 # google-genai 3.0.0. The SDK's own variable overrides it.
 GEMINI_DEVELOPER_API_VERSION: str = "v1beta"
+# The Gemini Developer API host (the google-genai default).
+GEMINI_DEVELOPER_BASE_URL: str = "https://generativelanguage.googleapis.com/"
 GOOGLE_GENAI_API_VERSION_ENV: str = "GOOGLE_GENAI_API_VERSION"
 
 T = TypeVar("T")
@@ -334,6 +336,10 @@ class AIGoogleBase:
         dict_http_options: dict[str, Any] = {}
         if str_base_url:
             dict_http_options["base_url"] = str_base_url
+        elif auth_method == self.GOOGLE_AUTH_METHOD_API_KEY:
+            # Explicit, so the SDK never reads GOOGLE_GEMINI_BASE_URL and
+            # sends the key to a host nothing validated.
+            dict_http_options["base_url"] = GEMINI_DEVELOPER_BASE_URL
         if (
             auth_method == self.GOOGLE_AUTH_METHOD_API_KEY
             and not os.environ.get(GOOGLE_GENAI_API_VERSION_ENV, "").strip()

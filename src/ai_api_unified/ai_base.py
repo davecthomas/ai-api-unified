@@ -81,6 +81,7 @@ from ai_api_unified.middleware.request_cost import (
     RequestCallCapture,
     RequestCostScope,
     capture_request_calls,
+    cost_on_late_errors,
     current_request_cost_scope,
     note_call_thinking,
     request_cost_scope,
@@ -839,6 +840,38 @@ FROZENSET_REQUEST_OWNED_OPTION_KEYS: frozenset[str] = frozenset(
         "tools",
         "tool_choice",
         "toolConfig",
+        # Legacy OpenAI function calling: tools and tool_choice by other names.
+        "functions",
+        "function_call",
+        # Responses API: pull a stored conversation in, unchecked.
+        "previous_response_id",
+        "conversation",
+        # Adds a web tool.
+        "web_search_options",
+        # Gemini: per-request base_url, headers and extra_body, which would
+        # send the key to any host and replace the checked contents.
+        "http_options",
+        "httpOptions",
+    }
+)
+
+# provider_options keys the SDKs merge into the request body. Their contents
+# are checked against the keys above too.
+TUPLE_REQUEST_BODY_OPTION_KEYS: tuple[str, ...] = (
+    "extra_body",
+    "additionalModelRequestFields",
+)
+
+# Headers that carry or scope a credential. A caller's extra_headers may not
+# set them: they would swap the key or move its usage to another project.
+FROZENSET_CREDENTIAL_HEADERS: frozenset[str] = frozenset(
+    {
+        "authorization",
+        "api-key",
+        "x-api-key",
+        "x-goog-api-key",
+        "openai-organization",
+        "openai-project",
     }
 )
 TEMPERATURE_REASON_API_VERSION: str = "api_version_rejects_temperature"
@@ -3526,7 +3559,12 @@ def enveloped_completions_call(func: Callable[..., Any]) -> Callable[..., Any]:
         token: Any = ENVELOPE_ACTIVE.set(True)
         token_cache: Any = rc.RESPONSE_CACHE_ACTIVE.set(True)
         try:
-            with guard_input(func.__name__, dict_args, self) as list_flags:
+            # A refusal after a billed call (a cut-off tool call, an output
+            # guardrail block) carries the call's cost (exception.cost).
+            with (
+                cost_on_late_errors(),
+                guard_input(func.__name__, dict_args, self) as list_flags,
+            ):
                 if plan is not None:
                     bool_hit, hit = rc.lookup(self, plan)
                     if bool_hit:
@@ -3585,7 +3623,12 @@ def aenveloped_completions_call(func: Callable[..., Any]) -> Callable[..., Any]:
         token: Any = ENVELOPE_ACTIVE.set(True)
         token_cache: Any = rc.RESPONSE_CACHE_ACTIVE.set(True)
         try:
-            with guard_input(func.__name__, dict_args, self) as list_flags:
+            # A refusal after a billed call (a cut-off tool call, an output
+            # guardrail block) carries the call's cost (exception.cost).
+            with (
+                cost_on_late_errors(),
+                guard_input(func.__name__, dict_args, self) as list_flags,
+            ):
                 if plan is not None:
                     bool_hit, hit = rc.lookup(self, plan)
                     if bool_hit:
@@ -6349,15 +6392,37 @@ class AIBaseCompletions(AIBase):
             for str_key in FROZENSET_REQUEST_OWNED_OPTION_KEYS
             if merge_options.pop(str_key, None) is not None
         ]
-        extra_body: Any = merge_options.get("extra_body")
-        if isinstance(extra_body, dict):
-            dict_extra: dict[str, Any] = dict(extra_body)
+        for str_container in TUPLE_REQUEST_BODY_OPTION_KEYS:
+            if str_container not in merge_options:
+                continue
+            nested: Any = merge_options[str_container]
+            if not isinstance(nested, Mapping):
+                # The SDK would merge whatever it is; only a mapping is
+                # something this check can read.
+                merge_options.pop(str_container)
+                list_dropped.append(str_container)
+                continue
+            # Always a plain dict, so a Mapping subclass cannot hide keys.
+            dict_nested: dict[str, Any] = dict(nested)
             list_dropped.extend(
-                f"extra_body.{str_key}"
+                f"{str_container}.{str_key}"
                 for str_key in FROZENSET_REQUEST_OWNED_OPTION_KEYS
-                if dict_extra.pop(str_key, None) is not None
+                if dict_nested.pop(str_key, None) is not None
             )
-            merge_options["extra_body"] = dict_extra
+            merge_options[str_container] = dict_nested
+        headers: Any = merge_options.get("extra_headers")
+        if headers is not None:
+            if not isinstance(headers, Mapping):
+                merge_options.pop("extra_headers")
+                list_dropped.append("extra_headers")
+            else:
+                dict_headers: dict[str, Any] = {}
+                for header_name, header_value in headers.items():
+                    if str(header_name).lower() in FROZENSET_CREDENTIAL_HEADERS:
+                        list_dropped.append(f"extra_headers.{header_name}")
+                    else:
+                        dict_headers[header_name] = header_value
+                merge_options["extra_headers"] = dict_headers
         if list_dropped:
             _LOGGER.warning(
                 "Ignoring provider_options key(s) %s: the library sets the "
