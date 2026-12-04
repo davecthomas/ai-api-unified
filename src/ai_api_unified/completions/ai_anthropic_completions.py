@@ -1729,6 +1729,12 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 # Loop over Messages stream events so callers see each piece as it arrives.
                 for event in stream:
                     event_out: AIConversationStreamEvent | None = accumulator.add(event)
+                    if interrupt is not None and accumulator.bool_message_stop:
+                        # Disarmed at the terminal event, before the SDK closes
+                        # the response on its own when this loop asks for the
+                        # next event: from that close on, the connection is
+                        # back in the pool and may carry another request.
+                        interrupt.mark_closed()
                     if event_out is not None:
                         yield event_out
             except Exception as exception:

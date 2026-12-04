@@ -680,30 +680,79 @@ def test_an_interrupter_does_nothing_once_its_stream_closed() -> None:
     sock.shutdown.assert_not_called()
 
 
-def test_a_finished_async_stream_never_runs_its_closers() -> None:
-    import asyncio
+class _FakeSdkStream:
+    """
+    An SDK stream whose response exposes a socket, and which, like the real
+    SDK, closes its response on its own once it has sent message_stop and is
+    asked for more. At that moment it fires every registered interrupter, as
+    a cancelled consumer could, and records whether any reached the socket.
+    """
 
-    from ai_api_unified import ai_base
+    def __init__(self, events: list[Any], interrupters: list[Any]) -> None:
+        self.sock = Mock()
+        network_stream = Mock()
+        network_stream.get_extra_info.side_effect = lambda key: self.sock
+        self.response = _ns(extensions={"network_stream": network_stream})
+        self._events = events
+        self._interrupters = interrupters
+        self.shutdown_after_close: bool | None = None
 
-    calls: list[str] = []
+    def __iter__(self) -> Any:
+        yield from self._events
+        # The SDK's own close: the connection goes back to the pool here.
+        for interrupt in self._interrupters:
+            interrupt()
+        self.shutdown_after_close = self.sock.shutdown.called
 
-    def _stream() -> Any:
-        ai_base.register_stream_closer(lambda: calls.append("closed"))
-        yield "a"
-        yield "b"
+    def close(self) -> None:
+        pass
 
-    async def _consume(bool_break: bool) -> None:
-        events = ai_base.aiter_in_thread(_stream())
-        async for item in events:
-            if bool_break and item == "b":
-                break
-        await events.aclose()  # type: ignore[attr-defined]
 
-    # Loop over many runs: the race was a few in two hundred.
-    for _ in range(100):
-        asyncio.run(_consume(False))
-        asyncio.run(_consume(True))
-    assert calls == []
+def test_an_interrupter_is_disarmed_before_the_sdk_closes_the_response() -> None:
+    from ai_api_unified.completions import ai_anthropic_completions as module
+
+    interrupters: list[Any] = []
+    stream = _FakeSdkStream([*_text_events(), _ns(type="message_stop")], interrupters)
+    client = _claude()
+    client.client.messages.create.side_effect = None
+    client.client.messages.create.return_value = stream
+    with patch.object(module, "register_stream_closer", interrupters.append):
+        events = list(client.send_conversation_streaming("s", MESSAGES))
+    assert events[-1].turn is not None
+    assert len(interrupters) == 1
+    # Fired in the window between the SDK's close and the engine's own
+    # cleanup, it does nothing: the socket may belong to another request.
+    assert stream.shutdown_after_close is False
+    interrupters[0]()
+    stream.sock.shutdown.assert_not_called()
+
+
+class _StalledSdkStream(_FakeSdkStream):
+    """A stream that stalls before message_stop; the cancelled consumer's
+    interrupter wakes it, and the read fails as a shut socket's would."""
+
+    def __iter__(self) -> Any:
+        import httpx
+
+        yield _text_events()[0]
+        for interrupt in self._interrupters:
+            interrupt()
+        raise httpx.ReadError("interrupted")
+
+
+def test_an_interrupter_still_wakes_a_stream_that_has_not_finished() -> None:
+    from ai_api_unified import AiProviderRequestError
+    from ai_api_unified.completions import ai_anthropic_completions as module
+
+    interrupters: list[Any] = []
+    stream = _StalledSdkStream([], interrupters)
+    client = _claude()
+    client.client.messages.create.side_effect = None
+    client.client.messages.create.return_value = stream
+    with patch.object(module, "register_stream_closer", interrupters.append):
+        with pytest.raises(AiProviderRequestError):
+            list(client.send_conversation_streaming("s", MESSAGES))
+    stream.sock.shutdown.assert_called_once()
 
 
 def test_bedrock_always_on_claude_drops_temperature() -> None:
