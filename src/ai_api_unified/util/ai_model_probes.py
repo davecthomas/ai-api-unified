@@ -120,6 +120,27 @@ def _unreachable(str_detail: str) -> TypeProbeAnswer:
     return AiModelCheckStatus.UNREACHABLE, str_detail
 
 
+def _checked_base(base_url: str | None, str_setting: str) -> str | None:
+    """
+    The probe's base URL (the argument, else the setting), validated the way
+    the engine validates it, so a probe never sends a key where the engine
+    would refuse to.
+
+    Raises:
+        AiProviderConfigurationError: A plain-http or malformed URL.
+    """
+    from ..ai_base import validate_base_url_override
+
+    str_base: str = (
+        base_url or str(EnvSettings().get_setting(str_setting, "") or "")
+    ).strip()
+    if not str_base:
+        # Early return: no override.
+        return None
+    # Normal return with the validated URL.
+    return validate_base_url_override(str_base, str_env_key=f"base_url ({str_setting})")
+
+
 def _missing(str_detail: str) -> TypeProbeAnswer:
     # Normal return with a missing answer.
     return AiModelCheckStatus.MISSING, str_detail
@@ -158,9 +179,7 @@ def _openai_client(
         # Early return: nothing to authenticate with.
         return None
     dict_kwargs: dict[str, Any] = {"api_key": str_key, "max_retries": 0}
-    str_base: str | None = base_url or (
-        str(env.get_setting("OPENAI_BASE_URL_OVERRIDE", "") or "").strip() or None
-    )
+    str_base: str | None = _checked_base(base_url, "OPENAI_BASE_URL_OVERRIDE")
     if str_base:
         dict_kwargs["base_url"] = str_base
     # Normal return with the client.
@@ -283,9 +302,7 @@ def probe_openai_compatible(
         # Early return: the extra is not installed.
         return _unreachable("openai extra not installed")
     env: EnvSettings = EnvSettings()
-    str_base: str | None = base_url or (
-        str(env.get_setting("OPENAI_COMPATIBLE_BASE_URL", "") or "").strip() or None
-    )
+    str_base: str | None = _checked_base(base_url, "OPENAI_COMPATIBLE_BASE_URL")
     if not str_base:
         # Early return: no server to call.
         return _unreachable("OPENAI_COMPATIBLE_BASE_URL not set")
@@ -349,9 +366,7 @@ def probe_anthropic(
             else "ANTHROPIC_API_KEY not set"
         )
     dict_kwargs: dict[str, Any] = {"api_key": str_key, "max_retries": 0}
-    str_base: str | None = base_url or (
-        str(env.get_setting("ANTHROPIC_BASE_URL_OVERRIDE", "") or "").strip() or None
-    )
+    str_base: str | None = _checked_base(base_url, "ANTHROPIC_BASE_URL_OVERRIDE")
     if str_base:
         dict_kwargs["base_url"] = str_base
     client: Any = Anthropic(**dict_kwargs)
@@ -417,10 +432,7 @@ def probe_google_gemini(
             else "GOOGLE_GEMINI_API_KEY not set"
         )
     dict_kwargs: dict[str, Any] = {"api_key": str_key}
-    str_base: str | None = base_url or (
-        str(env.get_setting("GOOGLE_GEMINI_BASE_URL_OVERRIDE", "") or "").strip()
-        or None
-    )
+    str_base: str | None = _checked_base(base_url, "GOOGLE_GEMINI_BASE_URL_OVERRIDE")
     dict_http_options: dict[str, Any] = {}
     if str_base:
         dict_http_options["base_url"] = str_base
@@ -482,9 +494,7 @@ def probe_jev(
         # Early return: no key.
         return _unreachable("TYPESAFE_API_KEY not set")
     str_base: str = (
-        base_url
-        or str(env.get_setting("TYPESAFE_BASE_URL_OVERRIDE", "") or "").strip()
-        or JEV_DEFAULT_BASE_URL
+        _checked_base(base_url, "TYPESAFE_BASE_URL_OVERRIDE") or JEV_DEFAULT_BASE_URL
     ).rstrip("/")
     response: Any = httpx.get(
         f"{str_base}{JEV_MODELS_PATH}",

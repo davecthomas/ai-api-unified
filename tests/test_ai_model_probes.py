@@ -122,12 +122,12 @@ class TestOpenAICompatible:
     def test_no_models_endpoint_or_empty_list_is_unverifiable(self) -> None:
         pytest.importorskip("openai")
         with (
-            _settings(OPENAI_COMPATIBLE_BASE_URL="http://x"),
+            _settings(OPENAI_COMPATIBLE_BASE_URL="https://x"),
             patch("openai.OpenAI", return_value=self._client(RuntimeError("404"))),
         ):
             assert probes.probe_openai_compatible("a", None)[0] is S.UNVERIFIABLE
         with (
-            _settings(OPENAI_COMPATIBLE_BASE_URL="http://x"),
+            _settings(OPENAI_COMPATIBLE_BASE_URL="https://x"),
             patch("openai.OpenAI", return_value=self._client([])),
         ):
             assert probes.probe_openai_compatible("a", None)[0] is S.UNVERIFIABLE
@@ -141,7 +141,7 @@ class TestOpenAICompatible:
         client = Mock()
         client.models.list.side_effect = _openai_status_error(401)
         with (
-            _settings(OPENAI_COMPATIBLE_BASE_URL="http://x"),
+            _settings(OPENAI_COMPATIBLE_BASE_URL="https://x"),
             patch("openai.OpenAI", return_value=client),
         ):
             assert probes.probe_openai_compatible("a", None)[0] is S.UNREACHABLE

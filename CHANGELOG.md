@@ -4,6 +4,23 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.2.1
+
+### Security
+
+- `provider_options` can no longer replace a request's content or model.
+  Keys that carry them (`messages`, `system`, `model`, `modelId`, `prompt`,
+  `input`, `instructions`, `contents`, `system_instruction`, `tools`,
+  `tool_choice`, `toolConfig`) are dropped with a warning, at the top level
+  and inside `extra_body`. They were merged after guardrails, redaction, and
+  the model allow/deny policy had run, so a caller could send unchecked
+  text or a denied model. Pin a model with the `model` option, which the
+  policy checks; other `extra_body` keys still pass through.
+- The configured-model check validates every `base_url` (the candidate's and
+  each `*_BASE_URL_OVERRIDE` setting) the way the engines do before probing.
+  A plain-http remote URL used to receive the process's provider key from
+  the probe before the factory refused it.
+
 ## 4.2.0
 
 ### Added

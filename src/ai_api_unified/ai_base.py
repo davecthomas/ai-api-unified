@@ -820,6 +820,27 @@ TEMPERATURE_REASON_THINKING_ON: str = "thinking_on"
 TEMPERATURE_REASON_CLAMPED: str = "clamped_to_provider_max"
 TEMPERATURE_REASON_NO_CONTROL: str = "no_temperature_control"
 TEMPERATURE_REASON_PROVIDER_OPTION: str = "provider_option"
+
+# provider_options keys that carry a request's content or model, across the
+# SDKs (OpenAI chat and Responses, Anthropic, Gemini, Bedrock Converse). The
+# library sets them itself after guardrails and the model policy have run, so
+# a caller's copy is dropped rather than merged over the checked request.
+FROZENSET_REQUEST_OWNED_OPTION_KEYS: frozenset[str] = frozenset(
+    {
+        "messages",
+        "system",
+        "model",
+        "modelId",
+        "prompt",
+        "input",
+        "instructions",
+        "contents",
+        "system_instruction",
+        "tools",
+        "tool_choice",
+        "toolConfig",
+    }
+)
 TEMPERATURE_REASON_API_VERSION: str = "api_version_rejects_temperature"
 TEMPERATURE_MIN: float = 0.0
 TEMPERATURE_MAX: float = 2.0
@@ -6308,8 +6329,41 @@ class AIBaseCompletions(AIBase):
         # The per-call thinking level is the templates' to apply; an engine
         # reached directly still must not forward it to the SDK.
         dict_merge_options.pop(AIBaseCompletions.PROVIDER_OPTION_THINKING, None)
+        self._drop_request_owned_keys(dict_merge_options)
         # Normal return with the filtered merge options and the retry override.
         return self._filter_known_provider_options(dict_merge_options), str_retry_policy
+
+    def _drop_request_owned_keys(self, merge_options: dict[str, Any]) -> None:
+        """
+        Removes the keys that carry the request's content or model, at the
+        top level and inside extra_body.
+
+        provider_options merges into the request after guardrails, redaction,
+        and the model allow/deny policy have run, so one of these keys would
+        replace the checked messages or the checked model with unchecked ones.
+        The library sets all of them itself; a model is pinned through the
+        `model` option, which the policy checks.
+        """
+        list_dropped: list[str] = [
+            str_key
+            for str_key in FROZENSET_REQUEST_OWNED_OPTION_KEYS
+            if merge_options.pop(str_key, None) is not None
+        ]
+        extra_body: Any = merge_options.get("extra_body")
+        if isinstance(extra_body, dict):
+            dict_extra: dict[str, Any] = dict(extra_body)
+            list_dropped.extend(
+                f"extra_body.{str_key}"
+                for str_key in FROZENSET_REQUEST_OWNED_OPTION_KEYS
+                if dict_extra.pop(str_key, None) is not None
+            )
+            merge_options["extra_body"] = dict_extra
+        if list_dropped:
+            _LOGGER.warning(
+                "Ignoring provider_options key(s) %s: the library sets the "
+                "request's content and model itself.",
+                ", ".join(repr(str_key) for str_key in sorted(list_dropped)),
+            )
 
     def _filter_known_provider_options(
         self, merge_options: dict[str, Any]

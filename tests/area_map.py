@@ -85,6 +85,14 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_model_check_nonmock.py": ("core", "completions"),
     "test_per_call_credentials_nonmock.py": ("core", "completions"),
     "test_ai_model_checker.py": ("core",),
+    "test_security_fixes.py": (
+        "core",
+        "completions",
+        "engine_openai",
+        "engine_anthropic",
+        "engine_bedrock",
+        "middleware",
+    ),
     "test_ai_model_probes.py": (
         "core",
         "engine_openai",
