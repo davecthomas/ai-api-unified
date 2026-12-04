@@ -18,6 +18,7 @@ try:
 except PackageNotFoundError:
     from .__version__ import __version__
 
+from .conversation_media import media_part
 from .ai_base import (
     AI_TOOL_CHOICE_ANY,
     AIBase,
@@ -210,6 +211,7 @@ __all__: list[str] = [
     "AIThinkingResolution",
     "AITokenUsage",
     "AI_TOOL_CHOICE_ANY",
+    "media_part",
     "AITool",
     "AIToolCall",
     "AIConversationStreamEvent",

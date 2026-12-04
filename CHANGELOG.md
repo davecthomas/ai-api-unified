@@ -4,6 +4,25 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.1.0
+
+### Added
+
+- Images, PDFs, and text files in conversation messages. A user message's
+  `content` may be a list of `{"type": "text", "text": ...}` parts and media
+  parts built with the new `media_part(data, mime_type, filename=...)`.
+  Every engine translates it: `claude` and Bedrock as image and document
+  blocks, `openai`, OpenAI-compatible, and Azure as `image_url` and `file`
+  parts, `openai-responses` as `input_image` and `input_file`, and
+  `google-gemini` as inline data. Text files become text headed with the
+  file name. Works on `send_conversation`, `send_structured_output`,
+  `send_conversation_streaming`, and their async twins.
+- Such a history is provider-neutral, so fallback chains can move it across
+  engine families and routers can route it. Guardrails read attached text
+  files. Conversations carrying media skip the response cache.
+- Limits: media on user messages only; 20 MB per part and per message. A
+  list of text parts with no media is left as it is.
+
 ## 4.0.1
 
 ### Fixed

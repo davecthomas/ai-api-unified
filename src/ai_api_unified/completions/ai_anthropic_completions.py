@@ -1770,6 +1770,42 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # Normal return with the event stream.
         return _events()
 
+    def _neutral_media_content(self, list_parts: list[Any]) -> Any:
+        """
+        Messages API content blocks: `text`, `image` with a base64 source,
+        and `document` with a base64 PDF source (titled with the file name).
+        """
+        from ..conversation_media import MEDIA_KIND_IMAGE, MEDIA_KIND_PDF
+
+        list_content: list[dict[str, Any]] = []
+        # Loop over the parts in order.
+        for part in list_parts:
+            if (
+                part.kind == MEDIA_KIND_IMAGE
+                and len(part.data) > self.MAX_IMAGE_BYTES_ANTHROPIC
+            ):
+                # Refused here, as on the prompt path, not by the API.
+                raise ValueError(
+                    f"An image of {len(part.data)} bytes exceeds Anthropic's "
+                    f"limit of {self.MAX_IMAGE_BYTES_ANTHROPIC} bytes."
+                )
+            if part.kind in (MEDIA_KIND_IMAGE, MEDIA_KIND_PDF):
+                dict_block: dict[str, Any] = {
+                    "type": "image" if part.kind == MEDIA_KIND_IMAGE else "document",
+                    "source": {
+                        "type": "base64",
+                        "media_type": part.mime_type,
+                        "data": part.base64_data,
+                    },
+                }
+                if part.kind == MEDIA_KIND_PDF and part.filename:
+                    dict_block["title"] = part.filename
+                list_content.append(dict_block)
+            else:
+                list_content.append({"type": "text", "text": part.text})
+        # Normal return with the content blocks.
+        return list_content
+
     def _build_tool_result_message_provider(
         self,
         *,

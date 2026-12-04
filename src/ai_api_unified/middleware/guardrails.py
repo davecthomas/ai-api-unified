@@ -464,10 +464,18 @@ def _texts_from_content(content: Any) -> list[str]:
         return [content]
     list_texts: list[str] = []
     if isinstance(content, list):
+        from ..conversation_media import NEUTRAL_PART_MEDIA, media_text
+
         # Loop over the parts for text blocks.
         for part in content:
             if isinstance(part, str):
                 list_texts.append(part)
+            elif isinstance(part, dict) and part.get("type") == NEUTRAL_PART_MEDIA:
+                # An attached text file is read like the caller's own text;
+                # images and PDFs carry none the checks can read.
+                str_file_text: str | None = media_text(part)
+                if str_file_text is not None:
+                    list_texts.append(str_file_text)
             elif isinstance(part, dict):
                 for str_key in TUPLE_TEXT_KEYS:
                     value: Any = part.get(str_key)

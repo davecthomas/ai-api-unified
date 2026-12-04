@@ -5650,10 +5650,61 @@ class AIBaseCompletions(AIBase):
 
         Returns:
             Messages in the provider's wire shape. The base returns the
-            argument unchanged.
+            argument unchanged, except that a neutral parts list (see
+            conversation_media.py) becomes a string when it is all text and
+            the engine's media content (_neutral_media_content) when it
+            carries an image or document.
         """
-        # Normal return: the documented shape is already this engine's shape.
-        return messages
+        from .conversation_media import is_neutral_content
+
+        if not messages or not any(
+            isinstance(message, dict) and is_neutral_content(message.get("content"))
+            for message in messages
+        ):
+            # Early return: the documented shape is already this engine's shape.
+            return messages
+        # Normal return with each neutral list translated.
+        return [self._translate_neutral_message(message) for message in messages]
+
+    def _translate_neutral_message(self, message: Any) -> Any:
+        """
+        One message with a neutral parts list in this engine's shape; any
+        other message unchanged.
+        """
+        from .conversation_media import is_neutral_content, joined_text, neutral_parts
+
+        if not isinstance(message, dict) or not is_neutral_content(
+            message.get("content")
+        ):
+            # Early return: not a neutral parts list.
+            return message
+        list_parts: list[Any] = neutral_parts(
+            message["content"], str(message.get("role") or "user")
+        )
+        str_text: str | None = joined_text(list_parts)
+        # Normal return with the translated message.
+        return {
+            **message,
+            "content": (
+                str_text
+                if str_text is not None
+                else self._neutral_media_content(list_parts)
+            ),
+        }
+
+    def _neutral_media_content(self, list_parts: list[Any]) -> Any:
+        """
+        This engine's message content for neutral parts that include an image
+        or a PDF (conversation_media.NeutralPart). Engines that take media in
+        conversations override it.
+
+        Raises:
+            AiProviderCapabilityUnsupportedError: This engine takes none.
+        """
+        raise AiProviderCapabilityUnsupportedError(
+            f"{type(self).__name__} does not take images or documents in "
+            "conversation messages."
+        )
 
     def _validate_conversation_request(
         self,

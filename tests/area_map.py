@@ -178,6 +178,15 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "engine_gemini",
         "engine_bedrock",
     ),
+    "test_conversation_media.py": (
+        "core",
+        "completions",
+        "middleware",
+        "engine_openai",
+        "engine_anthropic",
+        "engine_gemini",
+        "engine_bedrock",
+    ),
     # Pricing registry
     "test_model_pricing.py": ("pricing",),
     "test_readme_supported_models.py": (

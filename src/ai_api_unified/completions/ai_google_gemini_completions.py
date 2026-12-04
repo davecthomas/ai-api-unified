@@ -49,6 +49,12 @@ from ai_api_unified.ai_google_base import (
     classify_gemini_fallback_reason,
 )
 
+from ..conversation_media import (
+    MEDIA_KIND_IMAGE,
+    MEDIA_KIND_PDF,
+    is_neutral_content,
+    neutral_parts,
+)
 from ..ai_base import (
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
@@ -1491,6 +1497,35 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 list_normalized.append(dict_message)
                 continue
             content: Any = dict_message.get("content")
+            if is_neutral_content(content):
+                # Neutral text, image, and PDF parts become Gemini parts;
+                # images and PDFs travel as inline data.
+                str_neutral_role: str = str(dict_message.get("role", "user"))
+                list_parts: list[dict[str, Any]] = []
+                # Loop over the validated parts in order.
+                for part in neutral_parts(content, str_neutral_role):
+                    if part.kind in (MEDIA_KIND_IMAGE, MEDIA_KIND_PDF):
+                        list_parts.append(
+                            {
+                                "inline_data": {
+                                    "mime_type": part.mime_type,
+                                    "data": part.data,
+                                }
+                            }
+                        )
+                    else:
+                        list_parts.append({"text": part.text})
+                list_normalized.append(
+                    {
+                        "role": (
+                            "model"
+                            if str_neutral_role == "assistant"
+                            else str_neutral_role
+                        ),
+                        "parts": list_parts,
+                    }
+                )
+                continue
             if not isinstance(content, str):
                 # An entry with neither string content nor parts is another
                 # engine's shape. Forwarding it reaches google-genai and
