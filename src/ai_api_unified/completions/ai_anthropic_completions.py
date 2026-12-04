@@ -1434,6 +1434,36 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # Normal return with scalar conversation metadata.
         return dict_metadata
 
+    @staticmethod
+    def _raise_if_tool_call_cut_off(turn: AITurnResult) -> None:
+        """
+        Refuses a turn that hit max_tokens while writing a tool call.
+
+        The Messages API returns such a call with whatever input it parsed
+        before the cut (required fields missing, a string stopped mid-word),
+        so handing it over would let a caller run the tool on input the model
+        never finished. A tool call is cut off when the turn stopped on
+        max_tokens and the call is the turn's last content block.
+
+        Raises:
+            AiProviderRequestError: The last tool call is incomplete.
+        """
+        if turn.finish_reason != AIFinishReason.LENGTH or not turn.raw_content:
+            # Early return: the turn ended on its own.
+            return
+        dict_last: Any = turn.raw_content[-1]
+        if not isinstance(dict_last, dict) or dict_last.get("type") != "tool_use":
+            # Early return: the cut fell in text or thinking, not a tool call.
+            return
+        raise AiProviderRequestError(
+            "Claude's tool call input is incomplete for "
+            f"{dict_last.get('name') or ''} ({dict_last.get('id') or ''}) "
+            "(stop_reason 'max_tokens'). The turn hit max_response_tokens; "
+            "raise it and retry.",
+            provider_engine="claude",
+            fallback_reason=None,
+        )
+
     def _observed_turn_result(
         self, response: Any
     ) -> AiApiObservedCompletionsResultModel[AITurnResult]:
@@ -1546,6 +1576,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 legacy_caller_id=self.user,
             )
         )
+        # Refused after metering, so the tokens are still counted.
+        self._raise_if_tool_call_cut_off(observed_result.return_value)
         # Normal return with the caller-facing conversation turn.
         return observed_result.return_value
 
@@ -1612,6 +1644,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 legacy_caller_id=self.user,
             )
         )
+        # Refused after metering, so the tokens are still counted.
+        self._raise_if_tool_call_cut_off(observed_result.return_value)
         # Normal return with the caller-facing conversation turn.
         return observed_result.return_value
 
