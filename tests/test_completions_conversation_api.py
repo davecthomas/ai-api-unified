@@ -916,7 +916,17 @@ class TestToolCallCutOffByMaxTokens:
                 _tool_use_block("toolu_cut", "save_note", {"title": "poem"}),
             ],
             stop_reason="max_tokens",
+            usage=_usage(input_tokens=40, output_tokens=12),
         )
+
+    @staticmethod
+    def _assert_billed_once(client: AiAnthropicCompletions) -> None:
+        """The refused call's tokens are billed, once: the refusal follows
+        metering, so moving it ahead would lose what the provider charged."""
+        report: Any = client.last_request_cost
+        assert report is not None
+        assert report.billed_calls == 1
+        assert [(c.input_tokens, c.output_tokens) for c in report.calls] == [(40, 12)]
 
     def test_blocking_turn_is_refused_after_metering(self):
         client = _build_client()
@@ -929,6 +939,7 @@ class TestToolCallCutOffByMaxTokens:
         assert "max_response_tokens" in str(raised.value)
         assert raised.value.fallback_reason is None
         assert client.client.messages.create.call_count == 1
+        self._assert_billed_once(client)
 
     @pytest.mark.asyncio
     async def test_async_turn_is_refused(self):
@@ -938,6 +949,7 @@ class TestToolCallCutOffByMaxTokens:
             await client.asend_conversation(
                 "sys", [{"role": "user", "content": "save"}], tools=[_weather_tool()]
             )
+        self._assert_billed_once(client)
 
     def test_a_cut_in_text_after_a_finished_tool_call_is_kept(self):
         # The tool call closed before the cut; only the trailing text was cut.
