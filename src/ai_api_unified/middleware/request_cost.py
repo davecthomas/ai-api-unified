@@ -725,6 +725,59 @@ REQUEST_COST_SCOPE: ContextVar[RequestCostScope | None] = ContextVar(
     "ai_api_unified_request_cost_scope", default=None
 )
 
+# Lists that collect the reports of request scopes as they close. A list,
+# not a value: a call run on a worker thread or task works in a copy of the
+# context, and only a shared object carries its report back.
+CLOSED_REQUEST_REPORTS: ContextVar[tuple[list[AIRequestCostReport], ...]] = ContextVar(
+    "ai_api_unified_closed_request_reports", default=()
+)
+
+
+@contextmanager
+def cost_on_late_errors() -> Iterator[None]:
+    """
+    Attaches the cost of the request scopes that closed inside the block to
+    an exception raised after them, when the exception carries none.
+
+    An engine opens its request scope around the provider call. A check that
+    runs once the call returned (a tool call cut off at the token limit, an
+    output guardrail block) raises outside that scope, so the exception had
+    no `cost` although the provider billed the call. A caller that charges
+    failures (a spend limit) reads `exception.cost`.
+    """
+    list_reports: list[AIRequestCostReport] = []
+    token: Token[tuple[list[AIRequestCostReport], ...]] = CLOSED_REQUEST_REPORTS.set(
+        (*CLOSED_REQUEST_REPORTS.get(), list_reports)
+    )
+    try:
+        yield
+    except BaseException as exception:
+        if list_reports and getattr(exception, "cost", None) is None:
+            _attach_request_cost(
+                exception,
+                (
+                    list_reports[-1]
+                    if len(list_reports) == 1
+                    else _merged_reports(list_reports)
+                ),
+            )
+        raise
+    finally:
+        CLOSED_REQUEST_REPORTS.reset(token)
+
+
+def _merged_reports(list_reports: list[AIRequestCostReport]) -> AIRequestCostReport:
+    """The last report, with every report's line items and total."""
+    last: AIRequestCostReport = list_reports[-1]
+    return last.model_copy(
+        update={
+            "calls": [item for report in list_reports for item in report.calls],
+            "total_usd": sum(
+                (report.total_usd for report in list_reports), DECIMAL_ZERO
+            ),
+        }
+    )
+
 
 class RequestCallCapture(RequestCostScope):
     """
@@ -1024,3 +1077,7 @@ def request_cost_scope(
             _emit_request_cost(scope.report)
             if raised is not None:
                 _attach_request_cost(raised, scope.report)
+            # A public call that raises after this scope closed (an engine's
+            # own refusal, an output guardrail block) attaches these reports.
+            for list_reports in CLOSED_REQUEST_REPORTS.get():
+                list_reports.append(scope.report)

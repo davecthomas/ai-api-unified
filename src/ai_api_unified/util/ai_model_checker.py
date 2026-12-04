@@ -147,6 +147,22 @@ CREDENTIAL_FINGERPRINT_PREFIX: str = "cred:"
 TypeCheckKey = tuple[str, str, str | None, str]
 
 
+def _base_url_problem(str_base_url: str | None) -> str | None:
+    """Why a candidate's base_url is refused, or None when it is fine."""
+    if not str_base_url:
+        # Early return: no override.
+        return None
+    from ..ai_base import validate_base_url_override
+
+    try:
+        validate_base_url_override(str_base_url, str_env_key="base_url")
+    except Exception as exception:
+        # Normal return with the refusal, never the URL's credentials.
+        return str(exception)
+    # Normal return: the URL is acceptable.
+    return None
+
+
 class AiModelChecker:
     """
     Memoized, parallel existence checks for configured models.
@@ -348,7 +364,12 @@ class AiModelChecker:
             if credentials is not None
             else None
         )
-        if str_no_key is not None:
+        str_bad_base: str | None = _base_url_problem(candidate.base_url)
+        if str_bad_base is not None:
+            # Refused before any probe runs: a probe would send the key to a
+            # URL the engine itself refuses (plain http to a remote host).
+            status, str_detail = AiModelCheckStatus.ERROR, str_bad_base
+        elif str_no_key is not None:
             # The caller supplied no key this engine can use, and the
             # environment's key is never used in its place.
             status, str_detail = AiModelCheckStatus.UNREACHABLE, str_no_key

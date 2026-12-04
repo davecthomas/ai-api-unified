@@ -4,6 +4,41 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.2.1
+
+### Security
+
+- `provider_options` can no longer replace a request's content or model.
+  Keys that carry them (`messages`, `system`, `model`, `modelId`, `prompt`,
+  `input`, `instructions`, `contents`, `system_instruction`, `tools`,
+  `tool_choice`, `toolConfig`) are dropped with a warning, at the top level
+  and inside `extra_body`. They were merged after guardrails, redaction, and
+  the model allow/deny policy had run, so a caller could send unchecked
+  text or a denied model. Pin a model with the `model` option, which the
+  policy checks; other `extra_body` keys still pass through.
+- The configured-model check validates every `base_url` (the candidate's and
+  each `*_BASE_URL_OVERRIDE` setting) the way the engines do before probing.
+  A plain-http remote URL used to receive the process's provider key from
+  the probe before the factory refused it. The probes also pass each
+  provider's own host explicitly, so the SDKs never follow their base-URL
+  variables (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
+  `GOOGLE_GEMINI_BASE_URL`) unchecked; the Gemini engine does the same.
+- The `provider_options` filter also covers: an `extra_body` that is any
+  mapping (a non-mapping one is dropped), Bedrock
+  `additionalModelRequestFields`, Gemini `http_options` (per-request host,
+  headers, and body), Gemini `systemInstruction`, `tool_config`, and
+  `cached_content`, legacy `functions`/`function_call`, Responses
+  `previous_response_id`/`conversation`, `web_search_options`, and the
+  credential headers in `extra_headers` (`Authorization`, `api-key`,
+  `x-api-key`, `x-goog-api-key`, `OpenAI-Organization`, `OpenAI-Project`).
+
+### Fixed
+
+- An error raised after a billed provider call (a Claude tool call cut off
+  at the token limit, an output guardrail block) now carries the call's
+  cost as `exception.cost`. It raised after the engine's request scope had
+  closed, so a caller charging failures (a spend limit) saw no cost.
+
 ## 4.2.0
 
 ### Added

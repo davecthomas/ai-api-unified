@@ -81,6 +81,7 @@ from ai_api_unified.middleware.request_cost import (
     RequestCallCapture,
     RequestCostScope,
     capture_request_calls,
+    cost_on_late_errors,
     current_request_cost_scope,
     note_call_thinking,
     request_cost_scope,
@@ -820,6 +821,65 @@ TEMPERATURE_REASON_THINKING_ON: str = "thinking_on"
 TEMPERATURE_REASON_CLAMPED: str = "clamped_to_provider_max"
 TEMPERATURE_REASON_NO_CONTROL: str = "no_temperature_control"
 TEMPERATURE_REASON_PROVIDER_OPTION: str = "provider_option"
+
+# provider_options keys that carry a request's content or model, across the
+# SDKs (OpenAI chat and Responses, Anthropic, Gemini, Bedrock Converse). The
+# library sets them itself after guardrails and the model policy have run, so
+# a caller's copy is dropped rather than merged over the checked request.
+FROZENSET_REQUEST_OWNED_OPTION_KEYS: frozenset[str] = frozenset(
+    {
+        "messages",
+        "system",
+        "model",
+        "modelId",
+        "prompt",
+        "input",
+        "instructions",
+        "contents",
+        "system_instruction",
+        "tools",
+        "tool_choice",
+        "toolConfig",
+        # Legacy OpenAI function calling: tools and tool_choice by other names.
+        "functions",
+        "function_call",
+        # Responses API: pull a stored conversation in, unchecked.
+        "previous_response_id",
+        "conversation",
+        # Adds a web tool.
+        "web_search_options",
+        # Gemini: per-request base_url, headers and extra_body, which would
+        # send the key to any host and replace the checked contents.
+        "http_options",
+        "httpOptions",
+        # Gemini camel-case aliases of the system prompt and tool choice, and
+        # a cached context that brings a stored prompt in unchecked.
+        "systemInstruction",
+        "tool_config",
+        "cached_content",
+        "cachedContent",
+    }
+)
+
+# provider_options keys the SDKs merge into the request body. Their contents
+# are checked against the keys above too.
+TUPLE_REQUEST_BODY_OPTION_KEYS: tuple[str, ...] = (
+    "extra_body",
+    "additionalModelRequestFields",
+)
+
+# Headers that carry or scope a credential. A caller's extra_headers may not
+# set them: they would swap the key or move its usage to another project.
+FROZENSET_CREDENTIAL_HEADERS: frozenset[str] = frozenset(
+    {
+        "authorization",
+        "api-key",
+        "x-api-key",
+        "x-goog-api-key",
+        "openai-organization",
+        "openai-project",
+    }
+)
 TEMPERATURE_REASON_API_VERSION: str = "api_version_rejects_temperature"
 TEMPERATURE_MIN: float = 0.0
 TEMPERATURE_MAX: float = 2.0
@@ -3505,7 +3565,12 @@ def enveloped_completions_call(func: Callable[..., Any]) -> Callable[..., Any]:
         token: Any = ENVELOPE_ACTIVE.set(True)
         token_cache: Any = rc.RESPONSE_CACHE_ACTIVE.set(True)
         try:
-            with guard_input(func.__name__, dict_args, self) as list_flags:
+            # A refusal after a billed call (a cut-off tool call, an output
+            # guardrail block) carries the call's cost (exception.cost).
+            with (
+                cost_on_late_errors(),
+                guard_input(func.__name__, dict_args, self) as list_flags,
+            ):
                 if plan is not None:
                     bool_hit, hit = rc.lookup(self, plan)
                     if bool_hit:
@@ -3564,7 +3629,12 @@ def aenveloped_completions_call(func: Callable[..., Any]) -> Callable[..., Any]:
         token: Any = ENVELOPE_ACTIVE.set(True)
         token_cache: Any = rc.RESPONSE_CACHE_ACTIVE.set(True)
         try:
-            with guard_input(func.__name__, dict_args, self) as list_flags:
+            # A refusal after a billed call (a cut-off tool call, an output
+            # guardrail block) carries the call's cost (exception.cost).
+            with (
+                cost_on_late_errors(),
+                guard_input(func.__name__, dict_args, self) as list_flags,
+            ):
                 if plan is not None:
                     bool_hit, hit = rc.lookup(self, plan)
                     if bool_hit:
@@ -6308,8 +6378,63 @@ class AIBaseCompletions(AIBase):
         # The per-call thinking level is the templates' to apply; an engine
         # reached directly still must not forward it to the SDK.
         dict_merge_options.pop(AIBaseCompletions.PROVIDER_OPTION_THINKING, None)
+        self._drop_request_owned_keys(dict_merge_options)
         # Normal return with the filtered merge options and the retry override.
         return self._filter_known_provider_options(dict_merge_options), str_retry_policy
+
+    def _drop_request_owned_keys(self, merge_options: dict[str, Any]) -> None:
+        """
+        Removes the keys that carry the request's content or model, at the
+        top level and inside extra_body.
+
+        provider_options merges into the request after guardrails, redaction,
+        and the model allow/deny policy have run, so one of these keys would
+        replace the checked messages or the checked model with unchecked ones.
+        The library sets all of them itself; a model is pinned through the
+        `model` option, which the policy checks.
+        """
+        list_dropped: list[str] = [
+            str_key
+            for str_key in FROZENSET_REQUEST_OWNED_OPTION_KEYS
+            if merge_options.pop(str_key, None) is not None
+        ]
+        for str_container in TUPLE_REQUEST_BODY_OPTION_KEYS:
+            if str_container not in merge_options:
+                continue
+            nested: Any = merge_options[str_container]
+            if not isinstance(nested, Mapping):
+                # The SDK would merge whatever it is; only a mapping is
+                # something this check can read.
+                merge_options.pop(str_container)
+                list_dropped.append(str_container)
+                continue
+            # Always a plain dict, so a Mapping subclass cannot hide keys.
+            dict_nested: dict[str, Any] = dict(nested)
+            list_dropped.extend(
+                f"{str_container}.{str_key}"
+                for str_key in FROZENSET_REQUEST_OWNED_OPTION_KEYS
+                if dict_nested.pop(str_key, None) is not None
+            )
+            merge_options[str_container] = dict_nested
+        headers: Any = merge_options.get("extra_headers")
+        if headers is not None:
+            if not isinstance(headers, Mapping):
+                merge_options.pop("extra_headers")
+                list_dropped.append("extra_headers")
+            else:
+                dict_headers: dict[str, Any] = {}
+                for header_name, header_value in headers.items():
+                    if str(header_name).lower() in FROZENSET_CREDENTIAL_HEADERS:
+                        list_dropped.append(f"extra_headers.{header_name}")
+                    else:
+                        dict_headers[header_name] = header_value
+                merge_options["extra_headers"] = dict_headers
+        if list_dropped:
+            _LOGGER.warning(
+                "Ignoring provider_options key(s) %s: the library sets the "
+                "request's content and model itself.",
+                ", ".join(repr(str_key) for str_key in sorted(list_dropped)),
+            )
 
     def _filter_known_provider_options(
         self, merge_options: dict[str, Any]

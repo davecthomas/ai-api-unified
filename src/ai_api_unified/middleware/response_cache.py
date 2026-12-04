@@ -71,6 +71,7 @@ from .request_cost import (
     AIRequestCostReport,
     RequestCallCapture,
     capture_request_calls,
+    cost_on_late_errors,
 )
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -903,6 +904,15 @@ def cached_call(
             @functools.wraps(func)
             async def _async(self: Any, *args: Any, **kwargs: Any) -> Any:
                 if RESPONSE_CACHE_ACTIVE.get():
+                    # Early return: an outer call attaches the cost.
+                    return await func(self, *args, **kwargs)
+                # A refusal raised after a billed provider call (a cut-off
+                # tool call, an output guardrail block) carries its cost.
+                with cost_on_late_errors():
+                    return await _guarded_async(self, *args, **kwargs)
+
+            async def _guarded_async(self: Any, *args: Any, **kwargs: Any) -> Any:
+                if RESPONSE_CACHE_ACTIVE.get():
                     # Early return: an outer call owns the decision.
                     return await func(self, *args, **kwargs)
                 token: Token[bool] = RESPONSE_CACHE_ACTIVE.set(True)
@@ -947,6 +957,14 @@ def cached_call(
 
         @functools.wraps(func)
         def _sync(self: Any, *args: Any, **kwargs: Any) -> Any:
+            if RESPONSE_CACHE_ACTIVE.get():
+                # Early return: an outer call attaches the cost.
+                return func(self, *args, **kwargs)
+            # See _async: a late refusal carries the billed call's cost.
+            with cost_on_late_errors():
+                return _guarded_sync(self, *args, **kwargs)
+
+        def _guarded_sync(self: Any, *args: Any, **kwargs: Any) -> Any:
             if RESPONSE_CACHE_ACTIVE.get():
                 # Early return: an outer call owns the decision.
                 return func(self, *args, **kwargs)
