@@ -564,3 +564,212 @@ def test_the_stream_interrupter_shuts_the_socket_down() -> None:
     # A stream with no socket to reach gets no interrupter.
     assert stream_interrupter(_ns(response=_ns(extensions={}))) is None
     assert stream_interrupter(object()) is None
+
+
+# ── Adversarial review (2026-12-04) ─────────────────────────────────────────
+
+
+def _delete_tool() -> Any:
+    from ai_api_unified import AITool
+
+    return AITool(
+        name="delete_file",
+        description="d",
+        input_schema={
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+    )
+
+
+def _cut_off_tool_stream(str_stop: str) -> list[SimpleNamespace]:
+    """A tool call cut off right after its empty first input delta."""
+    return [
+        _ns(
+            type="message_start",
+            message=_ns(usage=_ns(input_tokens=5, cache_read_input_tokens=None)),
+        ),
+        _ns(
+            type="content_block_start",
+            index=0,
+            content_block=_ns(
+                type="tool_use", id="toolu_1", name="delete_file", input={}
+            ),
+        ),
+        _ns(
+            type="content_block_delta",
+            index=0,
+            delta=_ns(type="input_json_delta", partial_json=""),
+        ),
+        _ns(type="content_block_stop", index=0),
+        _ns(
+            type="message_delta",
+            delta=_ns(stop_reason=str_stop),
+            usage=_ns(output_tokens=9),
+        ),
+        _ns(type="message_stop"),
+    ]
+
+
+@pytest.mark.parametrize("str_stop", ["max_tokens", "model_context_window_exceeded"])
+def test_a_streamed_tool_call_cut_off_with_parsable_input_is_refused(
+    str_stop: str,
+) -> None:
+    from ai_api_unified import AiProviderRequestError
+
+    client = _claude()
+    client.client.messages.create.side_effect = None
+    client.client.messages.create.return_value = iter(_cut_off_tool_stream(str_stop))
+    with pytest.raises(AiProviderRequestError, match="delete_file"):
+        list(client.send_conversation_streaming("s", MESSAGES, tools=[_delete_tool()]))
+
+
+def test_a_blocking_turn_cut_off_by_the_context_window_is_refused() -> None:
+    from ai_api_unified import AiProviderRequestError
+
+    client = _claude()
+    client.client.messages.create.side_effect = None
+    client.client.messages.create.return_value = _ns(
+        content=[_ns(type="tool_use", id="toolu_1", name="delete_file", input={})],
+        stop_reason="model_context_window_exceeded",
+        usage=_ns(
+            input_tokens=5,
+            output_tokens=9,
+            cache_read_input_tokens=None,
+            cache_creation_input_tokens=None,
+            cache_creation=None,
+        ),
+    )
+    with pytest.raises(AiProviderRequestError, match="delete_file"):
+        client.send_conversation("s", MESSAGES, tools=[_delete_tool()])
+
+
+def test_a_transport_error_mid_stream_is_typed_for_failover() -> None:
+    import httpx
+
+    from ai_api_unified import AiProviderRequestError
+    from ai_api_unified.ai_provider_exceptions import AiFallbackReason
+
+    def _events() -> Any:
+        yield _text_events()[0]
+        raise httpx.ReadTimeout("stalled")
+
+    client = _claude()
+    client.client.messages.create.side_effect = None
+    client.client.messages.create.return_value = _events()
+    with pytest.raises(AiProviderRequestError) as raised:
+        list(client.send_conversation_streaming("s", MESSAGES))
+    assert raised.value.fallback_reason is AiFallbackReason.TIMEOUT
+
+
+def test_an_interrupter_does_nothing_once_its_stream_closed() -> None:
+    from ai_api_unified.ai_base import stream_interrupter
+
+    # A closed stream's connection is back in the pool, maybe carrying
+    # another request: shutting its socket would kill that request.
+    sock = Mock()
+    network_stream = Mock()
+    network_stream.get_extra_info.side_effect = lambda key: sock
+    interrupt = stream_interrupter(
+        _ns(response=_ns(extensions={"network_stream": network_stream}))
+    )
+    assert interrupt is not None
+    interrupt.mark_closed()
+    interrupt()
+    sock.shutdown.assert_not_called()
+
+
+class _FakeSdkStream:
+    """
+    An SDK stream whose response exposes a socket, and which, like the real
+    SDK, closes its response on its own once it has sent message_stop and is
+    asked for more. At that moment it fires every registered interrupter, as
+    a cancelled consumer could, and records whether any reached the socket.
+    """
+
+    def __init__(self, events: list[Any], interrupters: list[Any]) -> None:
+        self.sock = Mock()
+        network_stream = Mock()
+        network_stream.get_extra_info.side_effect = lambda key: self.sock
+        self.response = _ns(extensions={"network_stream": network_stream})
+        self._events = events
+        self._interrupters = interrupters
+        self.shutdown_after_close: bool | None = None
+
+    def __iter__(self) -> Any:
+        yield from self._events
+        # The SDK's own close: the connection goes back to the pool here.
+        for interrupt in self._interrupters:
+            interrupt()
+        self.shutdown_after_close = self.sock.shutdown.called
+
+    def close(self) -> None:
+        pass
+
+
+def test_an_interrupter_is_disarmed_before_the_sdk_closes_the_response() -> None:
+    from ai_api_unified.completions import ai_anthropic_completions as module
+
+    interrupters: list[Any] = []
+    stream = _FakeSdkStream([*_text_events(), _ns(type="message_stop")], interrupters)
+    client = _claude()
+    client.client.messages.create.side_effect = None
+    client.client.messages.create.return_value = stream
+    with patch.object(module, "register_stream_closer", interrupters.append):
+        events = list(client.send_conversation_streaming("s", MESSAGES))
+    assert events[-1].turn is not None
+    assert len(interrupters) == 1
+    # Fired in the window between the SDK's close and the engine's own
+    # cleanup, it does nothing: the socket may belong to another request.
+    assert stream.shutdown_after_close is False
+    interrupters[0]()
+    stream.sock.shutdown.assert_not_called()
+
+
+class _StalledSdkStream(_FakeSdkStream):
+    """A stream that stalls before message_stop; the cancelled consumer's
+    interrupter wakes it, and the read fails as a shut socket's would."""
+
+    def __iter__(self) -> Any:
+        import httpx
+
+        yield _text_events()[0]
+        for interrupt in self._interrupters:
+            interrupt()
+        raise httpx.ReadError("interrupted")
+
+
+def test_an_interrupter_still_wakes_a_stream_that_has_not_finished() -> None:
+    from ai_api_unified import AiProviderRequestError
+    from ai_api_unified.completions import ai_anthropic_completions as module
+
+    interrupters: list[Any] = []
+    stream = _StalledSdkStream([], interrupters)
+    client = _claude()
+    client.client.messages.create.side_effect = None
+    client.client.messages.create.return_value = stream
+    with patch.object(module, "register_stream_closer", interrupters.append):
+        with pytest.raises(AiProviderRequestError):
+            list(client.send_conversation_streaming("s", MESSAGES))
+    stream.sock.shutdown.assert_called_once()
+
+
+def test_bedrock_always_on_claude_drops_temperature() -> None:
+    with patch("ai_api_unified.ai_bedrock_base.boto3"):
+        client = AiBedrockCompletions(model="us.anthropic.claude-mythos-1-0-v1:0")
+    client.client = Mock()
+    client.backoff_delays = [0.0]
+    client._sleep_with_backoff = lambda base_delay: None
+    client.client.converse.return_value = {
+        "output": {"message": {"role": "assistant", "content": [{"text": "Hi."}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 5, "outputTokens": 2, "totalTokens": 7},
+    }
+    turn = client.send_conversation(
+        "s", [{"role": "user", "content": [{"text": "Hi"}]}], temperature=0.2
+    )
+    assert (
+        "temperature" not in client.client.converse.call_args.kwargs["inferenceConfig"]
+    )
+    assert turn.temperature is not None and turn.temperature.applied is None

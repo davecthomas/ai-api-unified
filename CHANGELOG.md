@@ -4,6 +4,30 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.1.1
+
+### Fixed
+
+- Async stream cleanup no longer shuts down a connection another request is
+  using. A `claude` stream's interrupter disarms itself before the stream
+  closes (its connection goes back to the HTTP pool), and
+  `aiter_in_thread` calls interrupters only while its worker is still
+  reading. Before, a stream that had finished could, a few times in two
+  hundred, kill an unrelated request on the reused connection.
+- A streamed `claude` turn cut off (`max_tokens` or
+  `model_context_window_exceeded`) while its last block is a tool call is
+  refused, even when the cut input parses (an empty first delta parses as
+  `{}`), as the blocking turn already was.
+- `model_context_window_exceeded` maps to `LENGTH`, so a blocking turn cut
+  off mid tool call by the context window is refused too, not returned as
+  complete.
+- A transport error while reading a `claude` stream (an `httpx` read
+  timeout or dropped connection) raises `AiProviderRequestError` with a
+  timeout or transport fallback reason, so a chain or router fails over,
+  instead of escaping as the HTTP package's own exception.
+- Bedrock Claude models that always think (Mythos, Fable) drop
+  `temperature` (`thinking_on`); Mythos was sent one.
+
 ## 4.1.0
 
 ### Added
