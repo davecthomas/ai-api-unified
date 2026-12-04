@@ -9,6 +9,7 @@ Mock objects whose responses mimic the Anthropic SDK object graph.
 """
 
 import json
+from typing import Any
 import logging
 import os
 from types import SimpleNamespace
@@ -899,3 +900,78 @@ class TestObservabilityTags:
             assert dict_cost_fields["caller_id"] == "workflow-service"
         finally:
             cost_logger.removeHandler(handler)
+
+
+class TestToolCallCutOffByMaxTokens:
+    """
+    A turn that hits max_tokens while writing a tool call comes back with
+    whatever input the API parsed before the cut (seen live: a required
+    field missing). It is refused, never handed over to be run.
+    """
+
+    def _cut_off_response(self) -> Any:
+        return _response(
+            blocks=[
+                _text_block("Saving it."),
+                _tool_use_block("toolu_cut", "save_note", {"title": "poem"}),
+            ],
+            stop_reason="max_tokens",
+            usage=_usage(input_tokens=40, output_tokens=12),
+        )
+
+    @staticmethod
+    def _assert_billed_once(client: AiAnthropicCompletions) -> None:
+        """The refused call's tokens are billed, once: the refusal follows
+        metering, so moving it ahead would lose what the provider charged."""
+        report: Any = client.last_request_cost
+        assert report is not None
+        assert report.billed_calls == 1
+        assert [(c.input_tokens, c.output_tokens) for c in report.calls] == [(40, 12)]
+
+    def test_blocking_turn_is_refused_after_metering(self):
+        client = _build_client()
+        client.client.messages.create.return_value = self._cut_off_response()
+        with pytest.raises(AiProviderRequestError) as raised:
+            client.send_conversation(
+                "sys", [{"role": "user", "content": "save"}], tools=[_weather_tool()]
+            )
+        assert "save_note (toolu_cut)" in str(raised.value)
+        assert "max_response_tokens" in str(raised.value)
+        assert raised.value.fallback_reason is None
+        assert client.client.messages.create.call_count == 1
+        self._assert_billed_once(client)
+
+    @pytest.mark.asyncio
+    async def test_async_turn_is_refused(self):
+        client = _build_client()
+        _wire_async(client, self._cut_off_response())
+        with pytest.raises(AiProviderRequestError, match="save_note"):
+            await client.asend_conversation(
+                "sys", [{"role": "user", "content": "save"}], tools=[_weather_tool()]
+            )
+        self._assert_billed_once(client)
+
+    def test_a_cut_in_text_after_a_finished_tool_call_is_kept(self):
+        # The tool call closed before the cut; only the trailing text was cut.
+        client = _build_client()
+        client.client.messages.create.return_value = _response(
+            blocks=[
+                _tool_use_block("toolu_ok", "get_weather", {"city": "SF"}),
+                _text_block("And then I will"),
+            ],
+            stop_reason="max_tokens",
+        )
+        turn = client.send_conversation(
+            "sys", [{"role": "user", "content": "go"}], tools=[_weather_tool()]
+        )
+        assert turn.finish_reason is AIFinishReason.LENGTH
+        assert turn.tool_calls[0].input == {"city": "SF"}
+
+    def test_a_text_turn_cut_off_is_still_returned(self):
+        client = _build_client()
+        client.client.messages.create.return_value = _response(
+            blocks=[_text_block("A long answer that")], stop_reason="max_tokens"
+        )
+        turn = client.send_conversation("sys", [{"role": "user", "content": "go"}])
+        assert turn.finish_reason is AIFinishReason.LENGTH
+        assert turn.text == "A long answer that"

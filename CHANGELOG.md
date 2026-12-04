@@ -4,6 +4,18 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.0.1
+
+### Fixed
+
+- A blocking `claude` turn (`send_conversation`, `asend_conversation`) that
+  hits `max_response_tokens` while writing a tool call raises
+  `AiProviderRequestError` naming the call, after the call is metered. The
+  Messages API returns such a call with the input it parsed before the cut
+  (seen live: a required field missing), so it was handed over as if
+  complete. Streamed turns already refuse it. A turn cut off in text after
+  a finished tool call is returned as before.
+
 ## 4.0.0
 
 ### Breaking
