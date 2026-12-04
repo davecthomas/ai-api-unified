@@ -1383,8 +1383,8 @@ class TestProviderOptionsUnknownKeys:
     def test_gemini_accepts_a_camel_case_alias(self):
         """GenerateContentConfig sets populate_by_name, so aliases work."""
         client = _build_gemini_client(Mock())
-        merge_options, _ = client._split_provider_options({"systemInstruction": "x"})
-        assert merge_options == {"systemInstruction": "x"}
+        merge_options, _ = client._split_provider_options({"topK": 5})
+        assert merge_options == {"topK": 5}
 
     @pytest.mark.parametrize(
         "engine, build, sdk_owned_keys",

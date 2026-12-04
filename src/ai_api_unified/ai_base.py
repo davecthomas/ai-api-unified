@@ -852,6 +852,12 @@ FROZENSET_REQUEST_OWNED_OPTION_KEYS: frozenset[str] = frozenset(
         # send the key to any host and replace the checked contents.
         "http_options",
         "httpOptions",
+        # Gemini camel-case aliases of the system prompt and tool choice, and
+        # a cached context that brings a stored prompt in unchecked.
+        "systemInstruction",
+        "tool_config",
+        "cached_content",
+        "cachedContent",
     }
 )
 

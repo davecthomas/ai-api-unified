@@ -283,6 +283,10 @@ class TestFilterHolds:
             "web_search_options",
             "http_options",
             "httpOptions",
+            "systemInstruction",
+            "tool_config",
+            "cached_content",
+            "cachedContent",
         ],
     )
     def test_keys_that_add_content_tools_or_a_host_are_dropped(self, key: str) -> None:

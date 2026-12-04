@@ -26,7 +26,8 @@ version lives in `pyproject.toml` (see the README release section).
 - The `provider_options` filter also covers: an `extra_body` that is any
   mapping (a non-mapping one is dropped), Bedrock
   `additionalModelRequestFields`, Gemini `http_options` (per-request host,
-  headers, and body), legacy `functions`/`function_call`, Responses
+  headers, and body), Gemini `systemInstruction`, `tool_config`, and
+  `cached_content`, legacy `functions`/`function_call`, Responses
   `previous_response_id`/`conversation`, `web_search_options`, and the
   credential headers in `extra_headers` (`Authorization`, `api-key`,
   `x-api-key`, `x-goog-api-key`, `OpenAI-Organization`, `OpenAI-Project`).
