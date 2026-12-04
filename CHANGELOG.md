@@ -4,6 +4,41 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.2.0
+
+### Added
+
+- `AICompletionsCapabilitiesBase.accepts_conversation_images` (default
+  True). False on OpenAI-compatible vendor models outside their image list
+  and on Bedrock's open-weight families (DeepSeek, Qwen, GLM). Such a model
+  refuses neutral image parts with `AiProviderCapabilityUnsupportedError`,
+  and a fallback chain skips it for a history carrying images. Azure
+  deployments keep accepting images.
+
+### Fixed
+
+- A streamed conversation through a fallback chain or router checks its
+  input guardrails once, before routing, as a blocking one does. Before,
+  each candidate re-ran (and paid for) the checks, and the router's
+  classifier read input the checks had not yet seen.
+- Conversation media:
+  - A blank text part beside media is dropped; Anthropic and Bedrock refuse
+    empty text blocks, and on Bedrock it no longer stands in for the text a
+    document needs.
+  - `google-gemini` refuses GIF, which the Gemini API does not take.
+  - Bedrock refuses images over 3.75 MB and documents over 4.5 MB (the
+    Converse limits); `claude` measures its 5 MB image limit on the base64
+    size, as Anthropic does (prompt and conversation paths).
+  - Base64 over the size limit is refused before it is decoded.
+  - Image and PDF bytes are checked against the type's file signature, so
+    data base64-encoded twice is refused with a clear error.
+  - `image/jpg` is accepted as `image/jpeg`, and line-wrapped base64 is
+    accepted.
+  - A `filename` given as a `Path` is stored as a string.
+- Guardrails read the file name of an image or PDF part, which reaches the
+  model. Router classification and route previews read attached text
+  files' content.
+
 ## 4.1.1
 
 ### Fixed

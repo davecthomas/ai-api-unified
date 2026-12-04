@@ -129,6 +129,11 @@ TUPLE_STREAMING_METHODS: tuple[str, ...] = (
 RESPONSE_CACHE_ACTIVE: ContextVar[bool] = ContextVar(
     "ai_api_unified_response_cache_active", default=False
 )
+# True while an outer streamed conversation owns the guard: a chain's or
+# router's candidates then stream without checking the input again.
+STREAM_GUARD_ACTIVE: ContextVar[bool] = ContextVar(
+    "ai_api_unified_stream_guard_active", default=False
+)
 # The cache_mode() context manager's value, or None.
 CACHE_MODE_OVERRIDE: ContextVar[str | None] = ContextVar(
     "ai_api_unified_cache_mode", default=None
@@ -806,8 +811,19 @@ def _guarded_conversation_stream(
     again. Run through iterate_in_copied_context, so none of this shows in
     the caller's context between events.
     """
+    if STREAM_GUARD_ACTIVE.get():
+        # A chain's or router's candidate: the outer stream checked the
+        # input once, before routing, and stamps the turn itself.
+        try:
+            yield from stream
+        finally:
+            close_inner: Any = getattr(stream, "close", None)
+            if callable(close_inner):
+                close_inner()
+        return
     bool_turn_seen: bool = False
     RESPONSE_CACHE_ACTIVE.set(True)
+    STREAM_GUARD_ACTIVE.set(True)
     try:
         with guard_input(str_method, dict_args, client) as list_flags:
             _note_flags(client, list_flags)
@@ -992,10 +1008,16 @@ def wrap_cacheable_methods(cls: type) -> None:
     # Loop over the streaming methods this class defines in its own body.
     for str_stream_method in TUPLE_STREAMING_METHODS:
         func_stream: Any = cls.__dict__.get(str_stream_method)
+        # A chain or router guards its conversation stream once, before it
+        # routes, and its candidates then pass through (STREAM_GUARD_ACTIVE).
+        # Its prompt stream is still guarded per candidate.
         if (
             func_stream is not None
             and callable(func_stream)
-            and not cls.__dict__.get("BOOL_ROUTES_CALLS", False)
+            and (
+                not cls.__dict__.get("BOOL_ROUTES_CALLS", False)
+                or str_stream_method == "send_conversation_streaming"
+            )
         ):
             setattr(cls, str_stream_method, guarded_stream(func_stream))
     # Normal return after wrapping.

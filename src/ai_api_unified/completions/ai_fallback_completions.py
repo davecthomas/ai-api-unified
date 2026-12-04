@@ -59,7 +59,7 @@ from typing import Any, ClassVar, Type, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 
-from ..conversation_media import is_neutral_content
+from ..conversation_media import has_neutral_images, is_neutral_content
 from ..ai_base import (
     iterate_in_copied_context,
     AIBaseCompletions,
@@ -336,6 +336,16 @@ def engine_family_of(client: AIBaseCompletions) -> str | None:
                 return str_family
     # Normal return: unknown family.
     return None
+
+
+def _image_capability(messages: Any) -> tuple[str, ...]:
+    """The capability a candidate needs to read the history's images, if any.
+
+    A candidate on a text-only model is skipped for such a history, so a
+    failure on the starting model moves to one that can read it.
+    """
+    # Normal return with the flag, or nothing.
+    return ("accepts_conversation_images",) if has_neutral_images(messages) else ()
 
 
 def history_family_of(messages: list[dict[str, Any]]) -> str | None:
@@ -1710,7 +1720,10 @@ class AiFallbackCompletions(AIBaseCompletions):
                     prompt_cache=prompt_cache,
                     temperature=temperature,
                 ),
-                tuple_capabilities=("supports_structured_output",),
+                tuple_capabilities=(
+                    "supports_structured_output",
+                    *_image_capability(messages),
+                ),
                 bool_allow_fallback=bool_allowed,
                 int_start=int_start,
                 str_family=str_family,
@@ -1751,7 +1764,11 @@ class AiFallbackCompletions(AIBaseCompletions):
                     prompt_cache=prompt_cache,
                     temperature=temperature,
                 ),
-                tuple_capabilities=("supports_async", "supports_structured_output"),
+                tuple_capabilities=(
+                    "supports_async",
+                    "supports_structured_output",
+                    *_image_capability(messages),
+                ),
                 bool_allow_fallback=bool_allowed,
                 int_start=int_start,
                 str_family=str_family,
@@ -1797,7 +1814,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     prompt_cache=prompt_cache,
                     temperature=temperature,
                 ),
-                tuple_capabilities=("supports_tool_use",),
+                tuple_capabilities=("supports_tool_use", *_image_capability(messages)),
                 bool_allow_fallback=bool_allowed,
                 int_start=int_start,
                 str_family=str_family,
@@ -1836,7 +1853,11 @@ class AiFallbackCompletions(AIBaseCompletions):
                     prompt_cache=prompt_cache,
                     temperature=temperature,
                 ),
-                tuple_capabilities=("supports_async", "supports_tool_use"),
+                tuple_capabilities=(
+                    "supports_async",
+                    "supports_tool_use",
+                    *_image_capability(messages),
+                ),
                 bool_allow_fallback=bool_allowed,
                 int_start=int_start,
                 str_family=str_family,
@@ -1917,7 +1938,7 @@ class AiFallbackCompletions(AIBaseCompletions):
             for int_index, client, bool_is_last, int_next in self._attempts(
                 int_start=int_start,
                 bool_allow_fallback=bool_allowed,
-                tuple_capabilities=("supports_tool_use",),
+                tuple_capabilities=("supports_tool_use", *_image_capability(messages)),
                 set_failed_accounts=set_failed_accounts,
                 str_family=str_family,
             ):

@@ -288,6 +288,11 @@ class AiAzureOpenAICompletions(AiOpenAICompatibleCompletions):
     def _build_capabilities(self) -> AICompletionsCapabilitiesBase:
         """The compatible engine's capabilities, priced as the mapped model."""
         capabilities: AICompletionsCapabilitiesBase = super()._build_capabilities()
+        # Azure deployments are OpenAI models, which read images; the vendor
+        # image list (empty unless configured) does not describe them.
+        capabilities = capabilities.model_copy(
+            update={"accepts_conversation_images": True}
+        )
         target: tuple[str, str] | None = getattr(self, "_pricing_target", None)
         if target is not None:
             dict_update: dict[str, Any] = {"pricing": get_model_pricing(*target)}

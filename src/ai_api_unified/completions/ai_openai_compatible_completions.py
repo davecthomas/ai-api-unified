@@ -275,6 +275,7 @@ class AiOpenAICompatibleCompletions(AiOpenAICompletions):
             context_window_length=self._resolve_context_window(),
             reasoning=self.completions_model in self.SET_REASONING_MODELS,
             supported_data_types=list_data_types,
+            accepts_conversation_images=SupportedDataType.IMAGE in list_data_types,
             supports_streaming=True,
             supports_tool_use=True,
             supports_structured_output=True,

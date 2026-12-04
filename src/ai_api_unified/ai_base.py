@@ -176,6 +176,10 @@ class AICompletionsCapabilitiesBase(BaseModel):
     knowledge_cutoff_date: date | None = None
     reasoning: bool = False
     supported_data_types: list[SupportedDataType] = [SupportedDataType.TEXT]
+    # Whether conversation messages may carry neutral image parts (see
+    # conversation_media.py). False on text-only models, which then refuse
+    # them, and which a fallback chain skips for a history carrying images.
+    accepts_conversation_images: bool = True
     supports_data_residency_constraint: bool = False
     supports_streaming: bool = False
     supports_token_counting: bool = False
@@ -5077,7 +5081,10 @@ class AIBaseCompletions(AIBase):
         messages: list[dict[str, Any]] | None,
         system_prompt: str | None,
     ) -> str:
-        """Every piece of text the request would send, for the estimate."""
+        """Every piece of text the request would send, for the estimate,
+        attached text files included."""
+        from .conversation_media import media_text
+
         list_parts: list[str] = [system_prompt or "", prompt or ""]
         # Loop over messages so string and block content both count.
         for message in messages or []:
@@ -5088,6 +5095,10 @@ class AIBaseCompletions(AIBase):
                 for block in content:
                     if isinstance(block, dict) and isinstance(block.get("text"), str):
                         list_parts.append(block["text"])
+                    elif isinstance(block, dict):
+                        str_file_text: str | None = media_text(block)
+                        if str_file_text is not None:
+                            list_parts.append(str_file_text)
         # Normal return with the joined text.
         return "\n".join(part for part in list_parts if part)
 
@@ -5716,6 +5727,7 @@ class AIBaseCompletions(AIBase):
         list_parts: list[Any] = neutral_parts(
             message["content"], str(message.get("role") or "user")
         )
+        self._require_conversation_images(list_parts)
         str_text: str | None = joined_text(list_parts)
         # Normal return with the translated message.
         return {
@@ -5726,6 +5738,24 @@ class AIBaseCompletions(AIBase):
                 else self._neutral_media_content(list_parts)
             ),
         }
+
+    def _require_conversation_images(self, list_parts: list[Any]) -> None:
+        """
+        Refuses neutral image parts on a model whose capabilities say it
+        reads no images. Engines that translate messages in their own
+        _normalize_messages call it too.
+
+        Raises:
+            AiProviderCapabilityUnsupportedError: An image on a text-only model.
+        """
+        if any(part.kind == "image" for part in list_parts) and not getattr(
+            self.capabilities, "accepts_conversation_images", True
+        ):
+            # Refused here, not by the provider with an opaque 400.
+            raise AiProviderCapabilityUnsupportedError(
+                f"{type(self).__name__} model {getattr(self, 'model', None)!r} "
+                "does not accept image input."
+            )
 
     def _neutral_media_content(self, list_parts: list[Any]) -> Any:
         """

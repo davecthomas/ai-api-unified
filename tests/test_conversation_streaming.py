@@ -545,3 +545,52 @@ def test_chain_stream_tags_each_try_with_its_chain_position() -> None:
     _collect(chain.send_conversation_streaming("s", MESSAGES))
     assert seen == ["0", "1"]
     assert TAG_CANDIDATE_INDEX not in get_observability_context().tags
+
+
+def test_a_streamed_chain_checks_the_input_once() -> None:
+    # Before, each candidate re-ran the checks (and paid for them again).
+    from ai_api_unified.middleware import guardrails as gr
+
+    calls: list[str] = []
+
+    def _run_checks(op: str, direction: str, *args: Any, **kwargs: Any) -> list:
+        calls.append(direction)
+        return []
+
+    with (
+        patch.object(gr, "guardrails_enabled", lambda: True),
+        patch.object(gr, "run_checks", _run_checks),
+    ):
+        events = _collect(
+            _chain(
+                _TurnEngine("p", fail=_err()), _TurnEngine("b")
+            ).send_conversation_streaming("s", MESSAGES)
+        )
+    assert events[-1].turn is not None and events[-1].turn.model_name == "b"
+    assert calls.count(gr.DIRECTION_INPUT) == 1
+
+
+def test_a_streamed_router_checks_the_input_before_routing() -> None:
+    from ai_api_unified.middleware import guardrails as gr
+
+    order: list[str] = []
+
+    def _run_checks(op: str, direction: str, *args: Any, **kwargs: Any) -> list:
+        order.append(f"check:{direction}")
+        return []
+
+    router = _router({"claude:e": _TurnEngine("e"), "claude:h": _TurnEngine("h")})
+    real_select = router._select
+
+    def _select(*args: Any, **kwargs: Any) -> Any:
+        order.append("route")
+        return real_select(*args, **kwargs)
+
+    with (
+        patch.object(gr, "guardrails_enabled", lambda: True),
+        patch.object(gr, "run_checks", _run_checks),
+        patch.object(router, "_select", _select),
+    ):
+        _collect(router.send_conversation_streaming("s", MESSAGES))
+    assert order[:2] == [f"check:{gr.DIRECTION_INPUT}", "route"]
+    assert order.count(f"check:{gr.DIRECTION_INPUT}") == 1

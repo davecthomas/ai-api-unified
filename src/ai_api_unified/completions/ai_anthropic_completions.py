@@ -233,8 +233,17 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
     # Anthropic rejects images above 5MB per image, below the library-wide
     # 20MB attachment cap, so this engine enforces the tighter limit locally.
+    # The limit applies to the base64-encoded image, a third larger than its
+    # bytes, so a raw image over about 3.75MB is refused.
     MAX_IMAGE_BYTES_ANTHROPIC: ClassVar[int] = 5_000_000
     STOP_REASON_REFUSAL: ClassVar[str] = "refusal"
+
+    @staticmethod
+    def _base64_length(int_bytes: int) -> int:
+        """The length of `int_bytes` bytes once base64-encoded."""
+        # Normal return with the padded encoded length.
+        return 4 * ((int_bytes + 2) // 3)
+
     STOP_REASON_MAX_TOKENS: ClassVar[str] = "max_tokens"
     STOP_REASON_TOOL_USE: ClassVar[str] = "tool_use"
     # Above this response budget, non-streaming Messages requests risk the
@@ -550,10 +559,11 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         ) in other_params.iter_included_media():
             if media_type is not SupportedDataType.IMAGE:
                 continue
-            if len(media_bytes) > self.MAX_IMAGE_BYTES_ANTHROPIC:
+            if self._base64_length(len(media_bytes)) > self.MAX_IMAGE_BYTES_ANTHROPIC:
                 raise ValueError(
                     f"Image attachment {index} exceeds Anthropic's per-image "
-                    f"limit of {self.MAX_IMAGE_BYTES_ANTHROPIC} bytes."
+                    f"limit of {self.MAX_IMAGE_BYTES_ANTHROPIC} bytes, which "
+                    "applies to the base64-encoded image."
                 )
             encoded_bytes: str = base64.b64encode(media_bytes).decode("ascii")
             content_parts.append(
@@ -1806,12 +1816,13 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         for part in list_parts:
             if (
                 part.kind == MEDIA_KIND_IMAGE
-                and len(part.data) > self.MAX_IMAGE_BYTES_ANTHROPIC
+                and self._base64_length(len(part.data)) > self.MAX_IMAGE_BYTES_ANTHROPIC
             ):
                 # Refused here, as on the prompt path, not by the API.
                 raise ValueError(
                     f"An image of {len(part.data)} bytes exceeds Anthropic's "
-                    f"limit of {self.MAX_IMAGE_BYTES_ANTHROPIC} bytes."
+                    f"limit of {self.MAX_IMAGE_BYTES_ANTHROPIC} bytes, which "
+                    "applies to the base64-encoded image."
                 )
             if part.kind in (MEDIA_KIND_IMAGE, MEDIA_KIND_PDF):
                 dict_block: dict[str, Any] = {

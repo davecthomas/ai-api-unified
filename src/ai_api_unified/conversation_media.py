@@ -131,7 +131,8 @@ def media_part(
         "data": str_data,
     }
     if filename:
-        dict_part["filename"] = filename
+        # A string, so the part stays JSON-serializable (a Path is not).
+        dict_part["filename"] = str(filename)
     # Validated now, so a bad part fails where it was built.
     _media_neutral_part(dict_part, 0)
     # Normal return with the part.
@@ -186,12 +187,52 @@ def has_neutral_media(messages: Any) -> bool:
     )
 
 
+def has_neutral_images(messages: Any) -> bool:
+    """True when any message carries a neutral image part."""
+    if not isinstance(messages, list):
+        # Early return: no history.
+        return False
+    # Normal return after scanning the messages.
+    return any(
+        isinstance(message, dict)
+        and is_neutral_content(message.get("content"))
+        and any(
+            part.get("type") == NEUTRAL_PART_MEDIA
+            and _normalized_mime(part.get("mime_type")) in TUPLE_IMAGE_MIME_TYPES
+            for part in message["content"]
+        )
+        for message in messages
+    )
+
+
+# Aliases some clients send for an accepted type.
+DICT_MIME_ALIASES: dict[str, str] = {
+    "image/jpg": "image/jpeg",
+    "image/pjpeg": "image/jpeg",
+}
+
+
+def _normalized_mime(mime_type: Any) -> str:
+    """A media type lowercased, without parameters, with aliases resolved."""
+    str_mime: str = str(mime_type or "").split(";")[0].strip().lower()
+    # Normal return with the canonical type.
+    return DICT_MIME_ALIASES.get(str_mime, str_mime)
+
+
 def _decoded(str_data: Any, int_index: int) -> bytes:
-    """The bytes of a part's base64 data."""
+    """The bytes of a part's base64 data, refused before decoding when the
+    text alone is over the limit."""
     if not isinstance(str_data, str) or not str_data.strip():
         raise ValueError(f"Media part {int_index} has no data.")
+    # Line-wrapped base64 (base64.encodebytes, MIME bodies) is still base64.
+    str_compact: str = "".join(str_data.split())
+    if len(str_compact) * 3 // 4 > INT_MAX_MEDIA_BYTES + 2:
+        raise ValueError(
+            f"Media part {int_index} is about {len(str_compact) * 3 // 4} bytes; "
+            f"the limit is {INT_MAX_MEDIA_BYTES}."
+        )
     try:
-        data: bytes = base64.b64decode(str_data, validate=True)
+        data: bytes = base64.b64decode(str_compact, validate=True)
     except (binascii.Error, ValueError) as error:
         raise ValueError(f"Media part {int_index} data is not valid base64.") from error
     if not data:
@@ -211,12 +252,36 @@ def _is_text_mime(str_mime: str) -> bool:
     return str_mime.startswith("text/") or str_mime in TUPLE_TEXT_LIKE_MIME_TYPES
 
 
+def _matches_signature(str_mime: str, data: bytes) -> bool:
+    """True when the bytes start the way files of the type do."""
+    if str_mime == "image/png":
+        return data.startswith(b"\x89PNG")
+    if str_mime == "image/jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    if str_mime == "image/gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if str_mime == "image/webp":
+        return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if str_mime == MIME_PDF:
+        # The header may follow up to 1024 bytes of leading junk.
+        return b"%PDF" in data[:1024]
+    return True
+
+
 def _media_neutral_part(dict_part: dict[str, Any], int_index: int) -> NeutralPart:
     """Validates one media part and returns it as a NeutralPart."""
-    str_mime: str = str(dict_part.get("mime_type") or "").split(";")[0].strip().lower()
+    str_mime: str = _normalized_mime(dict_part.get("mime_type"))
     filename: Any = dict_part.get("filename")
     str_filename: str | None = str(filename) if filename else None
     data: bytes = _decoded(dict_part.get("data"), int_index)
+    if (
+        str_mime in TUPLE_IMAGE_MIME_TYPES or str_mime == MIME_PDF
+    ) and not _matches_signature(str_mime, data):
+        raise ValueError(
+            f"Media part {int_index} is not a {str_mime} file: its bytes do "
+            "not start as one. Was the data base64-encoded twice? Pass the "
+            "raw bytes, or a base64 string."
+        )
     if str_mime in TUPLE_IMAGE_MIME_TYPES:
         # Early return with an image part.
         return NeutralPart(
@@ -277,9 +342,12 @@ def neutral_parts(content: list[dict[str, Any]], str_role: str) -> list[NeutralP
     # Loop over the parts, validating each.
     for int_index, dict_part in enumerate(content):
         if dict_part.get("type") == NEUTRAL_PART_TEXT:
-            list_parts.append(
-                NeutralPart(kind=NEUTRAL_PART_TEXT, text=dict_part["text"])
-            )
+            if dict_part["text"].strip():
+                # A blank part (an empty caption) is dropped: Anthropic and
+                # Bedrock refuse an empty text block.
+                list_parts.append(
+                    NeutralPart(kind=NEUTRAL_PART_TEXT, text=dict_part["text"])
+                )
             continue
         if str_role != "user":
             raise ValueError(
@@ -306,7 +374,7 @@ def media_text(dict_part: Any) -> str | None:
     first, so an image or PDF is never decoded here.
     """
     if not isinstance(dict_part, dict) or not _is_text_mime(
-        str(dict_part.get("mime_type") or "").split(";")[0].strip().lower()
+        _normalized_mime(dict_part.get("mime_type"))
     ):
         # Early return: binary media carries no text the checks can read.
         return None
@@ -340,5 +408,6 @@ __all__ = [
     "joined_text",
     "media_part",
     "media_text",
+    "has_neutral_images",
     "neutral_parts",
 ]

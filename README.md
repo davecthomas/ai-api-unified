@@ -1,4 +1,4 @@
-# ai-api-unified 4.1.1
+# ai-api-unified 4.2.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -808,9 +808,20 @@ turn = client.send_conversation(system_prompt, messages, tools=tools)
   can route it. `send_structured_output` and `send_conversation_streaming`
   take it too.
 - **Limits:** media goes on user messages only. Each part and each message
-  is capped at 20 MB, the strictest inline limit among the providers. A
-  list of text parts alone stays as it is, since it is also Claude's and
-  Chat Completions' own shape.
+  is capped at 20 MB. Providers are stricter per item, and each engine
+  refuses an item over its own limit before sending it: `claude` 5 MB per
+  image measured as base64 (about 3.75 MB of bytes), Bedrock 3.75 MB per
+  image and 4.5 MB per document. `google-gemini` does not take GIF. A list
+  of text parts alone stays as it is, since it is also Claude's and Chat
+  Completions' own shape; a blank text part beside media is dropped.
+- **Checks on the data** (from 4.2.0): image and PDF bytes must start as
+  their type does, so data base64-encoded twice is refused with a clear
+  error. `image/jpg` is read as `image/jpeg`, and line-wrapped base64 is
+  accepted.
+- **Text-only models** (from 4.2.0): a model whose capabilities say
+  `accepts_conversation_images=False` (an OpenAI-compatible vendor model
+  outside its image list, Bedrock's DeepSeek, Qwen, and GLM) refuses image
+  parts, and a fallback chain skips it for a history carrying images.
 - **Bedrock** names a PDF from its file name (letters, digits, spaces,
   hyphens, parentheses, and brackets), and adds a short text block when a
   message carries a document and no text, which Converse requires.

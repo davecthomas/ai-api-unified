@@ -1504,6 +1504,13 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 list_parts: list[dict[str, Any]] = []
                 # Loop over the validated parts in order.
                 for part in neutral_parts(content, str_neutral_role):
+                    if part.mime_type == "image/gif":
+                        # Not among Gemini's image types (PNG, JPEG, WebP,
+                        # HEIC, HEIF); refused here, not by the API.
+                        raise ValueError(
+                            "google-gemini does not accept GIF images; send PNG, "
+                            "JPEG, or WebP."
+                        )
                     if part.kind in (MEDIA_KIND_IMAGE, MEDIA_KIND_PDF):
                         list_parts.append(
                             {
