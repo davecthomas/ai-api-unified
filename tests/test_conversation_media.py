@@ -297,3 +297,39 @@ class TestNeutralEverywhere:
         texts = input_texts({"messages": _messages()})
         assert "Read these." in texts
         assert NOTES_TEXT in texts
+
+
+class TestSecondReview:
+    def test_claude_refuses_an_image_over_its_per_image_limit(self) -> None:
+        client = _build_claude_client()
+        big: bytes = b"\x89PNG" + b"x" * 5_000_001
+        with pytest.raises(ValueError, match="Anthropic's limit"):
+            client.send_conversation(
+                "sys", [{"role": "user", "content": [media_part(big, "image/png")]}]
+            )
+        assert not client.client.messages.create.called
+
+    def test_text_files_count_toward_the_message_cap(self) -> None:
+        from ai_api_unified.conversation_media import neutral_parts
+
+        half: bytes = b"a" * (INT_MAX_MEDIA_BYTES // 2 + 1)
+        content = [media_part(half, "text/plain"), media_part(half, "text/plain")]
+        with pytest.raises(ValueError, match="bytes of media"):
+            neutral_parts(content, "user")
+
+    def test_guardrails_never_decode_images_or_pdfs(self, monkeypatch: Any) -> None:
+        from ai_api_unified import conversation_media
+
+        # Built first: media_part validates (and decodes) when it builds.
+        messages = _messages()
+        decoded: list[str] = []
+        real = conversation_media._decoded
+
+        def _spy(str_data: Any, int_index: int) -> bytes:
+            decoded.append(str_data)
+            return real(str_data, int_index)
+
+        monkeypatch.setattr(conversation_media, "_decoded", _spy)
+        input_texts({"messages": messages})
+        # Only the text file was decoded.
+        assert decoded == [base64.b64encode(b"renewal: yearly").decode()]

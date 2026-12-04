@@ -1780,6 +1780,15 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         list_content: list[dict[str, Any]] = []
         # Loop over the parts in order.
         for part in list_parts:
+            if (
+                part.kind == MEDIA_KIND_IMAGE
+                and len(part.data) > self.MAX_IMAGE_BYTES_ANTHROPIC
+            ):
+                # Refused here, as on the prompt path, not by the API.
+                raise ValueError(
+                    f"An image of {len(part.data)} bytes exceeds Anthropic's "
+                    f"limit of {self.MAX_IMAGE_BYTES_ANTHROPIC} bytes."
+                )
             if part.kind in (MEDIA_KIND_IMAGE, MEDIA_KIND_PDF):
                 dict_block: dict[str, Any] = {
                     "type": "image" if part.kind == MEDIA_KIND_IMAGE else "document",

@@ -84,6 +84,9 @@ class NeutralPart:
     data: bytes = b""
     mime_type: str = ""
     filename: str | None = None
+    # The attached bytes' length; a text file's too, though it travels as
+    # text, so it counts toward the per-message cap.
+    int_source_bytes: int = 0
 
     @property
     def base64_data(self) -> str:
@@ -217,12 +220,20 @@ def _media_neutral_part(dict_part: dict[str, Any], int_index: int) -> NeutralPar
     if str_mime in TUPLE_IMAGE_MIME_TYPES:
         # Early return with an image part.
         return NeutralPart(
-            kind=MEDIA_KIND_IMAGE, data=data, mime_type=str_mime, filename=str_filename
+            kind=MEDIA_KIND_IMAGE,
+            data=data,
+            mime_type=str_mime,
+            filename=str_filename,
+            int_source_bytes=len(data),
         )
     if str_mime == MIME_PDF:
         # Early return with a document part.
         return NeutralPart(
-            kind=MEDIA_KIND_PDF, data=data, mime_type=str_mime, filename=str_filename
+            kind=MEDIA_KIND_PDF,
+            data=data,
+            mime_type=str_mime,
+            filename=str_filename,
+            int_source_bytes=len(data),
         )
     if _is_text_mime(str_mime):
         try:
@@ -237,6 +248,7 @@ def _media_neutral_part(dict_part: dict[str, Any], int_index: int) -> NeutralPar
             kind=NEUTRAL_PART_TEXT,
             text=f"--- {str_heading} ({str_mime}) ---\n{str_text}\n--- end of {str_heading} ---",
             filename=str_filename,
+            int_source_bytes=len(data),
         )
     raise ValueError(
         f"Media part {int_index} has type {str_mime or '(none)'!r}; conversation "
@@ -275,7 +287,7 @@ def neutral_parts(content: list[dict[str, Any]], str_role: str) -> list[NeutralP
                 "carries one."
             )
         part: NeutralPart = _media_neutral_part(dict_part, int_index)
-        int_total += len(part.data)
+        int_total += part.int_source_bytes
         if int_total > INT_MAX_MEDIA_BYTES:
             raise ValueError(
                 f"One message carries {int_total} bytes of media; the limit is "
@@ -290,8 +302,14 @@ def media_text(dict_part: Any) -> str | None:
     """
     The text of a media part that is a text file, as the model will see it;
     None for an image, a PDF, or a part that does not validate (the engine
-    refuses those when it translates the message).
+    refuses those when it translates the message). The type is checked
+    first, so an image or PDF is never decoded here.
     """
+    if not isinstance(dict_part, dict) or not _is_text_mime(
+        str(dict_part.get("mime_type") or "").split(";")[0].strip().lower()
+    ):
+        # Early return: binary media carries no text the checks can read.
+        return None
     try:
         part: NeutralPart = _media_neutral_part(dict_part, 0)
     except ValueError:
