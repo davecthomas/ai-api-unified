@@ -1,4 +1,4 @@
-# ai-api-unified 4.2.1
+# ai-api-unified 4.3.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -1586,6 +1586,52 @@ than ignoring them.
 
 A blank `completions.retry_policy` is treated as unconfigured and falls back
 to `default` across every OpenAI-backed capability.
+
+#### Speech-to-text with fallback
+
+`speech_to_text_with_fallback` transcribes a recording on the first engine
+in a list that succeeds. Each engine can carry its own key for this call.
+It takes browser recordings as they are: `audio/webm` (Opus, from Chrome and
+Firefox) and `audio/mp4` (Safari), plus mp3, m4a, wav, ogg, and flac.
+
+```python
+from ai_api_unified import (
+    AISpeechToTextCandidate,
+    AISpeechToTextResult,
+    list_speech_to_text_engines,
+    speech_to_text_with_fallback,
+)
+
+list_speech_to_text_engines()  # ("openai", "google")
+
+result: AISpeechToTextResult = speech_to_text_with_fallback(
+    audio_bytes,
+    "audio/webm;codecs=opus",
+    [
+        AISpeechToTextCandidate(engine="openai", api_key=user_openai_key),
+        AISpeechToTextCandidate(engine="google", api_key=user_gemini_key),
+    ],
+    language="en",  # optional
+)
+result.text, result.engine, result.model, result.attempts
+```
+
+- `openai` uses the transcription endpoint (`gpt-transcribe` by default).
+- `google` with an API key (passed in, or `GOOGLE_AUTH_METHOD=api_key`) sends
+  the audio inline to a Gemini model (`gemini-3.5-flash-lite` by default), so
+  a Gemini API key from AI Studio is enough. With
+  `GOOGLE_AUTH_METHOD=service_account` and no key in the call, it uses Cloud
+  Speech-to-Text.
+- A rejected key, rate limit, exhausted quota, outage, unknown model, missing
+  key, or missing SDK extra moves to the next engine; `result.attempts`
+  lists the engines that failed first. A bad request stops the chain. When
+  every engine fails, `AiSpeechToTextFallbackError.attempts` names each one.
+- Empty audio, an unsupported type, or audio over `max_bytes` (default 19 MB)
+  raises `AiSpeechToTextInputError` before any call.
+- The result carries what the provider reports: `audio_seconds` (OpenAI
+  models billed by duration), or `input_tokens`, `output_tokens`, and
+  `audio_input_tokens`. It is not priced in dollars.
+- `aspeech_to_text_with_fallback` is the async twin.
 
 ## Classification
 
