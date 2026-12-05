@@ -4,6 +4,26 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.3.0
+
+### Added
+
+- `speech_to_text_with_fallback` (and the async
+  `aspeech_to_text_with_fallback`): transcribe audio bytes on an ordered list
+  of engines (`openai`, `google`), each with an optional per-call key. A
+  rejected key, rate limit, quota, outage, unknown model, or missing key moves
+  to the next engine. The result names the engine and model that answered
+  and the attempts that failed first. When every engine fails,
+  `AiSpeechToTextFallbackError` lists each attempt.
+- The `google` engine transcribes through a Gemini model with the audio
+  attached inline when it authenticates with an API key, so a Gemini API key
+  is enough. Service-account auth keeps Cloud Speech-to-Text.
+- Takes browser recordings as they are (`audio/webm` with Opus, Safari's
+  `audio/mp4`), refuses empty, oversized (`max_bytes`), or unsupported audio
+  with `AiSpeechToTextInputError`, and reports audio seconds or token usage
+  where the provider gives them.
+- `list_speech_to_text_engines()` names the engines that support it.
+
 ## 4.2.1
 
 ### Security

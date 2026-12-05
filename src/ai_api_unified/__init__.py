@@ -134,6 +134,16 @@ from .pricing import (
 from .voice.ai_voice_base import AIVoiceBase, AIVoiceCapabilities, AIVoiceSelectionBase
 from .voice.ai_voice_factory import AIVoiceFactory
 from .voice.audio_models import AudioFormat
+from .voice.ai_speech_to_text import (
+    AISpeechToTextAttempt,
+    AISpeechToTextCandidate,
+    AISpeechToTextResult,
+    AiSpeechToTextFallbackError,
+    AiSpeechToTextInputError,
+    aspeech_to_text_with_fallback,
+    list_speech_to_text_engines,
+    speech_to_text_with_fallback,
+)
 
 # The application owns handlers and levels; the library configures neither.
 _logging.getLogger(__name__).addHandler(_logging.NullHandler())
@@ -239,4 +249,12 @@ __all__: list[str] = [
     "AIVoiceFactory",
     "AIVoiceBase",
     "AudioFormat",
+    "AISpeechToTextAttempt",
+    "AISpeechToTextCandidate",
+    "AISpeechToTextResult",
+    "AiSpeechToTextFallbackError",
+    "AiSpeechToTextInputError",
+    "aspeech_to_text_with_fallback",
+    "list_speech_to_text_engines",
+    "speech_to_text_with_fallback",
 ]
