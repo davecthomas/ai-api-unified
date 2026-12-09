@@ -4,6 +4,20 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.8.0
+
+### Added
+
+- `AiModelUnreachableError`, exported at the top level, for a configured
+  model this deployment cannot call: no credentials, credentials the
+  provider rejected, no base URL, or the engine's extra not installed. It
+  has `engine`, `model`, and `detail` fields. The configured-model check
+  raises it for an embeddings, images, videos, or speech-to-speech model
+  and for an unreachable primary completions model. It subclasses
+  `AiProviderConfigurationError`, the type raised there before, so
+  existing handlers still catch it. A server can now answer it as its own
+  failure (503).
+
 ## 4.7.0
 
 ### Added
