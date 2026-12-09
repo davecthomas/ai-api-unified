@@ -95,6 +95,7 @@ DICT_CREDENTIAL_PROVIDER_BY_ENGINE: dict[str, str] = {
     "openai": PROVIDER_OPENAI,
     "openai-responses": PROVIDER_OPENAI,
     "openai-decisions": PROVIDER_OPENAI,
+    "openai-realtime": PROVIDER_OPENAI,
     "claude": PROVIDER_ANTHROPIC,
     "google-gemini": PROVIDER_GOOGLE,
     "openai-compatible": PROVIDER_OPENAI_COMPATIBLE,

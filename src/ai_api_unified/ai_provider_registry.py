@@ -683,6 +683,19 @@ DICT_TUPLE_AI_PROVIDER_REGISTRY: dict[TypeAiProviderRegistryKey, AiProviderSpec]
             "botocore",
         },
     ),
+    (
+        AI_PROVIDER_CAPABILITY_SPEECH_TO_SPEECH,
+        "openai-realtime",
+    ): AiProviderSpec(
+        str_capability=AI_PROVIDER_CAPABILITY_SPEECH_TO_SPEECH,
+        str_engine="openai-realtime",
+        str_module_path="ai_api_unified.speech_to_speech.ai_openai_speech_to_speech",
+        str_class_name="AIOpenAIRealtimeSpeechToSpeech",
+        str_required_extra="openai_speech",
+        str_consumer_install_command=("poetry add 'ai-api-unified[openai_speech]'"),
+        str_local_install_command='poetry install --extras "openai_speech"',
+        set_str_dependency_roots={"openai", "websockets"},
+    ),
 }
 
 

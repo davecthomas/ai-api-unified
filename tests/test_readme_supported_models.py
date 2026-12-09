@@ -51,6 +51,9 @@ def _catalogs() -> dict[str, list[str]]:
     )
     from ai_api_unified.images.ai_google_gemini_images import AIGoogleGeminiImages
     from ai_api_unified.images.ai_openai_images import AIOpenAIImages
+    from ai_api_unified.speech_to_speech.ai_openai_speech_to_speech import (
+        AIOpenAIRealtimeSpeechToSpeech,
+    )
     from ai_api_unified.videos.ai_google_gemini_videos import AIGoogleGeminiVideos
 
     def _property(cls: type, str_name: str) -> list[str]:
@@ -84,6 +87,9 @@ def _catalogs() -> dict[str, list[str]]:
         "openai images": list(AIOpenAIImages.SUPPORTED_IMAGE_MODELS),
         "gemini images": list(AIGoogleGeminiImages.SUPPORTED_IMAGE_MODELS),
         "gemini video": list(AIGoogleGeminiVideos.SUPPORTED_VIDEO_MODELS),
+        "openai speech to speech": list(
+            AIOpenAIRealtimeSpeechToSpeech.SUPPORTED_SPEECH_TO_SPEECH_MODELS
+        ),
     }
 
 

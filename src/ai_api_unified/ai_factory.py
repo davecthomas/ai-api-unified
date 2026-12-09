@@ -120,6 +120,7 @@ DICT_PROBE_ENGINE_BY_CAPABILITY_ENGINE: dict[str, str] = {
     "nova-canvas": "bedrock",
     "nova-reel": "bedrock",
     "nova-sonic": "bedrock",
+    "openai-realtime": "openai",
 }
 # The models.json setting an error names for each capability's model.
 DICT_MODEL_SETTING_BY_CAPABILITY: dict[str, str] = {
@@ -2598,8 +2599,9 @@ class AIFactory:
                 `speech_to_speech.model` (SPEECH_TO_SPEECH_MODEL_NAME), then
                 the engine's default model.
             speech_to_speech_engine: Optional engine override; falls back to
-                `speech_to_speech.engine` (SPEECH_TO_SPEECH_ENGINE). The one
-                engine today is `nova-sonic` (Amazon Nova Sonic on Bedrock).
+                `speech_to_speech.engine` (SPEECH_TO_SPEECH_ENGINE):
+                `nova-sonic` (Amazon Nova Sonic on Bedrock) or
+                `openai-realtime` (OpenAI Realtime).
             config: Optional models document for this call alone.
             api_keys: Optional provider keys for this call alone; requires
                 `credential_id`. A Bedrock engine takes the `aws` entry.
@@ -2612,7 +2614,7 @@ class AIFactory:
             ValueError: No engine is configured, or the engine is unknown.
             AiModelDeniedError: models.json allow/deny refuses the model.
             AiProviderDependencyUnavailableError: The engine's extra
-                (ai-api-unified[bedrock_speech]) is not installed.
+                (`bedrock_speech` or `openai_speech`) is not installed.
         """
         credentials, env_settings, str_credential_id = AIFactory._resolve_call(
             config, api_keys, credential_id

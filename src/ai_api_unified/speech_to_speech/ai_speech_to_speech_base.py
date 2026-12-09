@@ -50,7 +50,7 @@ from ..middleware.observability_runtime import (
     ObservabilityMetadataValue,
     push_observability_tags,
 )
-from ..pricing.model_pricing import AIModelPricing, AITokenRates
+from ..pricing.model_pricing import AIModelPricing, AIPricingTier, AITokenRates
 from .pcm_resampler import PcmResampler, native_sample_rate
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -60,6 +60,15 @@ OPERATION_SPEECH_TO_SPEECH_SESSION: str = "speech_to_speech_session"
 # The pricing tier holding a speech-to-speech model's text-token rates; its
 # main token_rates are the speech-token rates.
 PRICING_TIER_TEXT_TOKENS: str = "text"
+# The tier holding image-token rates; absent, images bill at the text rates.
+PRICING_TIER_IMAGE_TOKENS: str = "image"
+# The tier holding the input-transcription model's price per minute of user
+# audio (`per_unit_usd`); absent, transcription is not priced.
+PRICING_TIER_TRANSCRIPTION_MINUTES: str = "transcription"
+SECONDS_PER_MINUTE: int = 60
+# A per-minute price that divides into a long decimal is rounded to 10
+# places; an exact one keeps its own places.
+TRANSCRIPTION_COST_QUANTUM: Decimal = Decimal("0.0000000001")
 COST_SOURCE_SPEECH_TOKENS: str = "pricing registry: speech and text token rates"
 # Observability tag carrying session_id on the session's cost rows and events.
 TAG_SPEECH_SESSION_ID: str = "speech_session_id"
@@ -85,6 +94,12 @@ TypeTurnDetectionMode = Literal["server", "semantic", "manual"]
 TURN_DETECTION_SERVER: TypeTurnDetectionMode = "server"
 TURN_DETECTION_SEMANTIC: TypeTurnDetectionMode = "semantic"
 TURN_DETECTION_MANUAL: TypeTurnDetectionMode = "manual"
+# What a session does when the conversation outgrows the model's context
+# window: `truncate` drops the oldest turns and carries on, `error` ends the
+# response with an error.
+TypeContextOverflow = Literal["truncate", "error"]
+CONTEXT_OVERFLOW_TRUNCATE: TypeContextOverflow = "truncate"
+CONTEXT_OVERFLOW_ERROR: TypeContextOverflow = "error"
 TypeSessionEndReason = Literal[
     "client", "time_limit", "idle", "provider_closed", "error"
 ]
@@ -172,6 +187,10 @@ class AISpeechSessionConfig(BaseModel):
         turn_detection: How the user's turn ends: `server`, `semantic`,
             or `manual` (call `end_user_turn()`). None takes the model's
             preferred mode, the first in its `turn_detection_modes`.
+        context_overflow: What happens when the conversation outgrows the
+            context window: `truncate` or `error`. None takes the first of
+            the model's `context_overflow_modes`, or the provider's own
+            behavior when the model lists none.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -192,6 +211,7 @@ class AISpeechSessionConfig(BaseModel):
     top_p: float | None = Field(default=None, gt=0.0, le=1.0)
     turn_detection_sensitivity: TypeTurnDetectionSensitivity | None = None
     turn_detection: TypeTurnDetectionMode | None = None
+    context_overflow: TypeContextOverflow | None = None
 
 
 class AISpeechUsage(BaseModel):
@@ -202,8 +222,16 @@ class AISpeechUsage(BaseModel):
         input_speech_tokens: Audio tokens the model heard.
         input_text_tokens: Text tokens it read (system prompt, history, typed
             input, tool results).
+        input_image_tokens: Image tokens it saw (`send_image`).
         output_speech_tokens: Audio tokens it spoke.
         output_text_tokens: Text tokens it generated (transcripts, tool calls).
+        cached_input_speech_tokens: The part of `input_speech_tokens` the
+            provider read from its prompt cache, billed at the cached rate.
+        cached_input_text_tokens: The cached part of `input_text_tokens`.
+        cached_input_image_tokens: The cached part of `input_image_tokens`.
+        transcription_audio_seconds: User audio a separate input-transcription
+            model turned into the user's transcript, when the provider bills
+            that model on its own.
         usd_cost: Cost at the registry's rates, or None when the model is not
             priced.
     """
@@ -212,15 +240,34 @@ class AISpeechUsage(BaseModel):
 
     input_speech_tokens: int = 0
     input_text_tokens: int = 0
+    input_image_tokens: int = 0
     output_speech_tokens: int = 0
     output_text_tokens: int = 0
+    cached_input_speech_tokens: int = 0
+    cached_input_text_tokens: int = 0
+    cached_input_image_tokens: int = 0
+    transcription_audio_seconds: float = 0.0
     usd_cost: Decimal | None = None
 
     @property
     def input_tokens(self) -> int:
-        """All input tokens, speech and text."""
+        """All input tokens: speech, text, and image."""
         # Normal return with the input total.
-        return self.input_speech_tokens + self.input_text_tokens
+        return (
+            self.input_speech_tokens
+            + self.input_text_tokens
+            + (self.input_image_tokens)
+        )
+
+    @property
+    def cached_input_tokens(self) -> int:
+        """All input tokens read from the provider's prompt cache."""
+        # Normal return with the cached total.
+        return (
+            self.cached_input_speech_tokens
+            + self.cached_input_text_tokens
+            + self.cached_input_image_tokens
+        )
 
     @property
     def output_tokens(self) -> int:
@@ -352,6 +399,9 @@ class AISpeechToSpeechCapabilities(BaseModel):
             model's preferred mode first (the default when a config names
             none).
         supports_image_input: `send_image` works mid-session.
+        context_overflow_modes: What a session can do when the conversation
+            outgrows the context window, the model's default first; empty
+            when the provider does not let a session choose.
         voices: The voices the model answers in.
         default_voice_id: The voice used when a session names none.
         languages: Locales the model understands and speaks.
@@ -391,6 +441,7 @@ class AISpeechToSpeechCapabilities(BaseModel):
         default_factory=lambda: [TURN_DETECTION_SERVER]
     )
     supports_image_input: bool = False
+    context_overflow_modes: list[TypeContextOverflow] = Field(default_factory=list)
     voices: list[AISpeechVoice] = Field(default_factory=list)
     default_voice_id: str | None = None
     languages: list[str] = Field(default_factory=list)
@@ -424,7 +475,8 @@ class AISpeechToSpeechCapabilities(BaseModel):
             config: The caller's session config.
 
         Returns:
-            A copy with the provider-side audio formats and turn detection.
+            A copy with the provider-side audio formats, turn detection, and
+            context overflow.
         """
         int_input_rate: int = native_sample_rate(
             config.input_format.sample_rate_hertz, self.native_input_sample_rates
@@ -442,8 +494,42 @@ class AISpeechToSpeechCapabilities(BaseModel):
                     update={"sample_rate_hertz": int_output_rate}
                 ),
                 "turn_detection": config.turn_detection or self.turn_detection_modes[0],
+                "context_overflow": config.context_overflow
+                or next(iter(self.context_overflow_modes), None),
             }
         )
+
+
+def _pricing_tier(pricing: AIModelPricing, str_label: str) -> AIPricingTier | None:
+    """The tier with this label, or None."""
+    # Normal return with the first matching tier.
+    return next((tier for tier in pricing.tiers or [] if tier.label == str_label), None)
+
+
+def _token_cost(
+    pricing: AIModelPricing,
+    rates: AITokenRates,
+    *,
+    int_input: int,
+    int_cached: int,
+    int_output: int = 0,
+) -> Decimal:
+    """
+    Cost of one modality's tokens at `rates`: the cached part of the input
+    at the cached rate, the rest at the input rate.
+    """
+    int_cached_bounded: int = max(0, min(int_cached, int_input))
+    # Normal return with the modality's cost.
+    return AIModelPricing(
+        unit=pricing.unit,
+        effective_date=pricing.effective_date,
+        source=pricing.source,
+        token_rates=rates,
+    ).compute_token_cost(
+        input_tokens=int_input - int_cached_bounded,
+        output_tokens=int_output,
+        cached_input_tokens=int_cached_bounded,
+    )
 
 
 def compute_speech_to_speech_cost(
@@ -451,7 +537,10 @@ def compute_speech_to_speech_cost(
 ) -> Decimal | None:
     """
     Prices a session's usage: speech tokens at the pricing's main token
-    rates, text tokens at its `text` tier.
+    rates, text tokens at its `text` tier, image tokens at its `image` tier
+    (else the text rates), the cached part of each input at its cached rate,
+    and transcribed user audio at the `transcription` tier's price per
+    minute when that tier exists.
 
     Args:
         pricing: Registry pricing for the model, or None.
@@ -463,30 +552,61 @@ def compute_speech_to_speech_cost(
     if pricing is None or pricing.token_rates is None:
         # Early return: no rates to price with.
         return None
-    decimal_cost: Decimal = pricing.compute_token_cost(
-        input_tokens=usage.input_speech_tokens,
-        output_tokens=usage.output_speech_tokens,
+    decimal_cost: Decimal = _token_cost(
+        pricing,
+        pricing.token_rates,
+        int_input=usage.input_speech_tokens,
+        int_cached=usage.cached_input_speech_tokens,
+        int_output=usage.output_speech_tokens,
     )
-    text_rates: AITokenRates | None = next(
-        (
-            tier.token_rates
-            for tier in pricing.tiers or []
-            if tier.label == PRICING_TIER_TEXT_TOKENS
-        ),
-        None,
+    tier_text: AIPricingTier | None = _pricing_tier(pricing, PRICING_TIER_TEXT_TOKENS)
+    # Text tokens bill at the speech rates when no text tier exists.
+    text_rates: AITokenRates = (
+        tier_text.token_rates
+        if tier_text is not None and tier_text.token_rates is not None
+        else pricing.token_rates
     )
-    if text_rates is None:
-        # Text tokens bill at the speech rates when no text tier exists.
-        text_rates = pricing.token_rates
-    decimal_cost += AIModelPricing(
-        unit=pricing.unit,
-        effective_date=pricing.effective_date,
-        source=pricing.source,
-        token_rates=text_rates,
-    ).compute_token_cost(
-        input_tokens=usage.input_text_tokens,
-        output_tokens=usage.output_text_tokens,
+    decimal_cost += _token_cost(
+        pricing,
+        text_rates,
+        int_input=usage.input_text_tokens,
+        int_cached=usage.cached_input_text_tokens,
+        int_output=usage.output_text_tokens,
     )
+    if usage.input_image_tokens:
+        tier_image: AIPricingTier | None = _pricing_tier(
+            pricing, PRICING_TIER_IMAGE_TOKENS
+        )
+        decimal_cost += _token_cost(
+            pricing,
+            (
+                tier_image.token_rates
+                if tier_image is not None and tier_image.token_rates is not None
+                else text_rates
+            ),
+            int_input=usage.input_image_tokens,
+            int_cached=usage.cached_input_image_tokens,
+        )
+    tier_transcription: AIPricingTier | None = _pricing_tier(
+        pricing, PRICING_TIER_TRANSCRIPTION_MINUTES
+    )
+    if (
+        usage.transcription_audio_seconds > 0
+        and tier_transcription is not None
+        and tier_transcription.per_unit_usd is not None
+    ):
+        decimal_transcription: Decimal = (
+            Decimal(str(usage.transcription_audio_seconds))
+            * tier_transcription.per_unit_usd
+            / SECONDS_PER_MINUTE
+        )
+        if decimal_transcription.as_tuple().exponent < (
+            TRANSCRIPTION_COST_QUANTUM.as_tuple().exponent
+        ):
+            decimal_transcription = decimal_transcription.quantize(
+                TRANSCRIPTION_COST_QUANTUM
+            )
+        decimal_cost += decimal_transcription
     # Normal return with the summed cost.
     return decimal_cost
 
@@ -1132,6 +1252,7 @@ class AISpeechToSpeechSession(ABC):
             output_token_count_source=TOKEN_COUNT_SOURCE_PROVIDER,
             provider_prompt_tokens=usage.input_tokens,
             provider_completion_tokens=usage.output_tokens,
+            provider_cached_input_tokens=usage.cached_input_tokens or None,
             provider_total_tokens=usage.input_tokens + usage.output_tokens,
             finish_reason=self._str_end_reason,
             dict_metadata={
@@ -1139,6 +1260,11 @@ class AISpeechToSpeechSession(ABC):
                 "input_text_tokens": usage.input_text_tokens,
                 "output_speech_tokens": usage.output_speech_tokens,
                 "output_text_tokens": usage.output_text_tokens,
+                "input_image_tokens": usage.input_image_tokens,
+                "cached_input_tokens": usage.cached_input_tokens,
+                "transcription_audio_seconds": round(
+                    usage.transcription_audio_seconds, 3
+                ),
                 "input_audio_seconds": round(
                     self.config.input_format.duration_seconds(
                         self._int_audio_bytes_sent
@@ -1266,6 +1392,19 @@ class AIBaseSpeechToSpeech(AIBase):
                 f"choose one of {caps.turn_detection_modes}."
             )
         if (
+            config.context_overflow is not None
+            and config.context_overflow not in caps.context_overflow_modes
+        ):
+            raise ValueError(
+                f"{self.model} does not let a session choose "
+                f"context_overflow={config.context_overflow!r}"
+                + (
+                    f"; choose one of {caps.context_overflow_modes}."
+                    if caps.context_overflow_modes
+                    else "."
+                )
+            )
+        if (
             config.temperature is not None or config.top_p is not None
         ) and not caps.supports_sampling_parameters:
             raise ValueError(f"{self.model} does not accept temperature or top_p.")
@@ -1352,6 +1491,11 @@ __all__ = [
     "TURN_DETECTION_MANUAL",
     "TURN_DETECTION_SEMANTIC",
     "TURN_DETECTION_SERVER",
+    "CONTEXT_OVERFLOW_ERROR",
+    "CONTEXT_OVERFLOW_TRUNCATE",
+    "PRICING_TIER_IMAGE_TOKENS",
+    "PRICING_TIER_TRANSCRIPTION_MINUTES",
+    "TypeContextOverflow",
     "TypeSessionEndReason",
     "TypeTurnDetectionMode",
     "compute_speech_to_speech_cost",

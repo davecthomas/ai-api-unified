@@ -36,7 +36,7 @@
 [project]
 name = "ai_api_unified"
 
-version = "4.6.0" # keep in sync with src/ai_api_unified/__version__.py and the README.md title
+version = "4.7.0" # keep in sync with src/ai_api_unified/__version__.py and the README.md title
 description = "Unified access layer for AI completions (LLM), embedding (semantic), image, video, and voice services"
 authors = [{ name = "Dave Thomas", email = "davidcthomas@gmail.com" }]
 license = "MIT"
@@ -172,6 +172,9 @@ bedrock_speech = [
   "botocore[crt]>=1.40.0,<2.0.0",
   "aws-sdk-bedrock-runtime[awscrt] (>=0.14.0,<0.15.0) ; python_version >= \"3.12\"",
 ]
+# OpenAI Realtime speech-to-speech (openai-realtime engine): the Realtime API
+# runs over a WebSocket, which the OpenAI SDK opens with websockets.
+openai_speech = ["openai>=2.0.0,<4.0.0", "websockets>=13.0,<18.0"]
 
 [tool.pytest.ini_options]
 minversion = "6.0"
