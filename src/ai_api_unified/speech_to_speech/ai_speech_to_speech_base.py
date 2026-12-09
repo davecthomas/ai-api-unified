@@ -692,10 +692,12 @@ class AISpeechToSpeechSession(ABC):
             # Early return: nothing to send.
             return None
         async with self._lock_input_audio:
+            # The session may have closed while this call waited its turn.
+            self._require_open()
             bytes_provider: bytes = self._resampler_input.convert(pcm)
             if bytes_provider:
                 await self._send_audio_provider(bytes_provider)
-        self._int_audio_bytes_sent += len(pcm)
+            self._int_audio_bytes_sent += len(pcm)
         # Normal return after the send.
         return None
 
@@ -759,6 +761,8 @@ class AISpeechToSpeechSession(ABC):
                 f"uses {self.provider_config.turn_detection!r}."
             )
         async with self._lock_input_audio:
+            # The session may have closed while this call waited its turn.
+            self._require_open()
             # The converter holds the last ~1.5 ms for look-ahead: send it,
             # so the turn the model answers ends where the user stopped. A
             # send_audio() made meanwhile waits and goes to the next turn.

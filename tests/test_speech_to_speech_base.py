@@ -750,6 +750,30 @@ class TestCapabilityDriven:
         )
         assert int_before == 2400 * 2
 
+    def test_calls_waiting_for_the_audio_lock_see_a_close(self) -> None:
+        async def scenario() -> FakeSession:
+            client = _resampling_client()
+            client.list_turn_modes = ["manual"]
+            session = await client.open_session(
+                AISpeechSessionConfig(turn_detection="manual")
+            )
+            assert isinstance(session, FakeSession)
+            session.event_hold_open = asyncio.Event()
+            await session._lock_input_audio.acquire()
+            task_audio = asyncio.create_task(session.send_audio(b"\x02\x00" * 4))
+            task_turn = asyncio.create_task(session.end_user_turn())
+            await asyncio.sleep(0)
+            await session.close()
+            session._lock_input_audio.release()
+            for task in (task_audio, task_turn):
+                with pytest.raises(AISpeechToSpeechSessionClosedError):
+                    await task
+            return session
+
+        session = _run(scenario())
+        assert session.list_sent == []
+        assert session._int_audio_bytes_sent == 0
+
     def test_a_turn_end_releases_the_replys_last_audio(self) -> None:
         async def scenario() -> list[AISpeechEvent]:
             session = await _resampling_client().open_session(
