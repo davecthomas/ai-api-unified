@@ -15,6 +15,14 @@ version lives in `pyproject.toml` (see the README release section).
 - A Bedrock call with no `max_response_tokens` sends at least 8192 tokens on
   Ergo, the minimum its model card asks for because reasoning shares that
   budget.
+- Ergo's capabilities report `reasoning=True` with `thinking=None` (Converse
+  ignores `reasoning_effort`) and a May 2026 `knowledge_cutoff_date`.
+
+### Fixed
+
+- Bedrock `send_prompt` and `send_prompt_streaming` no longer send their
+  default `temperature` and `topP` to models that reject sampling parameters
+  (Ergo, and the Claude 4.7+ and 5.x models already on that list).
 
 ## 4.3.0
 

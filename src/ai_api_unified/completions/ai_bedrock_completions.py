@@ -8,6 +8,7 @@ import re
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator
+from datetime import date
 from typing import Any, ClassVar, Type
 
 from pydantic import ValidationError
@@ -146,6 +147,8 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         "deepseek.r1",
     )
     # Models that reject non-default sampling parameters (temperature, top_p).
+    # Amazon Ergo rejects either field at any value (verified live on
+    # 2026-12-09).
     TUPLE_NO_SAMPLING_PARAMS_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
         "claude-opus-4-7",
         "claude-opus-4-8",
@@ -153,6 +156,7 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         "claude-sonnet-5",
         "claude-haiku-5",
         "claude-fable-5",
+        "amazon.ergo",
     )
     # Models that reason before answering (Bedrock model cards).
     TUPLE_REASONING_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
@@ -200,6 +204,10 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
             "amazon.ergo",
         )
     )
+    # Training-data cutoffs the Bedrock model cards state.
+    DICT_KNOWLEDGE_CUTOFF_MODEL_MARKERS: ClassVar[dict[str, date]] = {
+        "amazon.ergo": date(2026, 5, 1),
+    }
 
     @classmethod
     def for_model(
@@ -237,6 +245,14 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         # open-weight families support the provider-side CountTokens operation.
         return cls(
             context_window_length=context_window_length,
+            knowledge_cutoff_date=next(
+                (
+                    date_cutoff
+                    for str_marker, date_cutoff in cls.DICT_KNOWLEDGE_CUTOFF_MODEL_MARKERS.items()
+                    if str_marker in normalized_name
+                ),
+                None,
+            ),
             reasoning=any(
                 marker in normalized_name
                 for marker in cls.TUPLE_REASONING_MODEL_MARKERS
@@ -261,7 +277,10 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
             pricing=get_model_pricing(PROVIDER_BEDROCK, model_name),
             # Thinking levels map to Claude's and Nova 2's own controls through
             # additionalModelRequestFields; AWS documents no comparable
-            # control for the other families on Converse.
+            # control for the other families on Converse. Amazon Ergo always
+            # reasons, and Converse ignores its Chat Completions
+            # reasoning_effort field (even an invalid value; verified live on
+            # 2026-12-09), so it reports reasoning with no thinking control.
             thinking=(
                 claude_thinking_capabilities(normalized_name)
                 if "claude" in normalized_name
@@ -527,6 +546,21 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         )
         # Normal return with the engine default, raised to the model's floor.
         return max(int_engine_default, int_floor)
+
+    def _default_sampling_config(self) -> dict[str, float]:
+        """
+        The engine's default temperature and topP for a text prompt, or
+        nothing on a model that rejects sampling parameters.
+        """
+        str_lower: str = self.model.lower()
+        if any(
+            marker in str_lower
+            for marker in AICompletionsCapabilitiesBedrock.TUPLE_NO_SAMPLING_PARAMS_MODEL_MARKERS
+        ):
+            # Early return: the model takes only its own defaults.
+            return {}
+        # Normal return with the engine's low-randomness defaults.
+        return {"temperature": 0.2, "topP": 0.85}
 
     def _thinking_converse_kwargs(
         self,
@@ -933,8 +967,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         )
 
         inference_config = {
-            "temperature": 0.2,
-            "topP": 0.85,
+            **self._default_sampling_config(),
             "maxTokens": max_response_tokens or self._default_max_tokens(256),
         }
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
@@ -1061,8 +1094,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         )
         int_stream_max_tokens: int = self._default_max_tokens(256)
         inference_config = {
-            "temperature": 0.2,
-            "topP": 0.85,
+            **self._default_sampling_config(),
             "maxTokens": int_stream_max_tokens,
         }
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (

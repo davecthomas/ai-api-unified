@@ -12,6 +12,7 @@ model id, and the `bedrock` completions alias. All against a mocked
 bedrock-runtime client.
 """
 
+from datetime import date
 from decimal import Decimal
 from typing import Any
 from unittest.mock import Mock, patch
@@ -360,6 +361,46 @@ class TestAmazonErgo:
         assert capabilities.implicit_prompt_caching is True
         assert capabilities.supports_prompt_cache_hint is True
         assert capabilities.supports_prompt_cache_1h_ttl is False
+        assert capabilities.knowledge_cutoff_date == date(2026, 5, 1)
+        # Always reasons, with no thinking control on Converse.
+        assert capabilities.thinking is None
+
+    def test_other_models_have_no_knowledge_cutoff(self) -> None:
+        capabilities = _build_client("zai.glm-5").capabilities
+        assert capabilities.knowledge_cutoff_date is None
+
+    @pytest.mark.parametrize(
+        "str_model", ["us.amazon.ergo-1.0", "us.anthropic.claude-opus-5-5"]
+    )
+    def test_send_prompt_sends_no_sampling_parameters(self, str_model: str) -> None:
+        client = _build_client(str_model)
+        client.client.converse.return_value = _converse_response([{"text": "ok"}])
+        client.send_prompt("Reply with ok")
+        dict_inference = client.client.converse.call_args.kwargs["inferenceConfig"]
+        assert "temperature" not in dict_inference
+        assert "topP" not in dict_inference
+
+    def test_streaming_sends_no_sampling_parameters(self) -> None:
+        client = _build_client("us.amazon.ergo-1.0")
+        client.client.converse_stream.return_value = {
+            "stream": [
+                {"contentBlockDelta": {"delta": {"text": "ok"}}},
+                {"messageStop": {"stopReason": "end_turn"}},
+            ]
+        }
+        assert "".join(client.send_prompt_streaming("Reply with ok")) == "ok"
+        dict_kwargs = client.client.converse_stream.call_args.kwargs
+        assert "temperature" not in dict_kwargs["inferenceConfig"]
+        assert "topP" not in dict_kwargs["inferenceConfig"]
+        assert dict_kwargs["inferenceConfig"]["maxTokens"] == 8192
+
+    def test_other_models_keep_the_default_sampling_parameters(self) -> None:
+        client = _build_client("zai.glm-5")
+        client.client.converse.return_value = _converse_response([{"text": "ok"}])
+        client.send_prompt("Reply with ok")
+        dict_inference = client.client.converse.call_args.kwargs["inferenceConfig"]
+        assert dict_inference["temperature"] == 0.2
+        assert dict_inference["topP"] == 0.85
 
     def test_send_prompt_without_a_cap_sends_the_model_floor(self) -> None:
         client = _build_client("us.amazon.ergo-1.0")

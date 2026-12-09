@@ -2968,10 +2968,17 @@ inference profile: `us.amazon.ergo-1.0` routes among US Regions, and
 "completions": {"engine": "bedrock", "model": "global.amazon.ergo-1.0"}
 ```
 
-It supports tool calls, structured output, streaming, and prompt caching.
-It always reasons and does not support `count_tokens`. Ergo's reasoning
-comes out of the same token budget as the answer, so a call with no
-`max_response_tokens` sends 8192, the minimum the model card asks for.
+| Supported | Not supported |
+| --- | --- |
+| tool calls, structured output, streaming, prompt caching (implicit, and `cachePoint` with a 30-minute TTL) | image or document input, `count_tokens`, the 1-hour cache TTL |
+| reasoning, always on | thinking levels: Converse ignores `reasoning_effort`, so `thinking` is `None` and a requested level is recorded as `no_thinking_control` |
+| | `temperature` and `topP`: Bedrock rejects them, so the engine sends neither and records a requested temperature as dropped |
+
+The reasoning comes back encrypted (`redactedContent`). Keep it in the
+assistant message when you replay a tool turn. Reasoning is drawn from the
+same token budget as the answer, so a call with no `max_response_tokens`
+sends 8192, the minimum the model card asks for. The knowledge cutoff is
+May 2026 (`capabilities.knowledge_cutoff_date`).
 
 For current Bedrock model IDs, use the AWS documentation:
 
