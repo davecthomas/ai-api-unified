@@ -330,7 +330,9 @@ class AISpeechToSpeechCapabilities(BaseModel):
             top_p.
         supports_history: Sessions may start from earlier exchanges.
         max_session_seconds: Longest one session's connection stays open,
-            or None for no stated limit.
+            or None for no stated limit. The provider ends the session at
+            this limit with an error from `events()`; close it yourself a
+            little earlier to end cleanly.
         max_concurrent_sessions: Sessions one account may hold open at once
             per region, or None when not stated.
         regions: Regions that serve the model, when the provider limits them.
