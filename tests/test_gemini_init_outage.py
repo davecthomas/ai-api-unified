@@ -242,3 +242,54 @@ def test_the_router_skips_a_gemini_classifier_whose_key_is_refused() -> None:
     assert classifier is None
     assert str_reason is not None
     assert "AiProviderConfigurationValueError" in str_reason
+
+
+@pytest.mark.parametrize(
+    "str_module, str_class",
+    [
+        (
+            "ai_api_unified.embeddings.ai_google_gemini_embeddings",
+            "GoogleGeminiEmbeddings",
+        ),
+        ("ai_api_unified.images.ai_google_gemini_images", "AIGoogleGeminiImages"),
+        ("ai_api_unified.videos.ai_google_gemini_videos", "AIGoogleGeminiVideos"),
+    ],
+    ids=["embeddings", "images", "videos"],
+)
+def test_an_engine_without_a_token_names_itself_on_a_404(
+    str_module: str, str_class: str
+) -> None:
+    # Only completions and the Decisions classifier declare
+    # PROVIDER_ENGINE_TOKEN; the others resolve their name.
+    import importlib
+
+    from ai_api_unified import AiProviderRequestError
+
+    cls: Any = getattr(importlib.import_module(str_module), str_class)
+    engine: Any = object.__new__(cls)
+    client = Mock()
+    client.models.get.side_effect = _api_error(gerr.ClientError, 404, "no model")
+    with (
+        patch.object(ai_google_base.genai, "Client", return_value=client),
+        patch.object(ai_google_base, "EnvSettings") as mock_env,
+        pytest.raises(AiProviderRequestError) as info,
+    ):
+        mock_env.return_value.get_setting.side_effect = (
+            lambda key, default=None: DICT_SETTINGS.get(key, default)
+        )
+        engine.get_client(model="gemini-no-such-model")
+    assert info.value.provider_engine == "google-gemini"
+
+
+def test_engine_naming_never_hides_the_error() -> None:
+    class _Resolves(AIGoogleBase):
+        def _resolve_observability_provider_engine(self) -> str:
+            return "google"
+
+    class _Breaks(AIGoogleBase):
+        def _resolve_observability_provider_engine(self) -> str:
+            raise AttributeError("engine")
+
+    assert _Resolves()._engine_token_for_errors() == "google"
+    assert _Breaks()._engine_token_for_errors() is None
+    assert AIGoogleBase()._engine_token_for_errors() is None

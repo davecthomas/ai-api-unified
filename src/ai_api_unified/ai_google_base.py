@@ -225,6 +225,32 @@ class AIGoogleBase:
         # Normal return with the key file's credentials.
         return credentials
 
+    def _engine_token_for_errors(self) -> str | None:
+        """
+        Names the engine on an error raised while the client is built.
+
+        Returns:
+            The class's PROVIDER_ENGINE_TOKEN when it defines one, else what
+            the engine's observability resolver returns (google-gemini for
+            embeddings, images, and videos; the configured engine for voice),
+            else None, as for a bare AIGoogleBase.
+        """
+        raw_token: Any = getattr(self, "PROVIDER_ENGINE_TOKEN", None)
+        if isinstance(raw_token, str) and raw_token:
+            # Early return with the engine's declared token.
+            return raw_token
+        resolver: Any = getattr(self, "_resolve_observability_provider_engine", None)
+        if not callable(resolver):
+            # Early return: a bare Google client has no engine name.
+            return None
+        try:
+            raw_resolved: Any = resolver()
+        except Exception:  # noqa: BLE001 - naming must never hide the error
+            # Early return: a half-built engine cannot name itself.
+            return None
+        # Normal return with the resolved name, or None when it is blank.
+        return raw_resolved if isinstance(raw_resolved, str) and raw_resolved else None
+
     def _vertex_location_hint(self, status_code: int | None) -> str:
         """
         Advice appended to a 404 from Vertex in a regional location, where
@@ -432,7 +458,7 @@ class AIGoogleBase:
                         f"Gemini has no model {model!r} (404)."
                         f"{self._vertex_location_hint(int_code)}",
                         status_code=int_code,
-                        provider_engine=getattr(self, "PROVIDER_ENGINE_TOKEN", None),
+                        provider_engine=self._engine_token_for_errors(),
                     ) from model_error
                 if gemini_init_failure_is_transient(model_error):
                     # The provider is down, not misconfigured: return the
