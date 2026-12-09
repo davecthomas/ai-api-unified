@@ -149,6 +149,16 @@ async def _collect(session: Any) -> list[AISpeechEvent]:
     return [event async for event in session.events()]
 
 
+def _function_call(str_arguments: str, str_status: str = "completed") -> dict[str, Any]:
+    return {
+        "type": "function_call",
+        "status": str_status,
+        "call_id": "c1",
+        "name": "get_time",
+        "arguments": str_arguments,
+    }
+
+
 RESPONSE_USAGE: dict[str, Any] = {
     "input_tokens": 61,
     "output_tokens": 78,
@@ -357,7 +367,7 @@ class TestConversation:
             ]:
                 connection.push(dict_event)
             task = asyncio.create_task(_collect(session))
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.35)
             await session.close()
             return connection, session, await task
 
@@ -445,10 +455,8 @@ class TestConversation:
             connection.push({"type": "response.created", "response": {}})
             connection.push(
                 {
-                    "type": "response.function_call_arguments.done",
-                    "call_id": "c1",
-                    "name": "get_time",
-                    "arguments": '{"zone": "UTC"}',
+                    "type": "response.output_item.done",
+                    "item": _function_call('{"zone": "UTC"}'),
                 }
             )
             list_events: list[AISpeechEvent] = []
@@ -518,7 +526,7 @@ class TestConversation:
             task = asyncio.create_task(_collect(session))
             await asyncio.sleep(0.2)
             await session.send_text("Stop, a different question.")
-            connection.push({"type": "conversation.item.added"})
+            # No further server event: the interruption is delivered at once.
             await asyncio.sleep(0.05)
             await session.close()
             return connection, await task
@@ -645,6 +653,161 @@ class TestConversation:
         int_interrupted = list_types.index("AISpeechInterruptedEvent")
         assert "AISpeechAudioOutputEvent" not in list_types[int_interrupted:]
 
+    def test_a_cancelled_response_is_muted_before_its_first_audio(self) -> None:
+        async def scenario() -> tuple[FakeConnection, list[AISpeechEvent]]:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session()
+            connection.push({"type": "response.created", "response": {"id": "r1"}})
+            task = asyncio.create_task(_collect(session))
+            await asyncio.sleep(0.05)
+            await session.send_text("Never mind.")
+            # Audio the provider sent before it saw the cancel.
+            connection.push(
+                {
+                    "type": "response.output_audio.delta",
+                    "response_id": "r1",
+                    "item_id": "a1",
+                    "delta": _b64(_pcm(24000, 0.5)),
+                }
+            )
+            await asyncio.sleep(0.05)
+            await session.close()
+            return connection, await task
+
+        connection, list_events = _run(scenario())
+        assert connection.sent_types()[-1] == "response.cancel"
+        assert not any(isinstance(e, AISpeechAudioOutputEvent) for e in list_events)
+
+    def test_the_final_transcript_waits_for_the_audio_to_play(self) -> None:
+        async def scenario() -> tuple[list[bool], list[AISpeechEvent]]:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session()
+            for dict_event in [
+                {"type": "response.created", "response": {"id": "r1"}},
+                {
+                    "type": "response.output_audio.delta",
+                    "response_id": "r1",
+                    "item_id": "a1",
+                    "delta": _b64(_pcm(24000, 0.3)),
+                },
+                {
+                    "type": "response.output_audio_transcript.done",
+                    "response_id": "r1",
+                    "item_id": "a1",
+                    "transcript": "Hello there.",
+                },
+            ]:
+                connection.push(dict_event)
+            list_events: list[AISpeechEvent] = []
+
+            async def collect() -> None:
+                async for event in session.events():
+                    list_events.append(event)
+
+            task = asyncio.create_task(collect())
+            list_seen: list[bool] = []
+            for float_wait in (0.1, 0.35):
+                await asyncio.sleep(float_wait)
+                list_seen.append(
+                    any(
+                        isinstance(e, AISpeechTranscriptEvent) and e.final
+                        for e in list_events
+                    )
+                )
+            await session.close()
+            await task
+            return list_seen, list_events
+
+        list_seen, list_events = _run(scenario())
+        # Held while the 0.3 s reply plays, delivered once it has.
+        assert list_seen == [False, True]
+
+    def test_an_interrupted_reply_has_no_final_transcript(self) -> None:
+        async def scenario() -> list[AISpeechEvent]:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session()
+            for dict_event in [
+                {"type": "response.created", "response": {"id": "r1"}},
+                {
+                    "type": "response.output_audio.delta",
+                    "response_id": "r1",
+                    "item_id": "a1",
+                    "delta": _b64(_pcm(24000, 2.0)),
+                },
+                {
+                    "type": "response.output_audio_transcript.done",
+                    "response_id": "r1",
+                    "item_id": "a1",
+                    "transcript": "A long answer the user cut short.",
+                },
+                {
+                    "type": "response.done",
+                    "response": {"id": "r1", "status": "completed"},
+                },
+            ]:
+                connection.push(dict_event)
+            task = asyncio.create_task(_collect(session))
+            await asyncio.sleep(0.1)
+            connection.push({"type": "input_audio_buffer.speech_started"})
+            await asyncio.sleep(0.05)
+            await session.close()
+            return await task
+
+        list_events = _run(scenario())
+        assert any(isinstance(e, AISpeechInterruptedEvent) for e in list_events)
+        assert not any(
+            isinstance(e, AISpeechTranscriptEvent) and e.final for e in list_events
+        )
+
+    def test_an_unfinished_tool_call_is_not_run(self) -> None:
+        async def scenario() -> list[AISpeechEvent]:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session()
+            connection.push(
+                {
+                    "type": "response.output_item.done",
+                    "item": _function_call('{"zone": "UT', str_status="incomplete"),
+                }
+            )
+            task = asyncio.create_task(_collect(session))
+            await asyncio.sleep(0.05)
+            await session.close()
+            return await task
+
+        assert not any(isinstance(e, AISpeechToolCallEvent) for e in _run(scenario()))
+
+    def test_malformed_tool_arguments_go_back_to_the_model(self) -> None:
+        async def scenario() -> tuple[FakeConnection, list[AISpeechEvent]]:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session()
+            connection.push({"type": "response.created", "response": {"id": "r1"}})
+            connection.push(
+                {"type": "response.output_item.done", "item": _function_call("[1, 2]")}
+            )
+            connection.push(
+                {
+                    "type": "response.done",
+                    "response": {"id": "r1", "status": "completed"},
+                }
+            )
+            task = asyncio.create_task(_collect(session))
+            await asyncio.sleep(0.05)
+            await session.close()
+            return connection, await task
+
+        connection, list_events = _run(scenario())
+        assert not any(isinstance(e, AISpeechToolCallEvent) for e in list_events)
+        list_outputs = [
+            e["item"]
+            for e in connection.list_sent
+            if e["type"] == "conversation.item.create"
+        ]
+        assert list_outputs[-1]["type"] == "function_call_output"
+        assert list_outputs[-1]["call_id"] == "c1"
+        assert "error" in list_outputs[-1]["output"]
+        # The model gets another turn to retry.
+        assert connection.sent_types()[-1] == "response.create"
+
     def test_images_and_manual_turns(self) -> None:
         async def scenario() -> FakeConnection:
             connection = FakeConnection([SESSION_CREATED])
@@ -768,7 +931,11 @@ class TestEndings:
                         "status": "failed",
                         "status_details": {
                             "type": "failed",
-                            "error": {"type": "server_error", "code": None},
+                            "error": {
+                                "type": "server_error",
+                                "code": None,
+                                "message": "The model had a hiccup.",
+                            },
                         },
                         "usage": RESPONSE_USAGE,
                     },
@@ -779,6 +946,7 @@ class TestEndings:
                 async for event in session.events():
                     list_events.append(event)
             assert caught.value.fallback_reason is AiFallbackReason.UNAVAILABLE
+            assert "The model had a hiccup." in str(caught.value)
             await session.close()
             return session, list_events
 

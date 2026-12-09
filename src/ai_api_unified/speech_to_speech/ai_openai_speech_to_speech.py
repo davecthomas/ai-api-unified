@@ -133,6 +133,8 @@ ERROR_TYPE_SERVER: str = "server_error"
 # response.done reasons for a response the client cancelled.
 RESPONSE_STATUS_CANCELLED: str = "cancelled"
 RESPONSE_STATUS_FAILED: str = "failed"
+ITEM_STATUS_COMPLETED: str = "completed"
+ITEM_TYPE_FUNCTION_CALL: str = "function_call"
 RESPONSE_REASON_CLIENT_CANCELLED: str = "client_cancelled"
 MILLISECONDS_PER_SECOND: int = 1000
 
@@ -441,10 +443,13 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
         self._float_playback_ends_monotonic: float = 0.0
         self._list_playback: list[_ReplyPlayback] = []
         # Audio still arriving from a response the user interrupted is
-        # dropped: the cancel is on its way.
+        # dropped: the cancel is on its way. An interruption before the
+        # response's id is known mutes the next response.created.
         self._set_response_ids_muted: set[str] = set()
-        # Events a caller's send produced, delivered by the reader.
-        self._list_events_pending: list[AISpeechEvent] = []
+        self._bool_mute_next_response: bool = False
+        # The model's final transcript of each reply item, held until its
+        # audio would have finished playing.
+        self._dict_final_transcripts: dict[str, asyncio.TimerHandle] = {}
         # Running usage totals; each update is reported in full.
         self._dict_usage: dict[str, int] = {}
         self._float_transcription_seconds: float = 0.0
@@ -541,7 +546,7 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
         # Typing over the reply stops it, whether or not the model is still
         # generating it.
         if await self._interrupt_playback():
-            self._list_events_pending.append(AISpeechInterruptedEvent())
+            self._emit_event(AISpeechInterruptedEvent())
         await self._send_caller_event(
             {
                 "type": "conversation.item.create",
@@ -621,6 +626,13 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
         so the caller emits `interrupted`.
         """
         float_now: float = self._func_clock()
+        if self._bool_response_active:
+            # The running response is being cancelled: drop its audio, even
+            # before its first chunk arrives.
+            if self._str_response_id_active is None:
+                self._bool_mute_next_response = True
+            else:
+                self._set_response_ids_muted.add(self._str_response_id_active)
         if float_now >= self._float_playback_ends_monotonic:
             # Early return: nothing was playing.
             return False
@@ -645,10 +657,16 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
                         "audio_end_ms": playback.heard_ms(float_now),
                     }
                 )
+        # The cut items were not heard in full: their final transcripts
+        # never come due.
+        for dict_event in list_events:
+            handle: asyncio.TimerHandle | None = self._dict_final_transcripts.pop(
+                str(dict_event["item_id"]), None
+            )
+            if handle is not None:
+                handle.cancel()
         self._list_playback = []
         self._float_playback_ends_monotonic = float_now
-        if self._str_response_id_active is not None:
-            self._set_response_ids_muted.add(self._str_response_id_active)
         try:
             # Loop over the truncations and deletions in playback order.
             for dict_event in list_events:
@@ -699,6 +717,37 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
                 _get(object_details, str_field, 0) or 0
             )
 
+    def _final_transcript(self, str_item_id: str, str_text: str) -> list[AISpeechEvent]:
+        """
+        The final transcript of one reply item: returned now when its audio
+        has finished playing, else delivered when it will have, unless an
+        interruption cuts the item first.
+        """
+        event_final: AISpeechTranscriptEvent = AISpeechTranscriptEvent(
+            role="assistant", text=str_text, final=True
+        )
+        playback_item: _ReplyPlayback | None = next(
+            (p for p in self._list_playback if p.str_item_id == str_item_id), None
+        )
+        float_wait: float = (
+            playback_item.float_ends - self._func_clock()
+            if playback_item is not None
+            else 0.0
+        )
+        if float_wait <= 0.0:
+            # Early return: the text is already heard.
+            return [event_final]
+
+        def _release() -> None:
+            if self._dict_final_transcripts.pop(str_item_id, None) is not None:
+                self._emit_event(event_final)
+
+        self._dict_final_transcripts[str_item_id] = (
+            asyncio.get_running_loop().call_later(float_wait, _release)
+        )
+        # Normal return: the transcript comes due later.
+        return []
+
     async def _map_event(self, event: Any) -> list[AISpeechEvent]:
         """Maps one server event to neutral events, acting on it as needed."""
         str_type: str = str(_get(event, "type", ""))
@@ -726,14 +775,15 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
                 else []
             )
         if str_type == "response.output_audio_transcript.done":
-            # Early return with the reply's whole text.
-            return [
-                AISpeechTranscriptEvent(
-                    role="assistant",
-                    text=str(_get(event, "transcript", "") or ""),
-                    final=True,
-                )
-            ]
+            if _get(event, "response_id") in self._set_response_ids_muted:
+                # Early return: the user interrupted this reply.
+                return []
+            # Early return with the reply's whole text, now or once its
+            # audio would have finished playing.
+            return self._final_transcript(
+                str(_get(event, "item_id", "") or ""),
+                str(_get(event, "transcript", "") or ""),
+            )
         if str_type == "input_audio_buffer.speech_started":
             list_started: list[AISpeechEvent] = []
             if await self._interrupt_playback():
@@ -770,30 +820,69 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
         if str_type == "response.created":
             self._bool_response_active = True
             self._str_response_id_active = _get(_get(event, "response"), "id")
+            if self._bool_mute_next_response:
+                self._bool_mute_next_response = False
+                if self._str_response_id_active is not None:
+                    self._set_response_ids_muted.add(self._str_response_id_active)
             # Early return: bookkeeping only.
             return []
-        if str_type == "response.function_call_arguments.done":
-            str_arguments: str = str(_get(event, "arguments", "") or "")
-            try:
-                dict_input: Any = json.loads(str_arguments) if str_arguments else {}
-            except json.JSONDecodeError:
-                _LOGGER.warning("openai realtime tool call arguments are not JSON")
-                dict_input = {}
-            # Early return with the tool call.
-            return [
-                AISpeechToolCallEvent(
-                    tool_call=AIToolCall(
-                        id=str(_get(event, "call_id", "")),
-                        name=str(_get(event, "name", "")),
-                        input=dict_input if isinstance(dict_input, dict) else {},
-                    )
-                )
-            ]
+        if str_type == "response.output_item.done":
+            # Early return with the tool call, if the item is a finished one.
+            return await self._tool_call_events(_get(event, "item"))
         if str_type == "response.done":
             # Early return with the response's end events.
             return await self._on_response_done(_get(event, "response"))
         # Normal return: an event the neutral types do not carry.
         return []
+
+    async def _tool_call_events(self, object_item: Any) -> list[AISpeechEvent]:
+        """
+        The tool call a finished function_call item asks for. A call from a
+        cancelled or cut-off response is not run, and arguments that are
+        not a JSON object go back to the model as an error for it to retry.
+        """
+        if (
+            _get(object_item, "type") != ITEM_TYPE_FUNCTION_CALL
+            or _get(object_item, "status") != ITEM_STATUS_COMPLETED
+        ):
+            # Early return: another item, or a call the model did not finish.
+            return []
+        str_call_id: str = str(_get(object_item, "call_id", "") or "")
+        str_arguments: str = str(_get(object_item, "arguments", "") or "") or "{}"
+        try:
+            dict_input: Any = json.loads(str_arguments)
+        except json.JSONDecodeError:
+            dict_input = None
+        if not isinstance(dict_input, dict):
+            _LOGGER.warning(
+                "openai realtime tool call %s arguments are not a JSON object",
+                _get(object_item, "name"),
+            )
+            await self._send(
+                {
+                    "type": "conversation.item.create",
+                    "item": {
+                        "type": "function_call_output",
+                        "call_id": str_call_id,
+                        "output": json.dumps(
+                            {"error": "The arguments were not a JSON object."}
+                        ),
+                    },
+                }
+            )
+            self._bool_response_wanted = True
+            # Early return: the model retries; the caller runs nothing.
+            return []
+        # Normal return with the tool call.
+        return [
+            AISpeechToolCallEvent(
+                tool_call=AIToolCall(
+                    id=str_call_id,
+                    name=str(_get(object_item, "name", "")),
+                    input=dict_input,
+                )
+            )
+        ]
 
     async def _on_response_done(self, object_response: Any) -> list[AISpeechEvent]:
         """
@@ -823,7 +912,7 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
             self._exception_after_events = map_openai_realtime_error(
                 _get(object_error, "code"),
                 _get(object_error, "type"),
-                "the response failed.",
+                str(_get(object_error, "message", "") or "the response failed."),
             )
             # Early return with the failed response's usage.
             return list_events
@@ -866,11 +955,6 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
                         str_message,
                     )
                     continue
-                list_pending: list[AISpeechEvent] = self._list_events_pending
-                self._list_events_pending = []
-                # Loop over the events the caller's sends produced.
-                for event_pending in list_pending:
-                    yield event_pending
                 for event_neutral in await self._map_event(event):
                     yield event_neutral
                 if self._exception_after_events is not None:
@@ -903,6 +987,10 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
             raise map_openai_realtime_exception(exception) from exception
 
     async def _close_provider(self) -> None:
+        # Loop over the held transcripts: they never come due once closed.
+        for handle in self._dict_final_transcripts.values():
+            handle.cancel()
+        self._dict_final_transcripts.clear()
         try:
             await self._connection.close()
         except Exception as exception:

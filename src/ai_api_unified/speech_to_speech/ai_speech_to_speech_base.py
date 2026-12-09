@@ -1094,6 +1094,22 @@ class AISpeechToSpeechSession(ABC):
                 "speech_to_speech abort failed: %s", exception.__class__.__name__
             )
 
+    def _emit_event(self, event: AISpeechEvent) -> None:
+        """
+        Delivers an event the session produced itself, not read from the
+        provider stream (an interruption a caller's send caused, a held
+        transcript coming due), through the same conversion and accounting
+        as provider events. Dropped once the stream has ended.
+        """
+        if self._event_reader_done.is_set():
+            # Early return: events() has already ended.
+            return None
+        # Loop over the event and anything its conversion releases.
+        for event_converted in self._convert_output(event):
+            self._queue_events.put_nowait(self._apply_event(event_converted))
+        # Normal return after queueing.
+        return None
+
     def _convert_output(self, event: AISpeechEvent) -> list[AISpeechEvent]:
         """
         Converts reply audio to the caller's rate. The converter holds the
