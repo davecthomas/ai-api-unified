@@ -4,6 +4,24 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.10.1
+
+### Fixed
+
+- A Gemini model that Google does not serve (404) raises
+  `AiProviderRequestError` with `status_code=404` while `get_client` builds
+  the client, the same error a 404 raises on a request. 4.10.0 raised
+  `AiProviderConfigurationValueError`, which a service such as the HTTP
+  gateway reads as a deployment fault, so the gateway blamed the deployment
+  for a caller's misspelled model name. The fallback reason is
+  `MODEL_UNAVAILABLE`. `provider_engine` names the engine: its
+  `PROVIDER_ENGINE_TOKEN`, or for the embeddings, images, videos, and voice
+  engines, the name they report to observability. The factory and the
+  router pass the error through unchanged, and the router still skips a
+  classifier that raises it.
+- `AIGoogleBase.get_client` keeps the type and status of any library error
+  it raises, rather than only configuration errors.
+
 ## 4.10.0
 
 ### Added

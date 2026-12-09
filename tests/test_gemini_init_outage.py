@@ -102,12 +102,49 @@ def test_refused_credentials_are_a_typed_configuration_error(
     assert isinstance(exc_info.value, RuntimeError)
 
 
-def test_an_unknown_model_is_a_typed_configuration_error() -> None:
-    from ai_api_unified import AiProviderConfigurationValueError
+def test_an_unknown_model_is_a_request_error_with_its_status() -> None:
+    # The same type a 404 raises once the client is built. Only the caller
+    # knows whether it named the model or a deployment default did, so the
+    # status travels with the error; it is not configuration.
+    from ai_api_unified import AiProviderRequestError
+    from ai_api_unified.ai_provider_exceptions import (
+        AiFallbackReason,
+        AiProviderConfigurationError,
+    )
 
-    with pytest.raises(AiProviderConfigurationValueError, match="no model") as info:
-        _get_client(_api_error(gerr.ClientError, 404, "model not found"))
-    assert info.value.__cause__ is not None
+    error = _api_error(gerr.ClientError, 404, "model not found")
+    with pytest.raises(AiProviderRequestError, match="no model") as info:
+        _get_client(error)
+    assert info.value.status_code == 404
+    assert info.value.fallback_reason is AiFallbackReason.MODEL_UNAVAILABLE
+    assert not isinstance(info.value, (AiProviderConfigurationError, ValueError))
+    assert info.value.__cause__ is error
+
+
+def test_an_unknown_model_through_the_factory_keeps_its_status() -> None:
+    from ai_api_unified import AIFactory, AiProviderRequestError
+
+    pytest.importorskip("google.genai.decisions")
+    client = Mock()
+    client.models.get.side_effect = _api_error(gerr.ClientError, 404, "model not found")
+    with (
+        patch.object(ai_google_base.genai, "Client", return_value=client),
+        patch(
+            "ai_api_unified.util.env_settings.EnvSettings.get_setting",
+            side_effect=lambda key, default=None: DICT_SETTINGS.get(key, default),
+        ),
+        patch.object(ai_google_base, "EnvSettings") as mock_env,
+        pytest.raises(AiProviderRequestError) as exc_info,
+    ):
+        mock_env.return_value.get_setting.side_effect = (
+            lambda key, default=None: DICT_SETTINGS.get(key, default)
+        )
+        AIFactory.get_ai_classifier_client(
+            classifier_engine="google-gemini-decisions",
+            model_name="gemini-decision-1",
+        )
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.provider_engine == "google-gemini-decisions"
 
 
 def test_any_other_init_failure_is_in_the_provider_hierarchy() -> None:
@@ -205,3 +242,54 @@ def test_the_router_skips_a_gemini_classifier_whose_key_is_refused() -> None:
     assert classifier is None
     assert str_reason is not None
     assert "AiProviderConfigurationValueError" in str_reason
+
+
+@pytest.mark.parametrize(
+    "str_module, str_class",
+    [
+        (
+            "ai_api_unified.embeddings.ai_google_gemini_embeddings",
+            "GoogleGeminiEmbeddings",
+        ),
+        ("ai_api_unified.images.ai_google_gemini_images", "AIGoogleGeminiImages"),
+        ("ai_api_unified.videos.ai_google_gemini_videos", "AIGoogleGeminiVideos"),
+    ],
+    ids=["embeddings", "images", "videos"],
+)
+def test_an_engine_without_a_token_names_itself_on_a_404(
+    str_module: str, str_class: str
+) -> None:
+    # Only completions and the Decisions classifier declare
+    # PROVIDER_ENGINE_TOKEN; the others resolve their name.
+    import importlib
+
+    from ai_api_unified import AiProviderRequestError
+
+    cls: Any = getattr(importlib.import_module(str_module), str_class)
+    engine: Any = object.__new__(cls)
+    client = Mock()
+    client.models.get.side_effect = _api_error(gerr.ClientError, 404, "no model")
+    with (
+        patch.object(ai_google_base.genai, "Client", return_value=client),
+        patch.object(ai_google_base, "EnvSettings") as mock_env,
+        pytest.raises(AiProviderRequestError) as info,
+    ):
+        mock_env.return_value.get_setting.side_effect = (
+            lambda key, default=None: DICT_SETTINGS.get(key, default)
+        )
+        engine.get_client(model="gemini-no-such-model")
+    assert info.value.provider_engine == "google-gemini"
+
+
+def test_engine_naming_never_hides_the_error() -> None:
+    class _Resolves(AIGoogleBase):
+        def _resolve_observability_provider_engine(self) -> str:
+            return "google"
+
+    class _Breaks(AIGoogleBase):
+        def _resolve_observability_provider_engine(self) -> str:
+            raise AttributeError("engine")
+
+    assert _Resolves()._engine_token_for_errors() == "google"
+    assert _Breaks()._engine_token_for_errors() is None
+    assert AIGoogleBase()._engine_token_for_errors() is None
