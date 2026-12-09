@@ -7,10 +7,11 @@ send_audio, events, close.
 Two modes:
 
 - `--mic`: a live conversation through your microphone and speakers. Speak,
-  pause, and the model answers. Talk over it to interrupt. Ctrl+C ends it.
-  Use headphones: through speakers the model hears itself and stops to
-  listen. Without headphones, add `--mute-while-speaking`, which sends
-  silence while the model talks (you then cannot interrupt it).
+  pause, and the model answers. Ctrl+C ends it. Through speakers the model
+  hears its own reply, takes it for an interruption, and answers its own
+  words in a loop, so by default the microphone sends silence while the
+  model talks and for half a second after. With headphones, pass
+  `--allow-barge-in` to talk over the model and interrupt it.
 - `--wav IN.wav`: stream a recorded question (16-bit mono PCM at 8, 16, or
   24 kHz) in real time, wait for the spoken answer, and save it to `--out`
   (default speech_to_speech_reply.wav); `--play` plays it afterward.
@@ -52,9 +53,10 @@ CHUNK_SECONDS: float = 0.032
 WAV_TRAILING_SILENCE_SECONDS: float = 2.0
 # Longest a --wav run waits for the answer after the question ends.
 WAV_ANSWER_TIMEOUT_SECONDS: float = 30.0
-# With --mute-while-speaking, how long after playback the microphone stays
-# muted, so the speakers' tail is not heard as the user.
-MUTE_TAIL_SECONDS: float = 0.3
+# Unless --allow-barge-in, how long after playback the microphone stays
+# muted, so the speakers' tail is not heard as the user. 0.3 s still let a
+# laptop's speakers through in live tests.
+MUTE_TAIL_SECONDS: float = 0.5
 DIM: str = "\033[2m"
 RESET: str = "\033[0m"
 
@@ -150,7 +152,7 @@ async def run_mic(client: Any, config: Any, args: argparse.Namespace) -> None:
         silence: bytes = b"\x00" * int_in_frames * 2
         while True:
             pcm: bytes = await queue_mic.get()
-            if args.mute_while_speaking and playback.is_playing:
+            if not args.allow_barge_in and playback.is_playing:
                 pcm = silence
             await session.send_audio(pcm)
 
@@ -315,7 +317,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="turn detection: high answers after short pauses, low waits longer",
     )
     parser.add_argument("--seconds", type=float, default=300.0, help="mic mode limit")
-    parser.add_argument("--mute-while-speaking", action="store_true")
+    parser.add_argument(
+        "--allow-barge-in",
+        action="store_true",
+        help="keep the mic live while the model talks; use headphones",
+    )
     parser.add_argument("--show-previews", action="store_true")
     parser.add_argument("--out", default="speech_to_speech_reply.wav")
     parser.add_argument("--play", action="store_true", help="play the --wav reply")
