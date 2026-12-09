@@ -532,6 +532,10 @@ class AISpeechToSpeechSession(ABC):
             self.provider_config.output_format.sample_rate_hertz,
             config.output_format.sample_rate_hertz,
         )
+        # Serializes the input converter with its sends and with a manual
+        # turn's commit, so concurrent calls never split a chunk across
+        # turns or reorder converted audio.
+        self._lock_input_audio: asyncio.Lock = asyncio.Lock()
         self.session_id: str = str(uuid.uuid4())
         self._usage: AISpeechUsage = AISpeechUsage()
         self._float_started_monotonic: float = time.monotonic()
@@ -687,9 +691,10 @@ class AISpeechToSpeechSession(ABC):
         if not pcm:
             # Early return: nothing to send.
             return None
-        bytes_provider: bytes = self._resampler_input.convert(pcm)
-        if bytes_provider:
-            await self._send_audio_provider(bytes_provider)
+        async with self._lock_input_audio:
+            bytes_provider: bytes = self._resampler_input.convert(pcm)
+            if bytes_provider:
+                await self._send_audio_provider(bytes_provider)
         self._int_audio_bytes_sent += len(pcm)
         # Normal return after the send.
         return None
@@ -753,12 +758,14 @@ class AISpeechToSpeechSession(ABC):
                 "end_user_turn needs turn_detection='manual'; this session "
                 f"uses {self.provider_config.turn_detection!r}."
             )
-        # The converter holds the last ~1.5 ms for look-ahead: send it, so
-        # the turn the model answers ends where the user stopped.
-        bytes_tail: bytes = self._resampler_input.flush()
-        if bytes_tail:
-            await self._send_audio_provider(bytes_tail)
-        await self._end_user_turn_provider()
+        async with self._lock_input_audio:
+            # The converter holds the last ~1.5 ms for look-ahead: send it,
+            # so the turn the model answers ends where the user stopped. A
+            # send_audio() made meanwhile waits and goes to the next turn.
+            bytes_tail: bytes = self._resampler_input.flush()
+            if bytes_tail:
+                await self._send_audio_provider(bytes_tail)
+            await self._end_user_turn_provider()
         self._float_last_user_activity_monotonic = time.monotonic()
 
     async def send_tool_result(

@@ -68,6 +68,8 @@ class FakeSession(AISpeechToSpeechSession):
         self.event_hold_open: asyncio.Event | None = None
 
     async def _send_audio_provider(self, pcm: bytes) -> None:
+        # Yield like a network send, so concurrent callers interleave.
+        await asyncio.sleep(0)
         self.list_sent.append(("audio", pcm))
 
     async def _send_text_provider(self, text: str) -> None:
@@ -82,6 +84,7 @@ class FakeSession(AISpeechToSpeechSession):
         self.list_sent.append(("image", (image, mime_type)))
 
     async def _end_user_turn_provider(self) -> None:
+        await asyncio.sleep(0)
         self.list_sent.append(("end_turn", None))
 
     async def _events_provider(self) -> AsyncIterator[AISpeechEvent]:
@@ -703,6 +706,7 @@ class TestCapabilityDriven:
                 )
             )
             assert isinstance(session, FakeSession)
+            session.event_hold_open = asyncio.Event()
             await session.send_audio(b"\x02\x00" * 1600)
             await session.end_user_turn()
             await session.close()
@@ -714,6 +718,37 @@ class TestCapabilityDriven:
         # All 100 ms reached the model before the turn ended.
         int_sent = sum(len(pcm) for kind, pcm in session.list_sent if kind == "audio")
         assert int_sent == 2400 * 2
+
+    def test_end_user_turn_never_splits_a_concurrent_chunk(self) -> None:
+        async def scenario() -> FakeSession:
+            client = _resampling_client()
+            client.list_turn_modes = ["manual"]
+            session = await client.open_session(
+                AISpeechSessionConfig(
+                    turn_detection="manual",
+                    input_format=AISpeechAudioFormat(sample_rate_hertz=16000),
+                )
+            )
+            assert isinstance(session, FakeSession)
+            session.event_hold_open = asyncio.Event()
+            await asyncio.gather(
+                session.send_audio(b"\x02\x00" * 1600),
+                session.end_user_turn(),
+                session.send_audio(b"\x02\x00" * 1600),
+            )
+            await session.close()
+            return session
+
+        session = _run(scenario())
+        int_end_turn = session.list_sent.index(("end_turn", None))
+        # The turn holds exactly the first 100 ms; the second chunk waits
+        # for the next turn.
+        int_before = sum(
+            len(pcm)
+            for kind, pcm in session.list_sent[:int_end_turn]
+            if kind == "audio"
+        )
+        assert int_before == 2400 * 2
 
     def test_a_turn_end_releases_the_replys_last_audio(self) -> None:
         async def scenario() -> list[AISpeechEvent]:
