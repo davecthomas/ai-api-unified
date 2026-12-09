@@ -55,6 +55,7 @@ def _catalogs() -> dict[str, list[str]]:
         AIOpenAIRealtimeSpeechToSpeech,
     )
     from ai_api_unified.videos.ai_google_gemini_videos import AIGoogleGeminiVideos
+    from ai_api_unified.voice.ai_voice_google import AIVoiceGoogle
 
     def _property(cls: type, str_name: str) -> list[str]:
         # The catalogs are plain lists; read them without running __init__.
@@ -90,6 +91,9 @@ def _catalogs() -> dict[str, list[str]]:
         "openai speech to speech": list(
             AIOpenAIRealtimeSpeechToSpeech.SUPPORTED_SPEECH_TO_SPEECH_MODELS
         ),
+        "google text to speech": [
+            dict_model["name"] for dict_model in AIVoiceGoogle._MODEL_DEFINITIONS
+        ],
     }
 
 
@@ -104,4 +108,35 @@ def test_every_cataloged_model_is_in_the_readme_table() -> None:
     assert not list_missing, (
         "Models cataloged in code but missing from the README 'Supported "
         f"models' table: {list_missing}"
+    )
+
+
+def test_the_table_marks_each_deprecated_model_and_its_date() -> None:
+    # The table marks a deprecated model "⚠ until <sunset>" (or "⚠" with no
+    # date) from the lifecycle registry, and never marks an active one.
+    from ai_api_unified.pricing.model_pricing import ModelLifecycleStatus
+    from ai_api_unified.pricing.pricing_registry import DICT_MODEL_INFO
+
+    str_table: str = _table_text()
+    list_wrong: list[str] = []
+    # Loop over the registry entries the table names.
+    for (str_provider, str_model), info in DICT_MODEL_INFO.items():
+        str_token: str = f"`{str_model}`"
+        if str_token not in str_table:
+            continue
+        if info.status is ModelLifecycleStatus.DEPRECATED:
+            str_expected: str = (
+                f"{str_token} ⚠ until {info.sunset_date.isoformat()}"
+                if info.sunset_date is not None
+                else f"{str_token} ⚠"
+            )
+            if str_expected not in str_table:
+                list_wrong.append(f"{str_provider}:{str_model} needs {str_expected!r}")
+        elif (
+            info.status is ModelLifecycleStatus.ACTIVE and f"{str_token} ⚠" in str_table
+        ):
+            list_wrong.append(f"{str_provider}:{str_model} is active but marked ⚠")
+    assert not list_wrong, (
+        "README 'Supported models' lifecycle marks disagree with the registry: "
+        f"{list_wrong}"
     )
