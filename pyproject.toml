@@ -36,7 +36,7 @@
 [project]
 name = "ai_api_unified"
 
-version = "4.4.0" # keep in sync with src/ai_api_unified/__version__.py and the README.md title
+version = "4.5.0" # keep in sync with src/ai_api_unified/__version__.py and the README.md title
 description = "Unified access layer for AI completions (LLM), embedding (semantic), image, video, and voice services"
 authors = [{ name = "Dave Thomas", email = "davidcthomas@gmail.com" }]
 license = "MIT"
@@ -106,7 +106,8 @@ azure_tts = [
   "pydub>=0.25.1,<0.26.0",
   "audioop-lts>=0.2.0; python_version >= '3.13'",
 ]
-bedrock = ["boto3>=1.34.0,<2.0.0"]
+# botocore[crt] lets boto3 read `aws login` profiles (login_session).
+bedrock = ["boto3>=1.34.0,<2.0.0", "botocore[crt]>=1.40.0,<2.0.0"]
 # TypeSafe Jev classifier (the jev classification engine); TYPESAFE_API_KEY
 # auth. httpx is already a core dependency; the extra exists for the install hint.
 typesafe = ["httpx>=0.27.0,<1.0.0"]
@@ -164,6 +165,13 @@ video_frames = [
   "imageio-ffmpeg>=0.6.0,<1.0.0",
   "Pillow>=11.0.0,<12.0.0",
 ]
+# Nova Sonic speech-to-speech: AWS's async Bedrock SDK carries the
+# bidirectional stream boto3 lacks; boto3 still resolves the credentials.
+bedrock_speech = [
+  "boto3>=1.34.0,<2.0.0",
+  "botocore[crt]>=1.40.0,<2.0.0",
+  "aws-sdk-bedrock-runtime[awscrt] (>=0.14.0,<0.15.0) ; python_version >= \"3.12\"",
+]
 
 [tool.pytest.ini_options]
 minversion = "6.0"
@@ -206,6 +214,7 @@ botocore = { version = ">=1.40.0", extras = ["crt"] }
 
 # ─── Tell Poetry where your package lives ────────────────────────────────────
 jsonschema = ">=4.23"
+sounddevice = ">=0.5"
 [[tool.poetry.packages]]
 include = "ai_api_unified" # the import path your tests use
 from = "src"               # relative folder containing the package

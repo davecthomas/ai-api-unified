@@ -4,6 +4,48 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.5.0
+
+### Added
+
+- Speech to speech, a new capability: live spoken conversations with one
+  model. `AIFactory.get_ai_speech_to_speech_client()` returns an
+  `AIBaseSpeechToSpeech`; `open_session(AISpeechSessionConfig)` starts a
+  conversation that takes microphone PCM (`send_audio`), typed input
+  (`send_text`), and tool results, and yields audio, transcripts, barge-in,
+  tool calls, turn ends, and usage from `events()`. A session is reported
+  as one observed call from open to close: one observability event, one
+  OTel span, and one cost line timed over the whole conversation, in the
+  request-cost scope that was active when it opened, tagged
+  `speech_session_id` (`TAG_SPEECH_SESSION_ID`). `close()` returns
+  after the report, from any task. A session a provider error ended is
+  reported as a failed call; the error carries the session's `usage` and
+  `reported_usd_cost`, so its spend still counts.
+  `session.end_reason` says why it ended (`client`, `time_limit`, `idle`,
+  `provider_closed`, `error`). A provider's own session limits end
+  `events()` normally rather than raising. After the provider ends a
+  session, sends raise `AISpeechToSpeechSessionClosedError`.
+- The `nova-sonic` engine: Amazon Nova 2.5 Sonic (`amazon.nova-2-5-sonic`,
+  default) and Nova 2 Sonic (`amazon.nova-2-sonic-v1:0`) on Bedrock, through
+  the new `bedrock_speech` extra (AWS's async Bedrock SDK, Python 3.12+).
+  Credentials come from boto3, so `aws login`, SSO, and per-call
+  `AIAwsCredentials` all work. Both models are priced in the registry:
+  speech tokens at the main rates, text tokens in a `text` tier.
+- `models.json` gains a `speech_to_speech` section (`engine`, `model`;
+  `SPEECH_TO_SPEECH_ENGINE`, `SPEECH_TO_SPEECH_MODEL_NAME`).
+- `AiModelDeniedError`, a ValueError subclass the factory now raises when
+  the models.json allow/deny policy refuses a model, so callers can tell a
+  policy refusal from a broken configuration. The policy applies to
+  completions (fallback chains included), embeddings, images, videos, and
+  speech to speech; classifier and voice clients do not consult it.
+- `scripts/try_speech_to_speech.py`: talk to the model through the
+  microphone, or send a recorded question and save the spoken answer.
+
+### Fixed
+
+- The `bedrock` extra installs `botocore[crt]`, which boto3 needs to read
+  `aws login` profiles; without it they failed with MissingDependencyException.
+
 ## 4.4.0
 
 ### Added

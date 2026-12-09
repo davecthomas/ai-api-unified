@@ -1189,6 +1189,37 @@
         }
       ]
     },
+    "AISpeechToSpeechSelection": {
+      "description": "The `speech_to_speech` section: the live voice-conversation model.",
+      "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        }
+      },
+      "title": "AISpeechToSpeechSelection",
+      "type": "object"
+    },
     "AIThinkingLevel": {
       "description": "How much a model should think before answering, provider-neutral.\n\nMembers, in order:\n    OFF: No thinking. Models whose thinking is always on apply their\n        lowest level instead and record it.\n    MINIMAL: The least thinking a model offers above off.\n    LOW: Light reasoning; quick answers.\n    MEDIUM: The default. Balanced depth, mapped to each provider's own\n        medium (Anthropic `effort: medium`, OpenAI `reasoning_effort:\n        medium`, Gemini `thinking_level: medium`).\n    HIGH: Deep reasoning.\n    MAX: The most a model offers.",
       "enum": [
@@ -2077,6 +2108,9 @@
     },
     "voice": {
       "$ref": "#/$defs/AIVoiceSelection"
+    },
+    "speech_to_speech": {
+      "$ref": "#/$defs/AISpeechToSpeechSelection"
     },
     "geo_residency": {
       "anyOf": [

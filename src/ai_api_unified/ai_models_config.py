@@ -239,6 +239,15 @@ class AIVideosSelection(BaseModel):
     bedrock_output_s3_uri: str | None = None
 
 
+class AISpeechToSpeechSelection(BaseModel):
+    """The `speech_to_speech` section: the live voice-conversation model."""
+
+    model_config = ConfigDict(frozen=True)
+
+    engine: str | None = None
+    model: str | None = None
+
+
 # `providers.<name>.credential_ref` names where an application keeps the
 # provider key for the caller this document belongs to: a secret's name in
 # the application's own store, never the key. The library carries the
@@ -475,6 +484,9 @@ class AIModelsConfig(BaseModel):
     images: AIImagesSelection = Field(default_factory=AIImagesSelection)
     videos: AIVideosSelection = Field(default_factory=AIVideosSelection)
     voice: AIVoiceSelection = Field(default_factory=AIVoiceSelection)
+    speech_to_speech: AISpeechToSpeechSelection = Field(
+        default_factory=AISpeechToSpeechSelection
+    )
     geo_residency: str | None = None
     providers: AIProvidersSelection = Field(default_factory=AIProvidersSelection)
     # Entries are validated one by one when the middleware loads, as the YAML
@@ -610,6 +622,8 @@ DICT_SETTING_FIELD_NAMES: dict[str, str] = {
     "VIDEO_OUTPUT_DIR": "videos.output_dir",
     "VIDEO_POLL_INTERVAL_SECONDS": "videos.poll_interval_seconds",
     "VIDEO_TIMEOUT_SECONDS": "videos.timeout_seconds",
+    "SPEECH_TO_SPEECH_ENGINE": "speech_to_speech.engine",
+    "SPEECH_TO_SPEECH_MODEL_NAME": "speech_to_speech.model",
     "AI_VOICE_ENGINE": "voice.engine",
     "AI_VOICE_LANGUAGE": "voice.language",
     "DEFAULT_GEMINI_TTS_MODEL": "voice.tts_model",
@@ -662,6 +676,8 @@ DICT_SETTING_GETTERS: dict[str, Callable[[AIModelsConfig], Any]] = {
     "VIDEO_OUTPUT_DIR": lambda c: c.videos.output_dir,
     "VIDEO_POLL_INTERVAL_SECONDS": lambda c: c.videos.poll_interval_seconds,
     "VIDEO_TIMEOUT_SECONDS": lambda c: c.videos.timeout_seconds,
+    "SPEECH_TO_SPEECH_ENGINE": lambda c: c.speech_to_speech.engine,
+    "SPEECH_TO_SPEECH_MODEL_NAME": lambda c: c.speech_to_speech.model,
     "AI_VOICE_ENGINE": lambda c: c.voice.engine,
     "AI_VOICE_LANGUAGE": lambda c: c.voice.language,
     "DEFAULT_GEMINI_TTS_MODEL": lambda c: c.voice.tts_model,

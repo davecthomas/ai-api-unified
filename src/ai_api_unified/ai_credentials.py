@@ -68,6 +68,7 @@ TUPLE_AWS_ENGINES: tuple[str, ...] = (
     "titan",
     "nova-canvas",
     "nova-reel",
+    "nova-sonic",
 )
 
 # Providers a per-call key can be supplied for; the names match the

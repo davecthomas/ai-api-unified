@@ -1,4 +1,4 @@
-# ai-api-unified 4.4.0
+# ai-api-unified 4.5.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -72,6 +72,7 @@ models is a configuration change: set the capability's engine and model in
 | Speech to text | OpenAI | `openai` | `gpt-transcribe` |
 | Speech to text | Google | `google` | Google Cloud Speech-to-Text |
 | Speech to text | ElevenLabs | `elevenlabs` | `scribe_v1` |
+| Speech to speech | Amazon Bedrock: Nova Sonic | `nova-sonic` | `amazon.nova-2-5-sonic` (default), `amazon.nova-2-sonic-v1:0` |
 <!-- supported-models:end -->
 
 (default) marks the model an engine uses when no model is configured. ⚠
@@ -118,6 +119,7 @@ The public entry points are the stable base interfaces and factories:
 | Videos      | `AIBaseVideos`      | `openai`, `google-gemini`, `nova-reel` and Bedrock video aliases                                                              | `openai`, `google_gemini`, `bedrock`                 |
 | Voice TTS   | `AIVoiceBase`       | `openai`, `google`, `azure`, `elevenlabs`                                                                                     | `openai`, `google_gemini`, `azure_tts`, `elevenlabs` |
 | Voice STT   | `AIVoiceBase`       | provider-specific support such as Google and ElevenLabs                                                                       | `google_gemini`, `elevenlabs`                        |
+| Speech to speech | `AIBaseSpeechToSpeech` | `nova-sonic` (Amazon Nova Sonic on Bedrock)                                                                          | `bedrock_speech` (Python 3.12+)                      |
 
 Default model guidance in the checked-in OSS env files:
 
@@ -201,6 +203,7 @@ poetry install --all-extras --with dev
 | `google_gemini`                  | Google Gemini completions, embeddings, images, and Google voice        |
 | `bedrock`                        | AWS Bedrock completions, Titan embeddings, Bedrock image providers, and Bedrock video providers |
 | `voyage`                         | Voyage AI embeddings (the `voyage` embeddings engine; `VOYAGE_API_KEY`) |
+| `bedrock_speech`                 | Nova Sonic speech-to-speech (`nova-sonic` engine): AWS's async Bedrock SDK, `aws-sdk-bedrock-runtime` over the CRT HTTP client. Python 3.12+ |
 | `video_frames`                   | Optional frame extraction helpers backed by ImageIO + Pillow           |
 | `azure_tts`                      | Azure Cognitive Services TTS (includes the `voice` audio deps)         |
 | `elevenlabs`                     | ElevenLabs TTS and STT (includes the `voice` audio deps)               |
@@ -1633,6 +1636,113 @@ result.text, result.engine, result.model, result.attempts
   models billed by duration), or `input_tokens`, `output_tokens`, and
   `audio_input_tokens`. It is not priced in dollars.
 - `aspeech_to_text_with_fallback` is the async twin.
+
+### Speech to speech
+
+A speech-to-speech model holds a live spoken conversation: microphone audio
+streams in, the model speaks back over the same connection, and there is no
+separate speech-to-text or text-to-speech step. The user can talk over the
+model to interrupt it. The session also reports both sides' text, tool calls,
+and running usage and cost.
+
+```json
+"speech_to_speech": {"engine": "nova-sonic", "model": "amazon.nova-2-5-sonic"}
+```
+
+```python
+import asyncio
+
+from ai_api_unified import AIFactory
+from ai_api_unified.speech_to_speech import AISpeechSessionConfig
+
+client = AIFactory.get_ai_speech_to_speech_client()
+
+
+async def talk(microphone, speaker):
+    config = AISpeechSessionConfig(
+        system_prompt="You are a friendly voice assistant.", voice_id="tiffany"
+    )
+    async with await client.open_session(config) as session:
+
+        async def stream_microphone():
+            async for pcm in microphone:  # 16-bit mono PCM, 16 kHz, ~32 ms chunks
+                await session.send_audio(pcm)
+
+        asyncio.create_task(stream_microphone())
+        async for event in session.events():
+            if event.type == "audio":
+                speaker.play(event.audio)  # 16-bit mono PCM at 24 kHz
+            elif event.type == "interrupted":
+                speaker.clear()  # the user talked over the model
+            elif event.type == "transcript" and event.final:
+                print(event.role, event.text)
+            elif event.type == "tool_call":
+                await session.send_tool_result(event.tool_call.id, {"time": "3:15 PM"})
+    print(session.usage.usd_cost)
+```
+
+- Sessions are async only. `open_session` validates the config against
+  `client.capabilities` before connecting (sample rates, voice, tools,
+  history, turn detection) and raises ValueError for what the model lacks.
+- Audio at the library boundary is always 16-bit little-endian mono PCM.
+  The session config sets the rates: `input_format` (default 16 kHz) and
+  `output_format` (default 24 kHz).
+- `events()` yields `audio`, `transcript` (`role`, `text`, `final`),
+  `user_speech_started`, `user_speech_ended`, `interrupted`, `tool_call`,
+  `turn_end`, and `usage`. A transcript with `final=False` previews the
+  model's reply before its audio; `final=True` is what it actually said.
+- `interrupted` means drop any queued playback. It can arrive after
+  `turn_end`, because the model's audio arrives faster than it plays and the
+  model counts playback in real time.
+- `send_text` types into the spoken conversation; `history` replays earlier
+  turns; `turn_detection_sensitivity` (`high`, `medium`, `low`) sets how
+  long a pause ends the user's turn.
+- Closing the session (or leaving its `async with`) reports one observability
+  event and one cost line for the whole session: speech and text tokens, each
+  at its own rate, timed from open to close. The line goes to the
+  request-cost scope that was active when the session opened, and carries
+  the observability tag `speech_session_id` (`TAG_SPEECH_SESSION_ID`) set to
+  `session.session_id`. `close()` is
+  safe from any task, including inside the `events()` loop, and returns after
+  the report.
+- A session a provider error ended is reported as a failed call. The error
+  carries the session's `usage` and `reported_usd_cost`, so its spend still
+  counts.
+- A provider refusal (throttling, access denied, a bad voice) arrives from
+  `events()` as `AiProviderRequestError`, not from `open_session`: Bedrock
+  accepts the connection first.
+- When `events()` ends, `session.end_reason` says why: `client`,
+  `time_limit`, `idle`, `provider_closed`, or `error`.
+- The session reads the provider from the moment it opens and queues events
+  for `events()`, so read them as they come; leaving the loop early is safe.
+  After the provider ends a session, sends raise
+  `AISpeechToSpeechSessionClosedError`.
+
+Amazon Nova Sonic runs in us-east-1, us-west-2, eu-north-1, and
+ap-northeast-1 (set `AWS_REGION`), with 16 voices in 10 locales (`tiffany`
+and `matthew` speak every language), tool use, typed input, and history.
+An account holds 20 sessions per Region at once. Nova ends a session
+itself in two cases. Neither is an error: `events()` ends normally, the usage
+is recorded, and `session.end_reason` says which:
+
+- `time_limit`: at 8 minutes (`max_session_seconds`), even mid-conversation.
+- `idle`: after about 5 minutes without user speech or typed input.
+  Streaming silence does not keep a session open.
+
+To carry on past either, open a new session with `history`.
+`session.end_reason` is otherwise `client` (you closed it), `provider_closed`
+(the provider ended it for another reason), or `error` (`events()` raised). It costs $3.00 per 1M speech tokens in and $12.00 out, and
+$0.33 and $2.75 per 1M text tokens: about two cents a minute of conversation.
+The `bedrock_speech` extra needs Python 3.12 or later.
+
+Talk to it from the command line, through the microphone (headphones keep the
+model from hearing itself), or with a recorded question:
+
+```bash
+poetry run python scripts/try_speech_to_speech.py --mic
+poetry run python scripts/try_speech_to_speech.py --wav question.wav --play
+poetry run python scripts/try_speech_to_speech.py --list-voices
+```
 
 ## Classification
 

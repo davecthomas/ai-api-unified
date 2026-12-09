@@ -7,7 +7,7 @@ description = "Happy Eyeballs for asyncio"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"voyage\""
+markers = "python_version >= \"3.12\" and (extra == \"bedrock-speech\" or extra == \"voyage\") or extra == \"voyage\""
 files = [
     {file = "aiohappyeyeballs-2.7.1-py3-none-any.whl", hash = "sha256:9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472"},
     {file = "aiohappyeyeballs-2.7.1.tar.gz", hash = "sha256:065665c041c42a5938ed220bdcd7230f22527fbec085e1853d2402c8a3615d9d"},
@@ -20,7 +20,7 @@ description = "Async http client/server framework (asyncio)"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"voyage\""
+markers = "python_version >= \"3.12\" and (extra == \"bedrock-speech\" or extra == \"voyage\") or extra == \"voyage\""
 files = [
     {file = "aiohttp-3.14.1-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:8f6bb621e5863cfe8fe5ff5468002d200ec31f30f1280b259dc505b02595099e"},
     {file = "aiohttp-3.14.1-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:4f7215cb3933784f79ed20e5f050e15984f390424339b22375d5a53c933a0491"},
@@ -176,7 +176,7 @@ description = "aiosignal: a list of registered asynchronous callbacks"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"voyage\""
+markers = "python_version >= \"3.12\" and (extra == \"bedrock-speech\" or extra == \"voyage\") or extra == \"voyage\""
 files = [
     {file = "aiosignal-1.4.0-py3-none-any.whl", hash = "sha256:053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e"},
     {file = "aiosignal-1.4.0.tar.gz", hash = "sha256:f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7"},
@@ -273,7 +273,7 @@ files = [
     {file = "attrs-26.1.0-py3-none-any.whl", hash = "sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309"},
     {file = "attrs-26.1.0.tar.gz", hash = "sha256:d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32"},
 ]
-markers = {main = "extra == \"voyage\""}
+markers = {main = "python_version >= \"3.12\" and (extra == \"bedrock-speech\" or extra == \"voyage\") or extra == \"voyage\""}
 
 [[package]]
 name = "audioop-lts"
@@ -336,12 +336,49 @@ files = [
 ]
 
 [[package]]
+name = "aws-sdk-bedrock-runtime"
+version = "0.14.0"
+description = "Python client for Amazon Bedrock Runtime"
+optional = true
+python-versions = ">=3.12"
+groups = ["main"]
+markers = "python_version >= \"3.12\" and extra == \"bedrock-speech\""
+files = [
+    {file = "aws_sdk_bedrock_runtime-0.14.0-py3-none-any.whl", hash = "sha256:95332ab43f1b0bc5bbb5a878ba1f918e6d8af1c2d34c02a099b03ea555adffb4"},
+    {file = "aws_sdk_bedrock_runtime-0.14.0.tar.gz", hash = "sha256:da5268e57fea2a4df773b76e1dd9d9afad20eee0327c673e8926ac25a7a6f49f"},
+]
+
+[package.dependencies]
+smithy-aws-core = {version = ">=0.17.0,<0.18.0", extras = ["eventstream", "json"]}
+smithy-core = ">=0.14.0,<0.15.0"
+smithy-http = [
+    {version = ">=0.11.0,<0.12.0", extras = ["aiohttp", "urllib3"]},
+    {version = ">=0.11.0,<0.12.0", extras = ["awscrt"], optional = true, markers = "extra == \"awscrt\""},
+]
+
+[package.extras]
+awscrt = ["smithy-http[awscrt] (>=0.11.0,<0.12.0)"]
+
+[[package]]
+name = "aws-sdk-signers"
+version = "0.6.1"
+description = "Standalone HTTP Request Signers for Amazon Web Services"
+optional = true
+python-versions = ">=3.12"
+groups = ["main"]
+markers = "python_version >= \"3.12\" and extra == \"bedrock-speech\""
+files = [
+    {file = "aws_sdk_signers-0.6.1-py3-none-any.whl", hash = "sha256:dc41315d55a6063b018a72a16964a57e2fa6a0b9263ed68c524d5221a84ee059"},
+    {file = "aws_sdk_signers-0.6.1.tar.gz", hash = "sha256:0677df0772233697dc550fa041808e1228efe7b8da32d6223c2f63e356219f22"},
+]
+
+[[package]]
 name = "awscrt"
 version = "0.32.2"
 description = "A common runtime for AWS Python projects"
 optional = false
 python-versions = ">=3.8"
-groups = ["dev"]
+groups = ["main", "dev"]
 files = [
     {file = "awscrt-0.32.2-cp310-cp310-macosx_10_15_universal2.whl", hash = "sha256:a9ed98e20ca6fcad8ef32e3c6779aaa3526a5ff3f0aa99d59e0deeff59640375"},
     {file = "awscrt-0.32.2-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:acb707df280079d21d20ad1735b38a80d4939133cbaecfc2e4927dd8fc0190bc"},
@@ -564,7 +601,7 @@ description = "The AWS SDK for Python"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"bedrock\""
+markers = "extra == \"bedrock\" or extra == \"bedrock-speech\""
 files = [
     {file = "boto3-1.43.40-py3-none-any.whl", hash = "sha256:5fa80de4b4b7bab383dd8c563e235d51fcc7df4502662af56f0a2472c3c15651"},
     {file = "boto3-1.43.40.tar.gz", hash = "sha256:a7108b9ce25b8f92d1ce96b9e35090794d5c58b219ff2f6a7a65c8986a4ed6f4"},
@@ -589,7 +626,6 @@ files = [
     {file = "botocore-1.43.40-py3-none-any.whl", hash = "sha256:0bc9d352267c9e48415c5d7bb61ff05c3f193eac2fc7e69cfd229a05fbab67d6"},
     {file = "botocore-1.43.40.tar.gz", hash = "sha256:2085a4314cfd2c8bc1d08ab8039f76c92e99278db0d2a0e2437010526d5d5d70"},
 ]
-markers = {main = "extra == \"bedrock\""}
 
 [package.dependencies]
 awscrt = {version = "0.32.2", optional = true, markers = "extra == \"crt\""}
@@ -629,10 +665,9 @@ files = [
 name = "cffi"
 version = "2.0.0"
 description = "Foreign Function Interface for Python calling C code."
-optional = true
+optional = false
 python-versions = ">=3.9"
-groups = ["main"]
-markers = "platform_python_implementation != \"PyPy\" and (extra == \"google-gemini\" or extra == \"azure-openai\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\")"
+groups = ["main", "dev"]
 files = [
     {file = "cffi-2.0.0-cp310-cp310-macosx_10_13_x86_64.whl", hash = "sha256:0cf2d91ecc3fcc0625c2c530fe004f82c110405f101548512cce44322fa8ac44"},
     {file = "cffi-2.0.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:f73b96c41e3b2adedc34a7356e64c8eb96e03a3782b535e043a986276ce12a49"},
@@ -719,6 +754,7 @@ files = [
     {file = "cffi-2.0.0-cp39-cp39-win_amd64.whl", hash = "sha256:b882b3df248017dba09d6b16defe9b5c407fe32fc7c65a9c69798e6175601be9"},
     {file = "cffi-2.0.0.tar.gz", hash = "sha256:44d1b5909021139fe36001ae048dbdde8214afa20200eda0f64c068cac5d5529"},
 ]
+markers = {main = "platform_python_implementation != \"PyPy\" and (extra == \"google-gemini\" or extra == \"azure-openai\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\")"}
 
 [package.dependencies]
 pycparser = {version = "*", markers = "implementation_name != \"PyPy\""}
@@ -1132,7 +1168,7 @@ description = "A list-like structure which implements collections.abc.MutableSeq
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"voyage\""
+markers = "python_version >= \"3.12\" and (extra == \"bedrock-speech\" or extra == \"voyage\") or extra == \"voyage\""
 files = [
     {file = "frozenlist-1.8.0-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:b37f6d31b3dcea7deb5e9696e529a6aa4a898adc33db82da12e4c60a7c4d2011"},
     {file = "frozenlist-1.8.0-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:ef2b7b394f208233e471abc541cc6991f907ffd47dc72584acee3147899d6565"},
@@ -1977,7 +2013,6 @@ files = [
     {file = "jmespath-1.0.1-py3-none-any.whl", hash = "sha256:02e2e4cc71b5bcab88332eebf907519190dd9e6e82107fa7f83b1003a6252980"},
     {file = "jmespath-1.0.1.tar.gz", hash = "sha256:90261b206d6defd58fdd5e85f478bf633a2901798906be2ad389150c5c60edbe"},
 ]
-markers = {main = "extra == \"bedrock\""}
 
 [[package]]
 name = "jsonpatch"
@@ -2329,7 +2364,7 @@ description = "multidict implementation"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"voyage\""
+markers = "python_version >= \"3.12\" and (extra == \"bedrock-speech\" or extra == \"voyage\") or extra == \"voyage\""
 files = [
     {file = "multidict-6.7.1-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:c93c3db7ea657dd4637d57e74ab73de31bccefe144d3d4ce370052035bc85fb5"},
     {file = "multidict-6.7.1-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:974e72a2474600827abaeda71af0c53d9ebbc3c2eb7da37b37d7829ae31232d8"},
@@ -3140,7 +3175,7 @@ description = "Accelerated property cache"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"voyage\""
+markers = "python_version >= \"3.12\" and (extra == \"bedrock-speech\" or extra == \"voyage\") or extra == \"voyage\""
 files = [
     {file = "propcache-0.5.2-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:d5a81be28596d6559f6131ef33e10200de6e17643b3c74ce03f9eb103be6ae8b"},
     {file = "propcache-0.5.2-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:29cbaac5ea0212663e6845e04b5e188d5a6ae6dd919810ac835bf1d3b42c3f4c"},
@@ -3338,14 +3373,14 @@ pyasn1 = ">=0.6.1,<0.7.0"
 name = "pycparser"
 version = "3.0"
 description = "C parser in Python"
-optional = true
+optional = false
 python-versions = ">=3.10"
-groups = ["main"]
-markers = "platform_python_implementation != \"PyPy\" and implementation_name != \"PyPy\" and (extra == \"google-gemini\" or extra == \"azure-openai\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\")"
+groups = ["main", "dev"]
 files = [
     {file = "pycparser-3.0-py3-none-any.whl", hash = "sha256:b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992"},
     {file = "pycparser-3.0.tar.gz", hash = "sha256:600f49d217304a5902ac3c37e1281c9fe94e4d0489de643a9504c5cdfdfc6b29"},
 ]
+markers = {main = "platform_python_implementation != \"PyPy\" and implementation_name != \"PyPy\" and (extra == \"google-gemini\" or extra == \"azure-openai\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\")", dev = "implementation_name != \"PyPy\""}
 
 [[package]]
 name = "pydantic"
@@ -3682,7 +3717,6 @@ files = [
     {file = "python-dateutil-2.9.0.post0.tar.gz", hash = "sha256:37dd54208da7e1cd875388217d5e00ebd4179249f90fb72437e91a35459a0ad3"},
     {file = "python_dateutil-2.9.0.post0-py2.py3-none-any.whl", hash = "sha256:a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427"},
 ]
-markers = {main = "extra == \"bedrock\""}
 
 [package.dependencies]
 six = ">=1.5"
@@ -4175,7 +4209,7 @@ description = "An Amazon S3 Transfer Manager"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"bedrock\""
+markers = "extra == \"bedrock\" or extra == \"bedrock-speech\""
 files = [
     {file = "s3transfer-0.19.0-py3-none-any.whl", hash = "sha256:777cc2415536f1debadb5c2ef7779275d0fc0fe0e042411cdd6caebeb2685262"},
     {file = "s3transfer-0.19.0.tar.gz", hash = "sha256:ce436931687addc4c1712d52d40b32f53e88315723f107ffa20ba82b05a0f685"},
@@ -4233,7 +4267,6 @@ files = [
     {file = "six-1.17.0-py2.py3-none-any.whl", hash = "sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"},
     {file = "six-1.17.0.tar.gz", hash = "sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81"},
 ]
-markers = {main = "extra == \"bedrock\""}
 
 [[package]]
 name = "smart-open"
@@ -4263,6 +4296,105 @@ webhdfs = ["requests"]
 zst = ["backports.zstd (>=1.0.0) ; python_version < \"3.14\""]
 
 [[package]]
+name = "smithy-aws-core"
+version = "0.17.0"
+description = "Core Smithy components for AWS services and protocols."
+optional = true
+python-versions = ">=3.12"
+groups = ["main"]
+markers = "python_version >= \"3.12\" and extra == \"bedrock-speech\""
+files = [
+    {file = "smithy_aws_core-0.17.0-py3-none-any.whl", hash = "sha256:cdf3175929a896cdbbd42a2fca3a094f82cf93137dfe3a2bcb502a481afcb5b6"},
+    {file = "smithy_aws_core-0.17.0.tar.gz", hash = "sha256:230faee5bc07dd8e05d21b48512b38f11837c735db28a772840f82bba1822e21"},
+]
+
+[package.dependencies]
+aws-sdk-signers = ">=0.6.0,<0.7.0"
+smithy-aws-event-stream = {version = ">=0.8.0,<0.9.0", optional = true, markers = "extra == \"eventstream\""}
+smithy-core = ">=0.14.0,<0.15.0"
+smithy-http = ">=0.11.0,<0.12.0"
+smithy-json = {version = ">=0.8.0,<0.9.0", optional = true, markers = "extra == \"json\""}
+
+[package.extras]
+checksums = ["smithy-aws-checksums (>=0.1.0,<0.2.0)"]
+eventstream = ["smithy-aws-event-stream (>=0.8.0,<0.9.0)"]
+json = ["smithy-json (>=0.8.0,<0.9.0)"]
+xml = ["smithy-xml (>=0.7.0,<0.8.0)"]
+
+[[package]]
+name = "smithy-aws-event-stream"
+version = "0.8.0"
+description = "Smithy components for Amazon Event Streams."
+optional = true
+python-versions = ">=3.12"
+groups = ["main"]
+markers = "python_version >= \"3.12\" and extra == \"bedrock-speech\""
+files = [
+    {file = "smithy_aws_event_stream-0.8.0-py3-none-any.whl", hash = "sha256:c0e2e2f8fa7138fdd05b18a1fb47ef7ff07f296a528e8a89c76c42ea88707f7d"},
+    {file = "smithy_aws_event_stream-0.8.0.tar.gz", hash = "sha256:fd4c91b4b5f441be796a26cb9b2139a81d5a35d4c2d0d0aee4593e890767b207"},
+]
+
+[package.dependencies]
+smithy-core = ">=0.14.0,<0.15.0"
+
+[[package]]
+name = "smithy-core"
+version = "0.14.0"
+description = "Core components for implementing Smithy tooling in Python."
+optional = true
+python-versions = ">=3.12"
+groups = ["main"]
+markers = "python_version >= \"3.12\" and extra == \"bedrock-speech\""
+files = [
+    {file = "smithy_core-0.14.0-py3-none-any.whl", hash = "sha256:5a358a5333e7f21959570b46e6ac0c2d3d1d2a87a5e2fdbb10b78aa930e20cb5"},
+    {file = "smithy_core-0.14.0.tar.gz", hash = "sha256:2f5415b3467468401a2d283ff48bb3607b1f434473886677c2b805a4be01eb55"},
+]
+
+[[package]]
+name = "smithy-http"
+version = "0.11.0"
+description = "HTTP components for Smithy tooling."
+optional = true
+python-versions = ">=3.12"
+groups = ["main"]
+markers = "python_version >= \"3.12\" and extra == \"bedrock-speech\""
+files = [
+    {file = "smithy_http-0.11.0-py3-none-any.whl", hash = "sha256:85e07b3f0d9da2727b5b409f84ab4d049ffc1dd862883a7778e910e320f9ba00"},
+    {file = "smithy_http-0.11.0.tar.gz", hash = "sha256:efeeacd3e85ecb0f68b6042d535efd80951e35e77d4d2854d0b4a6478c073f64"},
+]
+
+[package.dependencies]
+aiohttp = {version = ">=3.11.12,<4.0", optional = true, markers = "extra == \"aiohttp\""}
+awscrt = {version = ">=0.32.0,<0.33.0", optional = true, markers = "extra == \"awscrt\""}
+smithy-core = ">=0.14.0,<0.15.0"
+urllib3 = {version = ">=2.0,<3.0", optional = true, markers = "extra == \"urllib3\""}
+yarl = {version = ">=1.17.0", optional = true, markers = "extra == \"aiohttp\""}
+
+[package.extras]
+aiohttp = ["aiohttp (>=3.11.12,<4.0)", "yarl (>=1.17.0)"]
+awscrt = ["awscrt (>=0.32.0,<0.33.0)"]
+cbor = ["smithy-cbor (>=0.6.0,<0.7.0)"]
+eventstream = ["smithy-aws-event-stream (>=0.8.0,<0.9.0)"]
+json = ["smithy-json (>=0.8.0,<0.9.0)"]
+urllib3 = ["urllib3 (>=2.0,<3.0)"]
+
+[[package]]
+name = "smithy-json"
+version = "0.8.0"
+description = "JSON serialization and deserialization support for Smithy tooling."
+optional = true
+python-versions = ">=3.12"
+groups = ["main"]
+markers = "python_version >= \"3.12\" and extra == \"bedrock-speech\""
+files = [
+    {file = "smithy_json-0.8.0-py3-none-any.whl", hash = "sha256:404a1f04fe56389b0d3bd6589dfdf009e928cc088875b2b954d30cc7e28877ac"},
+    {file = "smithy_json-0.8.0.tar.gz", hash = "sha256:f0f9123fa0e3d166b7b11c57bfef9491a586057aaa1189e20082ed810affa34f"},
+]
+
+[package.dependencies]
+smithy-core = ">=0.14.0,<0.15.0"
+
+[[package]]
 name = "sniffio"
 version = "1.3.1"
 description = "Sniff out which async library your code is running under"
@@ -4274,6 +4406,28 @@ files = [
     {file = "sniffio-1.3.1-py3-none-any.whl", hash = "sha256:2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2"},
     {file = "sniffio-1.3.1.tar.gz", hash = "sha256:f4324edc670a0f49750a81b895f35c3adb843cca46f0530f79fc1babb23789dc"},
 ]
+
+[[package]]
+name = "sounddevice"
+version = "0.5.6"
+description = "Play and Record Sound with Python"
+optional = false
+python-versions = ">=3.7"
+groups = ["dev"]
+files = [
+    {file = "sounddevice-0.5.6-py3-none-any.whl", hash = "sha256:de099612311ad81e55d31ccbd83f43ea6bf4d87b48f9b6ea55a1fbcde0eee4e0"},
+    {file = "sounddevice-0.5.6-py3-none-macosx_10_6_x86_64.macosx_10_6_universal2.whl", hash = "sha256:e3aef00ad8b1d1740eb66d9a7671eab88a4d2b8fa4ab33498d742e63b65c309c"},
+    {file = "sounddevice-0.5.6-py3-none-win32.whl", hash = "sha256:b36b807eb02abd257198bf84b2af05e4fea199a9d2f0019014169c7136d45e9c"},
+    {file = "sounddevice-0.5.6-py3-none-win_amd64.whl", hash = "sha256:7f4162f514f007b0bf25a3ccfed3f1705bc2ec311888a90232729eec4f57a4f4"},
+    {file = "sounddevice-0.5.6-py3-none-win_arm64.whl", hash = "sha256:c8ae19173e5f27f8c12d4b5eee2dbfe542cee125d591e663e0fb4dfb75246d45"},
+    {file = "sounddevice-0.5.6.tar.gz", hash = "sha256:8ec9fbfde2e32f020b167e348f3ab3bac6625a5f15af524d790108ac7147a410"},
+]
+
+[package.dependencies]
+cffi = "*"
+
+[package.extras]
+numpy = ["numpy"]
 
 [[package]]
 name = "spacy"
@@ -4722,7 +4876,6 @@ files = [
     {file = "urllib3-2.4.0-py3-none-any.whl", hash = "sha256:4e16665048960a0900c702d4a66415956a584919c03361cac9f1df5c5dd7e813"},
     {file = "urllib3-2.4.0.tar.gz", hash = "sha256:414bc6535b787febd7567804cc015fee39daab8ad86268f1310a9250697de466"},
 ]
-markers = {main = "extra == \"azure-openai\" or extra == \"azure-tts\" or extra == \"voyage\" or extra == \"elevenlabs\" or extra == \"google-gemini\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\" or extra == \"bedrock\""}
 
 [package.extras]
 brotli = ["brotli (>=1.0.9) ; platform_python_implementation == \"CPython\"", "brotlicffi (>=0.8.0) ; platform_python_implementation != \"CPython\""]
@@ -5315,7 +5468,7 @@ description = "Yet another URL library"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"voyage\""
+markers = "python_version >= \"3.12\" and (extra == \"bedrock-speech\" or extra == \"voyage\") or extra == \"voyage\""
 files = [
     {file = "yarl-1.24.2-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:5249a113065c2b7a958bc699759e359cd61cfc81e3069662208f48f191b7ed12"},
     {file = "yarl-1.24.2-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:7f4425fa244fbf530b006d0c5f79ce920114cfff5b4f5f6056e669f8e160fdc0"},
@@ -5545,7 +5698,8 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 anthropic = ["anthropic"]
 azure-openai = ["azure-identity", "openai"]
 azure-tts = ["audioop-lts", "azure-cognitiveservices-speech", "pydub"]
-bedrock = ["boto3"]
+bedrock = ["boto3", "botocore"]
+bedrock-speech = ["aws-sdk-bedrock-runtime", "boto3", "botocore"]
 dev = ["black", "opentelemetry-sdk", "pytest", "pytest-asyncio", "ruff"]
 elevenlabs = ["audioop-lts", "elevenlabs", "pydub"]
 google-gemini = ["google-cloud-speech", "google-cloud-texttospeech", "google-genai"]
@@ -5563,4 +5717,4 @@ voyage = ["voyageai"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "ce4edc7b27fb0d06149f12465123307fd64b8572fb819eba00888a263f62fe07"
+content-hash = "90c119265b07894e280ec229c9b59fa949a15c886615372d6ec664e2d55e8c16"

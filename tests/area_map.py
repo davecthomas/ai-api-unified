@@ -47,6 +47,7 @@ AREAS: tuple[str, ...] = (
     "images",
     "videos",
     "voice",
+    "speech_to_speech",
 )
 
 # Test file basename -> areas it exercises. A file may carry several areas;
@@ -205,6 +206,14 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "videos",
     ),
     "test_bedrock_open_weight_models.py": ("completions", "engine_bedrock", "pricing"),
+    "test_speech_to_speech_base.py": (
+        "speech_to_speech",
+        "core",
+        "pricing",
+        "middleware",
+    ),
+    "test_speech_to_speech_nova_sonic.py": ("speech_to_speech", "engine_bedrock"),
+    "test_speech_to_speech_nonmock.py": ("speech_to_speech", "engine_bedrock"),
     "test_bedrock_claude_strict_schema.py": ("completions", "engine_bedrock"),
     "test_openai_compatible_completions.py": ("completions", "engine_openai"),
     "test_azure_openai_completions.py": ("completions", "engine_openai"),
@@ -442,6 +451,7 @@ LIST_SOURCE_AREA_RULES: list[tuple[str, tuple[str, ...] | str]] = [
     ("src/ai_api_unified/images/", ("images",)),
     ("src/ai_api_unified/videos/", ("videos",)),
     ("src/ai_api_unified/voice/", ("voice",)),
+    ("src/ai_api_unified/speech_to_speech/", ("speech_to_speech",)),
     ("src/ai_api_unified/middleware/", ("middleware",)),
     ("src/ai_api_unified/pricing/", ("pricing", "middleware", "completions")),
     # Load-bearing shared modules: run everything.

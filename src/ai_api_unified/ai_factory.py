@@ -32,7 +32,9 @@ from .ai_base import (
     AIBaseImages,
     AIBaseVideos,
 )
+from .speech_to_speech.ai_speech_to_speech_base import AIBaseSpeechToSpeech
 from .ai_provider_exceptions import (
+    AiModelDeniedError,
     AiProviderError,
     AiFallbackReason,
     AiProviderCapabilityUnsupportedError,
@@ -95,6 +97,7 @@ from .ai_provider_registry import (
     AI_PROVIDER_CAPABILITY_COMPLETIONS,
     AI_PROVIDER_CAPABILITY_EMBEDDINGS,
     AI_PROVIDER_CAPABILITY_IMAGES,
+    AI_PROVIDER_CAPABILITY_SPEECH_TO_SPEECH,
     AI_PROVIDER_CAPABILITY_VIDEOS,
     AI_PROVIDER_CAPABILITY_VOICE,
     TypeAiProviderCapability,
@@ -116,12 +119,14 @@ DICT_PROBE_ENGINE_BY_CAPABILITY_ENGINE: dict[str, str] = {
     "nova": "bedrock",
     "nova-canvas": "bedrock",
     "nova-reel": "bedrock",
+    "nova-sonic": "bedrock",
 }
 # The models.json setting an error names for each capability's model.
 DICT_MODEL_SETTING_BY_CAPABILITY: dict[str, str] = {
     "embeddings": "embeddings.model",
     "images": "images.model",
     "videos": "videos.model",
+    "speech_to_speech": "speech_to_speech.model",
 }
 
 DEFAULT_COMPLETIONS_ENGINE: str = ""
@@ -164,6 +169,8 @@ FROZENSET_BASE_URL_OVERRIDE_COMPLETIONS_ENGINES: frozenset[str] = frozenset(
     }
 )
 VIDEO_ENGINE_KEY: str = "VIDEO_ENGINE"
+SPEECH_TO_SPEECH_ENGINE_KEY: str = "SPEECH_TO_SPEECH_ENGINE"
+SPEECH_TO_SPEECH_MODEL_NAME_KEY: str = "SPEECH_TO_SPEECH_MODEL_NAME"
 
 
 # Settings a models document passed to a factory call answers in place of
@@ -184,6 +191,8 @@ FROZENSET_DOCUMENT_SETTINGS: frozenset[str] = frozenset(
         CLASSIFIER_ENGINE_KEY,
         CLASSIFIER_MODEL_NAME_KEY,
         "CLASSIFIER_THINKING",
+        SPEECH_TO_SPEECH_ENGINE_KEY,
+        SPEECH_TO_SPEECH_MODEL_NAME_KEY,
         AI_MODEL_CHECK_KEY,
         AI_MODEL_CHECK_TIMEOUT_SECONDS_KEY,
     }
@@ -499,6 +508,9 @@ class AIFactory:
         if str_capability == AI_PROVIDER_CAPABILITY_VIDEOS:
             # Normal return with legacy videos unsupported-engine error.
             return ValueError(f"Unsupported VIDEO engine: {str_engine!r}")
+        if str_capability == AI_PROVIDER_CAPABILITY_SPEECH_TO_SPEECH:
+            # Normal return with the speech-to-speech unsupported-engine error.
+            return ValueError(f"Unsupported SPEECH_TO_SPEECH engine: {str_engine!r}")
         # Normal return with generic unsupported engine error.
         return ValueError(str(exception))
 
@@ -948,15 +960,18 @@ class AIFactory:
             str_what: What the model is, for the message.
 
         Raises:
-            ValueError: The policy denies the model.
+            AiModelDeniedError: The policy denies the model (a ValueError).
         """
         str_reason: str | None = policy.denial_reason(str_engine, str_model)
         if str_reason is None:
             # Normal return: permitted.
             return None
-        raise ValueError(
+        raise AiModelDeniedError(
             f"The {str_what} {model_label(str_engine, str_model)} is {str_reason} "
-            "(models.json allow/deny)."
+            "(models.json allow/deny).",
+            engine=str_engine,
+            model=str_model,
+            reason=str_reason,
         )
 
     @staticmethod
@@ -2564,6 +2579,98 @@ class AIFactory:
         )
         # Normal return with configured video provider client.
         return video_client
+
+    @staticmethod
+    def get_ai_speech_to_speech_client(
+        model_name: str | None = None,
+        speech_to_speech_engine: str | None = None,
+        *,
+        config: AIModelsConfig | Mapping[str, Any] | str | None = None,
+        api_keys: Mapping[str, Any] | None = None,
+        credential_id: str | None = None,
+    ) -> AIBaseSpeechToSpeech:
+        """
+        Instantiates the configured speech-to-speech client, which opens
+        live spoken conversations with one model.
+
+        Args:
+            model_name: Optional model override; falls back to
+                `speech_to_speech.model` (SPEECH_TO_SPEECH_MODEL_NAME), then
+                the engine's default model.
+            speech_to_speech_engine: Optional engine override; falls back to
+                `speech_to_speech.engine` (SPEECH_TO_SPEECH_ENGINE). The one
+                engine today is `nova-sonic` (Amazon Nova Sonic on Bedrock).
+            config: Optional models document for this call alone.
+            api_keys: Optional provider keys for this call alone; requires
+                `credential_id`. A Bedrock engine takes the `aws` entry.
+            credential_id: Non-secret label for the keys.
+
+        Returns:
+            Concrete AIBaseSpeechToSpeech for the requested engine.
+
+        Raises:
+            ValueError: No engine is configured, or the engine is unknown.
+            AiModelDeniedError: models.json allow/deny refuses the model.
+            AiProviderDependencyUnavailableError: The engine's extra
+                (ai-api-unified[bedrock_speech]) is not installed.
+        """
+        credentials, env_settings, str_credential_id = AIFactory._resolve_call(
+            config, api_keys, credential_id
+        )
+        str_engine: str = AIFactory._resolve_required_engine(
+            env_settings=env_settings,
+            str_engine_key=SPEECH_TO_SPEECH_ENGINE_KEY,
+            str_engine_override=speech_to_speech_engine,
+        )
+        str_model_name: str | None = model_name
+        if str_model_name is None:
+            raw_model_name: str | None = env_settings.get_setting(
+                SPEECH_TO_SPEECH_MODEL_NAME_KEY, None
+            )
+            if raw_model_name is not None and raw_model_name.strip():
+                str_model_name = raw_model_name.strip()
+        AIFactory._require_allowed(
+            AIFactory._model_policy(env_settings),
+            str_engine,
+            str_model_name or "",
+            "speech-to-speech model",
+        )
+        try:
+            ai_provider_spec: AiProviderSpec = AIFactory._lookup_provider_spec(
+                AI_PROVIDER_CAPABILITY_SPEECH_TO_SPEECH,
+                str_engine,
+            )
+            class_client: type[AIBaseSpeechToSpeech] = load_ai_provider_class(
+                ai_provider_spec,
+                AIBaseSpeechToSpeech,
+            )
+            client: AIBaseSpeechToSpeech = class_client(
+                model=str_model_name,
+                **AIFactory._key_kwargs(
+                    credentials, str_engine, AI_PROVIDER_CAPABILITY_SPEECH_TO_SPEECH
+                ),
+            )
+        except AiProviderConfigurationError as exception:
+            raise AIFactory._construction_config_error(
+                exception, AI_PROVIDER_CAPABILITY_SPEECH_TO_SPEECH, str_engine
+            ) from exception
+        except AiProviderDependencyUnavailableError as exception:
+            _LOGGER.warning(str(exception))
+            raise
+        except AiProviderRuntimeError:
+            raise
+        AIFactory._finish_capability_client(
+            client,
+            env_settings=env_settings,
+            str_capability=AI_PROVIDER_CAPABILITY_SPEECH_TO_SPEECH,
+            str_engine=str_engine,
+            # Like images and videos: an engine's default model is not checked.
+            str_model=str_model_name or "",
+            credentials=credentials,
+            str_credential_id=str_credential_id,
+        )
+        # Normal return with the configured speech-to-speech client.
+        return client
 
     @staticmethod
     def get_ai_voice_client(

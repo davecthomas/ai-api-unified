@@ -17,6 +17,7 @@ place for all provider-capability factories.
 from __future__ import annotations
 
 import importlib
+import sys
 from types import ModuleType
 from typing import TypeVar, cast
 
@@ -113,6 +114,19 @@ def _build_dependency_message(
     str_missing_suffix: str = ""
     if str_missing_module_name:
         str_missing_suffix = f" Missing module: {str_missing_module_name}."
+    tuple_min_python: tuple[int, int] | None = ai_provider_spec.tuple_min_python
+    if tuple_min_python is not None and sys.version_info[:2] < tuple_min_python:
+        # The extra installs, but skips its SDK on this Python; reinstalling
+        # it would not help.
+        # Early return: the Python version is the blocker.
+        return (
+            f"AiProvider '{ai_provider_spec.str_engine}' for capability "
+            f"'{ai_provider_spec.str_capability}' needs Python "
+            f"{tuple_min_python[0]}.{tuple_min_python[1]} or later; this is "
+            f"Python {sys.version_info[0]}.{sys.version_info[1]}. Its extra "
+            f"'{ai_provider_spec.str_required_extra}' installs no SDK on older "
+            "versions."
+        )
     str_error_message: str = (
         f"AiProvider '{ai_provider_spec.str_engine}' for capability "
         f"'{ai_provider_spec.str_capability}' requires optional extra "
