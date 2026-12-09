@@ -1703,22 +1703,23 @@ async def talk(microphone, speaker):
 - A provider refusal (throttling, access denied, a bad voice) arrives from
   `events()` as `AiProviderRequestError`, not from `open_session`: Bedrock
   accepts the connection first.
+- When `events()` ends, `session.end_reason` says why: `client`,
+  `time_limit`, `idle`, `provider_closed`, or `error`.
 
 Amazon Nova Sonic runs in us-east-1, us-west-2, eu-north-1, and
 ap-northeast-1 (set `AWS_REGION`), with 16 voices in 10 locales (`tiffany`
 and `matthew` speak every language), tool use, typed input, and history.
 An account holds 20 sessions per Region at once. Nova ends a session
-itself in two cases, both raised from `events()` as `AiProviderRequestError`
-after the usage so far is recorded:
+itself in two cases. Neither is an error: `events()` ends normally, the usage
+is recorded, and `session.end_reason` says which:
 
-- At 8 minutes (`max_session_seconds`), with `ModelTimeoutException`
-  (status 408), even mid-conversation.
-- After about 5 minutes without user speech, with `ValidationException`
-  "Invalid input request" (status 400). Streaming silence does not keep a
-  session open.
+- `time_limit`: at 8 minutes (`max_session_seconds`), even mid-conversation.
+- `idle`: after about 5 minutes without user speech or typed input.
+  Streaming silence does not keep a session open.
 
-To end cleanly, close the session yourself a little before either limit,
-and open a new one (with `history`) to carry on. It costs $3.00 per 1M speech tokens in and $12.00 out, and
+To carry on past either, open a new session with `history`.
+`session.end_reason` is otherwise `client` (you closed it), `provider_closed`
+(the provider ended it for another reason), or `error` (`events()` raised). It costs $3.00 per 1M speech tokens in and $12.00 out, and
 $0.33 and $2.75 per 1M text tokens: about two cents a minute of conversation.
 The `bedrock_speech` extra needs Python 3.12 or later.
 

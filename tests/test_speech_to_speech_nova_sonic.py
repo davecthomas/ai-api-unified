@@ -34,6 +34,7 @@ from ai_api_unified.speech_to_speech.ai_bedrock_speech_to_speech import (  # noq
     AINovaSonicSpeechToSpeech,
     NovaSonicEventMapper,
     build_nova_sonic_setup_events,
+    classify_nova_sonic_session_end,
     map_nova_sonic_error,
 )
 
@@ -537,3 +538,88 @@ class TestSessionOverFakeStream:
 
         error, session = asyncio.run(scenario())
         assert error.status_code == 429 and session.closed
+        assert session.end_reason == "error"
+
+    @pytest.mark.parametrize(
+        ("str_name", "str_message", "float_open", "float_idle", "str_reason"),
+        [
+            ("ModelTimeoutException", "Model has timed out.", 481, 10, "time_limit"),
+            ("ValidationException", "Invalid input request, fix.", 290, 290, "idle"),
+        ],
+    )
+    def test_a_provider_limit_ends_the_session_cleanly(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        str_name: str,
+        str_message: str,
+        float_open: float,
+        float_idle: float,
+        str_reason: str,
+    ) -> None:
+        stream = FakeStream([])
+
+        async def limit_receive() -> Any:
+            raise _sdk_error(str_name, str_message)
+
+        stream._output.receive = limit_receive  # type: ignore[method-assign]
+        self._patch(monkeypatch, stream)
+
+        async def scenario() -> Any:
+            session = await AINovaSonicSpeechToSpeech(region="us-east-1").open_session()
+            # Age the session as if it had run that long.
+            session._float_started_monotonic -= float_open
+            session._float_last_user_activity_monotonic -= float_idle
+            async for _ in session.events():
+                pass
+            return session
+
+        session = asyncio.run(scenario())
+        assert session.closed and session._bool_recorded
+        assert session.end_reason == str_reason
+
+    def test_a_client_close_reports_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stream = FakeStream([])
+        self._patch(monkeypatch, stream)
+
+        async def scenario() -> Any:
+            session = await AINovaSonicSpeechToSpeech(region="us-east-1").open_session()
+            await session.close()
+            return session
+
+        assert asyncio.run(scenario()).end_reason == "client"
+
+
+class TestSessionEndClassification:
+    @pytest.mark.parametrize(
+        ("str_name", "str_message", "float_open", "float_idle", "expected"),
+        [
+            # Nova's two limits.
+            ("ModelTimeoutException", "timed out", 480.6, 5, "time_limit"),
+            ("ValidationException", "Invalid input request", 290, 290, "idle"),
+            # A timeout well before the cap is a real failure.
+            ("ModelTimeoutException", "timed out", 60, 5, None),
+            # A validation error soon after input is the caller's to fix.
+            ("ValidationException", "Invalid input request", 290, 20, None),
+            ("ValidationException", "Received invalid id: 'x'.", 290, 290, None),
+            ("ThrottlingException", "slow down", 480, 480, None),
+        ],
+    )
+    def test_classifies_only_nova_limits(
+        self,
+        str_name: str,
+        str_message: str,
+        float_open: float,
+        float_idle: float,
+        expected: str | None,
+    ) -> None:
+        assert (
+            classify_nova_sonic_session_end(
+                _sdk_error(str_name, str_message),
+                float_seconds_open=float_open,
+                float_seconds_since_user_activity=float_idle,
+                int_max_session_seconds=480,
+            )
+            == expected
+        )

@@ -45,6 +45,8 @@ from ..pricing.model_pricing import AIModelPricing
 from ..pricing.pricing_registry import PROVIDER_BEDROCK, get_model_pricing
 from .ai_speech_to_speech_base import (
     CLOSE_DRAIN_SECONDS,
+    SESSION_END_IDLE,
+    SESSION_END_TIME_LIMIT,
     AIBaseSpeechToSpeech,
     AISpeechAudioOutputEvent,
     AISpeechEvent,
@@ -196,6 +198,58 @@ def map_nova_sonic_error(exception: BaseException) -> AiProviderRequestError:
         fallback_reason=reason,
         account_wide=False if str_name == "AccessDeniedException" else None,
     )
+
+
+# Nova ends a session itself in two measured ways (2026-12-09, live):
+# ModelTimeoutException at its 480 s cap, and ValidationException "Invalid
+# input request" about 290 s after the last user speech. A real validation
+# failure (a bad voice or event) arrives within seconds of opening, so the
+# idle threshold keeps the two apart.
+NOVA_SONIC_TIME_LIMIT_MARGIN_SECONDS: float = 30.0
+NOVA_SONIC_IDLE_MIN_SECONDS: float = 240.0
+NOVA_SONIC_IDLE_MESSAGE: str = "invalid input request"
+
+
+def classify_nova_sonic_session_end(
+    exception: BaseException,
+    *,
+    float_seconds_open: float,
+    float_seconds_since_user_activity: float,
+    int_max_session_seconds: int | None,
+) -> str | None:
+    """
+    Tells Nova's own session limits apart from real failures.
+
+    Args:
+        exception: What the stream raised.
+        float_seconds_open: How long the session has been open.
+        float_seconds_since_user_activity: Time since the user last spoke
+            or typed.
+        int_max_session_seconds: The model's session length cap.
+
+    Returns:
+        SESSION_END_TIME_LIMIT or SESSION_END_IDLE when the error is one of
+        Nova's limits, or None for a real failure.
+    """
+    str_name: str = type(exception).__name__
+    str_message: str = str(getattr(exception, "message", None) or exception).lower()
+    if (
+        str_name == "ModelTimeoutException"
+        and int_max_session_seconds is not None
+        and float_seconds_open
+        >= int_max_session_seconds - NOVA_SONIC_TIME_LIMIT_MARGIN_SECONDS
+    ):
+        # Early return: the session reached Nova's length cap.
+        return SESSION_END_TIME_LIMIT
+    if (
+        str_name == "ValidationException"
+        and NOVA_SONIC_IDLE_MESSAGE in str_message
+        and float_seconds_since_user_activity >= NOVA_SONIC_IDLE_MIN_SECONDS
+    ):
+        # Early return: Nova ended a session with no recent user input.
+        return SESSION_END_IDLE
+    # Normal return: a real failure.
+    return None
 
 
 def build_nova_sonic_setup_events(
@@ -710,6 +764,21 @@ class AINovaSonicSession(AISpeechToSpeechSession):
                 # Early return: the stream was closed on purpose.
                 return
             self._bool_stream_failed = True
+            str_limit: str | None = classify_nova_sonic_session_end(
+                exception,
+                float_seconds_open=self.duration_seconds,
+                float_seconds_since_user_activity=self.seconds_since_user_activity,
+                int_max_session_seconds=self._client.capabilities.max_session_seconds,
+            )
+            if str_limit is not None:
+                _LOGGER.info(
+                    "nova sonic session %s ended at the provider's %s limit",
+                    self.session_id,
+                    str_limit,
+                )
+                self._set_end_reason(str_limit)  # type: ignore[arg-type]
+                # Early return: a provider limit is a clean end, not an error.
+                return
             raise map_nova_sonic_error(exception) from exception
 
     async def _close_provider(self) -> None:

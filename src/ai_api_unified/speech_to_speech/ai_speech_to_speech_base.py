@@ -65,8 +65,18 @@ CLOSE_DRAIN_SECONDS: float = 5.0
 PCM_SAMPLE_WIDTH_BYTES: int = 2
 PCM_CHANNEL_COUNT: int = 1
 
+# Why a session ended (`AISpeechToSpeechSession.end_reason`).
+SESSION_END_CLIENT: str = "client"  # the caller closed it
+SESSION_END_TIME_LIMIT: str = "time_limit"  # the provider's session length cap
+SESSION_END_IDLE: str = "idle"  # the provider's limit on time without user input
+SESSION_END_PROVIDER_CLOSED: str = "provider_closed"  # any other clean provider end
+SESSION_END_ERROR: str = "error"  # events() raised
+
 TypeSpeechRole = Literal["user", "assistant"]
 TypeTurnDetectionSensitivity = Literal["high", "medium", "low"]
+TypeSessionEndReason = Literal[
+    "client", "time_limit", "idle", "provider_closed", "error"
+]
 
 
 class AISpeechAudioFormat(BaseModel):
@@ -330,9 +340,8 @@ class AISpeechToSpeechCapabilities(BaseModel):
             top_p.
         supports_history: Sessions may start from earlier exchanges.
         max_session_seconds: Longest one session's connection stays open,
-            or None for no stated limit. The provider ends the session at
-            this limit with an error from `events()`; close it yourself a
-            little earlier to end cleanly.
+            or None for no stated limit. At this limit the provider ends the
+            session and `end_reason` is `time_limit`.
         max_concurrent_sessions: Sessions one account may hold open at once
             per region, or None when not stated.
         regions: Regions that serve the model, when the provider limits them.
@@ -449,6 +458,9 @@ class AISpeechToSpeechSession(ABC):
         self._int_interruptions: int = 0
         self._bool_reading: bool = False
         self._event_reader_done: asyncio.Event = asyncio.Event()
+        self._str_end_reason: TypeSessionEndReason | None = None
+        # Opening counts as user activity; speech and typed input reset it.
+        self._float_last_user_activity_monotonic: float = time.monotonic()
         # True while events() is parked at a yield, so the caller's loop body
         # holds control and may itself be what calls (or awaits) close().
         self._bool_reader_at_yield: bool = False
@@ -506,6 +518,31 @@ class AISpeechToSpeechSession(ABC):
         return self._usage
 
     @property
+    def end_reason(self) -> TypeSessionEndReason | None:
+        """
+        Why the session ended, or None while it is open:
+
+        - `client`: the caller closed it.
+        - `time_limit`: the provider's session length cap
+          (`capabilities.max_session_seconds`).
+        - `idle`: the provider ended it after too long without user speech
+          or typed input.
+        - `provider_closed`: the provider ended it cleanly for another reason.
+        - `error`: `events()` raised.
+
+        A `time_limit` or `idle` end is not an error: `events()` ends
+        normally and the usage is recorded.
+        """
+        # Normal return with the reason.
+        return self._str_end_reason
+
+    @property
+    def seconds_since_user_activity(self) -> float:
+        """Seconds since the user last spoke or typed, or since opening."""
+        # Normal return with the idle time.
+        return time.monotonic() - self._float_last_user_activity_monotonic
+
+    @property
     def duration_seconds(self) -> float:
         """Seconds from opening to closing, or to now while open."""
         float_end: float = (
@@ -556,6 +593,7 @@ class AISpeechToSpeechSession(ABC):
                 f"{self._client.model} does not accept text input in a session."
             )
         await self._send_text_provider(text)
+        self._float_last_user_activity_monotonic = time.monotonic()
 
     async def send_tool_result(
         self,
@@ -611,6 +649,7 @@ class AISpeechToSpeechSession(ABC):
                     self._bool_reader_at_yield = False
         except Exception:
             # The stream failed: stop waiting on this reader, then close.
+            self._set_end_reason(SESSION_END_ERROR)
             self._event_reader_done.set()
             await self._end_after_reader()
             raise
@@ -619,8 +658,9 @@ class AISpeechToSpeechSession(ABC):
             if self._bool_close_deferred:
                 # close() ran inside this loop and the caller left it early.
                 await self._finish_deferred_close()
-        # The stream ended: after close(), or the provider ended the
-        # conversation (for example at its time limit).
+        # The stream ended: after close(), at a provider limit the engine
+        # classified, or the provider ended the conversation on its own.
+        self._set_end_reason(SESSION_END_PROVIDER_CLOSED)
         await self._end_after_reader()
 
     async def close(self) -> None:
@@ -642,6 +682,7 @@ class AISpeechToSpeechSession(ABC):
                 # Early return: already closed.
                 return None
             self._bool_closed = True
+            self._set_end_reason(SESSION_END_CLIENT)
             if self._is_reader_parked():
                 self._bool_close_deferred = True
                 try:
@@ -684,6 +725,11 @@ class AISpeechToSpeechSession(ABC):
             raise AISpeechToSpeechSessionClosedError(
                 f"Speech-to-speech session {self.session_id} is closed."
             )
+
+    def _set_end_reason(self, str_reason: TypeSessionEndReason) -> None:
+        """Records why the session ended; the first reason recorded wins."""
+        if self._str_end_reason is None:
+            self._str_end_reason = str_reason
 
     def _is_reader_parked(self) -> bool:
         """
@@ -758,6 +804,10 @@ class AISpeechToSpeechSession(ABC):
             self._int_tool_calls += 1
         elif isinstance(event, AISpeechInterruptedEvent):
             self._int_interruptions += 1
+        elif isinstance(
+            event, (AISpeechUserSpeechStartedEvent, AISpeechUserSpeechEndedEvent)
+        ) or (isinstance(event, AISpeechTranscriptEvent) and event.role == "user"):
+            self._float_last_user_activity_monotonic = time.monotonic()
         # Normal return with the event unchanged.
         return event
 
@@ -836,7 +886,7 @@ class AISpeechToSpeechSession(ABC):
             provider_prompt_tokens=usage.input_tokens,
             provider_completion_tokens=usage.output_tokens,
             provider_total_tokens=usage.input_tokens + usage.output_tokens,
-            finish_reason=None,
+            finish_reason=self._str_end_reason,
             dict_metadata={
                 "input_speech_tokens": usage.input_speech_tokens,
                 "input_text_tokens": usage.input_text_tokens,
@@ -1021,5 +1071,11 @@ __all__ = [
     "AISpeechUserSpeechStartedEvent",
     "AISpeechVoice",
     "CAPABILITY_SPEECH_TO_SPEECH",
+    "SESSION_END_CLIENT",
+    "SESSION_END_ERROR",
+    "SESSION_END_IDLE",
+    "SESSION_END_PROVIDER_CLOSED",
+    "SESSION_END_TIME_LIMIT",
+    "TypeSessionEndReason",
     "compute_speech_to_speech_cost",
 ]

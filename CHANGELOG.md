@@ -15,6 +15,9 @@ version lives in `pyproject.toml` (see the README release section).
   (`send_text`), and tool results, and yields audio, transcripts, barge-in,
   tool calls, turn ends, and usage from `events()`. Closing it reports one
   observability event and one cost line for the session.
+  `session.end_reason` says why it ended (`client`, `time_limit`, `idle`,
+  `provider_closed`, `error`). A provider's own session limits end
+  `events()` normally rather than raising.
 - The `nova-sonic` engine: Amazon Nova 2.5 Sonic (`amazon.nova-2-5-sonic`,
   default) and Nova 2 Sonic (`amazon.nova-2-sonic-v1:0`) on Bedrock, through
   the new `bedrock_speech` extra (AWS's async Bedrock SDK, Python 3.12+).

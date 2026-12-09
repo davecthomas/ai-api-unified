@@ -38,6 +38,7 @@ from ai_api_unified.speech_to_speech import (
     AISpeechTranscriptEvent,
     AISpeechUsage,
     AISpeechUsageEvent,
+    AISpeechUserSpeechStartedEvent,
     AISpeechVoice,
     compute_speech_to_speech_cost,
 )
@@ -381,6 +382,41 @@ class TestSession:
 
         session = _run(scenario())
         assert session.closed and session._bool_recorded
+
+    def test_end_reasons(self) -> None:
+        async def scenario() -> tuple[Any, Any, Any]:
+            session_open = await FakeSpeechClient().open_session()
+            assert session_open.end_reason is None
+            # The provider ends the stream on its own.
+            await _collect(session_open)
+            session_client = await FakeSpeechClient().open_session()
+            await session_client.close()
+            return session_open, session_client, None
+
+        session_provider, session_client, _ = _run(scenario())
+        assert session_provider.end_reason == "provider_closed"
+        assert session_client.end_reason == "client"
+
+    def test_user_speech_and_typing_reset_the_idle_clock(self) -> None:
+        async def scenario() -> list[bool]:
+            session = await FakeSpeechClient().open_session()
+            assert isinstance(session, FakeSession)
+            list_reset: list[bool] = []
+            session._float_last_user_activity_monotonic -= 100
+            await session.send_text("hello")
+            list_reset.append(session.seconds_since_user_activity < 5)
+            session._float_last_user_activity_monotonic -= 100
+            session._apply_event(AISpeechUserSpeechStartedEvent())
+            list_reset.append(session.seconds_since_user_activity < 5)
+            session._float_last_user_activity_monotonic -= 100
+            session._apply_event(
+                AISpeechTranscriptEvent(role="assistant", text="hi", final=True)
+            )
+            list_reset.append(session.seconds_since_user_activity < 5)
+            await session.close()
+            return list_reset
+
+        assert _run(scenario()) == [True, True, False]
 
     def test_events_can_only_be_read_once(self) -> None:
         async def scenario() -> None:

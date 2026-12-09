@@ -10,6 +10,12 @@ from __future__ import annotations
 
 from .ai_speech_to_speech_base import (
     CAPABILITY_SPEECH_TO_SPEECH,
+    SESSION_END_CLIENT,
+    SESSION_END_ERROR,
+    SESSION_END_IDLE,
+    SESSION_END_PROVIDER_CLOSED,
+    SESSION_END_TIME_LIMIT,
+    TypeSessionEndReason,
     AIBaseSpeechToSpeech,
     AISpeechAudioFormat,
     AISpeechAudioOutputEvent,
@@ -51,5 +57,11 @@ __all__: list[str] = [
     "AISpeechUserSpeechStartedEvent",
     "AISpeechVoice",
     "CAPABILITY_SPEECH_TO_SPEECH",
+    "SESSION_END_CLIENT",
+    "SESSION_END_ERROR",
+    "SESSION_END_IDLE",
+    "SESSION_END_PROVIDER_CLOSED",
+    "SESSION_END_TIME_LIMIT",
+    "TypeSessionEndReason",
     "compute_speech_to_speech_cost",
 ]
