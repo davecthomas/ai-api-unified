@@ -1,4 +1,4 @@
-# ai-api-unified 4.8.0
+# ai-api-unified 4.9.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -66,7 +66,7 @@ models is a configuration change: set the capability's engine and model in
 | Video | Amazon Bedrock: Nova Reel | `nova-reel`, `bedrock`, `nova` | `amazon.nova-reel-v1:1` (default) |
 | Video | OpenAI | `openai` | none: `sora-2` and `sora-2-pro` retired 2026-09-24 |
 | Text to speech | OpenAI | `openai` | `tts-1-hd` (default), `tts-1`, `gpt-4o-mini-tts` |
-| Text to speech | Google | `google` | `gemini-2.5-pro-tts` (default), `gemini-2.5-flash-tts`, `gemini-3.1-flash-tts-preview` |
+| Text to speech | Google | `google` | `gemini-3.8-flash-tts` (default), `gemini-3.8-flash-lite-tts`, `gemini-2.5-pro-tts` ⚠ until 2027-06-15, `gemini-2.5-flash-tts` ⚠ until 2027-06-15, `gemini-3.1-flash-tts-preview` ⚠ until 2027-02-28 |
 | Text to speech | ElevenLabs | `elevenlabs` | `eleven_multilingual_v2` (default), `eleven_v3`, `eleven_flash_v2_5` |
 | Text to speech | Microsoft Azure | `azure` | `neural`, `neural_hd`, `openai_neural`, `openai_hd` voice families |
 | Speech to text | OpenAI | `openai` | `gpt-transcribe` |
@@ -129,7 +129,7 @@ Default model guidance in the checked-in OSS env files:
 - Google embeddings: `gemini-embedding-001` (text-only) or `gemini-embedding-2` (multimodal)
 - Google images: `gemini-nano-banana-2.1`
 - Google videos: `veo-3.1-lite-generate-preview`
-- Google voice: `gemini-2.5-pro-tts`
+- Google voice: `gemini-3.8-flash-tts`
 
 ## Installation
 
@@ -235,7 +235,7 @@ GOOGLE_GEMINI_API_KEY=...
   "embeddings":  {"engine": "google-gemini", "model": "gemini-embedding-001"},
   "images":      {"engine": "google-gemini", "model": "gemini-nano-banana-2.1"},
   "videos":      {"engine": "google-gemini", "model": "veo-3.1-lite-generate-preview"},
-  "voice":       {"engine": "google", "tts_model": "gemini-2.5-pro-tts"}
+  "voice":       {"engine": "google", "tts_model": "gemini-3.8-flash-tts"}
 }
 ```
 
@@ -2817,7 +2817,7 @@ the value may also be inline JSON).
   "embeddings":  {"engine": "google-gemini", "model": "gemini-embedding-001"},
   "images":      {"engine": "google-gemini", "model": "gemini-nano-banana-2.1"},
   "videos":      {"engine": "google-gemini", "model": "veo-3.1-lite-generate-preview"},
-  "voice":       {"engine": "google", "tts_model": "gemini-2.5-pro-tts", "language": "en-US"}
+  "voice":       {"engine": "google", "tts_model": "gemini-3.8-flash-tts", "language": "en-US"}
 }
 ```
 
@@ -3200,11 +3200,12 @@ work in only one client:
 | --- | :---: | :---: | --- |
 | Completions (incl. streaming) | ✅ | ✅ | |
 | Text embeddings | ✅ | ✅ | |
-| Image generation (Gemini image models) | ✅ | ✅ | `person_generation` is sent only in Vertex mode |
-| Multimodal (media) embeddings | ✅ | ❌ | the SDK sends only text parts to the Vertex embedding endpoint, so the library raises `NotImplementedError` when media is attached in Vertex mode |
+| Image generation (Gemini image models) | ✅ | ✅ | the library sends `person_generation` only in Vertex mode |
+| Multimodal (media) embeddings | ✅ | ❌ | the SDK sends only text parts to the Vertex embedding endpoint, so the library raises `NotImplementedError` when a call attaches media in Vertex mode |
 | Text-to-video with local download | ✅ | ❌ | downloaded via the Files API (`client.files.download`), which the SDK supports only in the Developer client; under Vertex set `download_outputs=False` to receive a remote `gs://` URI instead |
 | `source_video` (video continuation) | ❌ | ✅ | the library raises `NotImplementedError` in `api_key` mode; this path requires Vertex |
-| Voice (Gemini TTS / STT) | ⚠️ | ✅ | the library wires API keys into the Cloud TTS/STT clients. Google may reject a key not enabled for those APIs, so `service_account` is the reliable mode |
+| Text to speech on the Gemini 3.8 TTS models | ✅ | ✅ | the library calls the Gemini API (`google-genai`). The model takes the prompt of `text_to_voice_with_emotion_prompt` as a speech style and does not read it aloud |
+| Text to speech on the older Gemini TTS models, and speech to text | ⚠️ | ✅ | the library wires API keys into the Cloud TTS/STT clients. Google may reject a key not enabled for those APIs, so `service_account` is the reliable mode |
 
 Pick the mode for what you need: multimodal-media embeddings and
 text-to-video-with-download require `api_key`, and `source_video` requires
@@ -3212,7 +3213,6 @@ text-to-video-with-download require `api_key`, and `source_video` requires
 between runs or constructing two clients. For a single call, `get_client(...,
 use_api_key=True)` on the shared Google base forces the Developer client
 without changing the environment.
-
 #### Azure TTS
 
 Required:

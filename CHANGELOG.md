@@ -4,6 +4,40 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.9.0
+
+### Added
+
+- The Google voice engine speaks `gemini-3.8-flash-tts` and
+  `gemini-3.8-flash-lite-tts`. Cloud Text-to-Speech refuses these models,
+  so the library calls the Gemini API through `google-genai`, with an API
+  key or a service account. `text_to_voice_with_emotion_prompt` sends the
+  prompt as the text's speech style, which the model follows and does not
+  read aloud. The `google_gemini` extra needs `google-genai` 2.25.0 or
+  later for that field.
+
+### Changed
+
+- `gemini-3.8-flash-tts` is the default Google text-to-speech model; it
+  was `gemini-2.5-pro-tts`.
+
+### Deprecated
+
+- Google Cloud retires `gemini-2.5-pro-tts` and `gemini-2.5-flash-tts` on
+  2027-06-15 and `gemini-3.1-flash-tts-preview` on 2027-02-28. New and
+  inactive projects lose access on 2027-01-28. The library marks all three
+  deprecated with `gemini-3.8-flash-tts` as the replacement, so selecting
+  one warns, and `"strict_deprecations": true` refuses it. The check also
+  runs at synthesis, so a model selected after construction is covered.
+  They keep working through Cloud Text-to-Speech until Google's dates.
+
+### Fixed
+
+- The `wav_linear16_24000` voice format produces 24 kHz audio; it produced
+  48 kHz.
+- Voice audio conversion resamples from the audio's own rate, so audio a
+  model returns at 24 kHz reaches the requested format at the right speed.
+
 ## 4.8.0
 
 ### Added

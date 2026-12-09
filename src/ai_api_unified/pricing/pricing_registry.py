@@ -1245,6 +1245,32 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             sunset=date(2026, 6, 30),
             replacement="veo-3.1-generate-preview",
         ),
+        # ── Google text-to-speech (Google's notice of 2026-12-09 retires the
+        # older Gemini TTS models; new and inactive projects lose access on
+        # 2027-01-28) ────────────────────────────────────────────────────────
+        _info(PROVIDER_GOOGLE, "gemini-3.8-flash-tts"),
+        _info(PROVIDER_GOOGLE, "gemini-3.8-flash-lite-tts"),
+        _info(
+            PROVIDER_GOOGLE,
+            "gemini-2.5-pro-tts",
+            status=ModelLifecycleStatus.DEPRECATED,
+            sunset=date(2027, 6, 15),
+            replacement="gemini-3.8-flash-tts",
+        ),
+        _info(
+            PROVIDER_GOOGLE,
+            "gemini-2.5-flash-tts",
+            status=ModelLifecycleStatus.DEPRECATED,
+            sunset=date(2027, 6, 15),
+            replacement="gemini-3.8-flash-tts",
+        ),
+        _info(
+            PROVIDER_GOOGLE,
+            "gemini-3.1-flash-tts-preview",
+            status=ModelLifecycleStatus.DEPRECATED,
+            sunset=date(2027, 2, 28),
+            replacement="gemini-3.8-flash-tts",
+        ),
         # ── Bedrock completions (the engine reports cacheWriteInputTokens for
         # every model here, so each carries either an explicit write rate or a
         # note recording why it is unrated; unrated writes bill at base input,

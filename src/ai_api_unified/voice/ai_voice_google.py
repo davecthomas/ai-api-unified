@@ -1,6 +1,11 @@
 # src/ai_api_unified/voice/ai_voice_google.py
-"""Google Cloud Text-to-Speech speech synthesis implementation.
-This module uses the Google Cloud Text-to-Speech API for text-to-speech synthesis.
+"""Google Gemini text-to-speech.
+Gemini 3.8 TTS models (the default, gemini-3.8-flash-tts, and
+gemini-3.8-flash-lite-tts) synthesize through the Gemini API with
+google-genai: the Gemini Developer API with an API key, or Agent Platform
+(Vertex AI) with a service account. The older Gemini TTS models, which
+Google retires in 2027, synthesize through the Google Cloud Text-to-Speech
+API.
 Authentication defaults to ``GOOGLE_AUTH_METHOD=api_key`` using
 ``GOOGLE_GEMINI_API_KEY``. Service-account / ADC flows remain available by
 setting ``GOOGLE_AUTH_METHOD=service_account``; the key file named by
@@ -15,15 +20,22 @@ from __future__ import annotations
 
 from io import BytesIO
 import logging
+import re
 import time
+import wave
 from typing import Any, ClassVar
 
 from google.api_core import exceptions as gexc
 from google.api_core.client_options import ClientOptions
 from google.cloud import speech_v1p1beta1 as speech
 from google.cloud import texttospeech
+from google.genai import types as genai_types
 from pydantic import PrivateAttr
 from ai_api_unified.ai_google_base import AIGoogleBase
+from ai_api_unified.pricing.pricing_registry import (
+    PROVIDER_GOOGLE,
+    enforce_model_lifecycle,
+)
 from ai_api_unified.util._lazy_pydub import (
     AudioSegment,
     get_CouldntDecodeError,
@@ -58,8 +70,17 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
     _STATIC_LATENCY_SECONDS: ClassVar[float] = 0.13
     _SMOOTHING_RATIO: ClassVar[float] = 0.75
 
-    DEFAULT_TTS_MODEL: ClassVar[str] = "gemini-2.5-pro-tts"
-    FALLBACK_TTS_MODEL: ClassVar[str] = "gemini-2.5-flash-tts"
+    DEFAULT_TTS_MODEL: ClassVar[str] = "gemini-3.8-flash-tts"
+    FALLBACK_TTS_MODEL: ClassVar[str] = "gemini-3.8-flash-lite-tts"
+    # Models the Gemini API serves through generate_content; Cloud
+    # Text-to-Speech refuses them.
+    TUPLE_GENERATE_CONTENT_TTS_MODELS: ClassVar[tuple[str, ...]] = (
+        "gemini-3.8-flash-tts",
+        "gemini-3.8-flash-lite-tts",
+    )
+    # The Gemini API's audio when its MIME type names no rate.
+    GEMINI_API_TTS_SAMPLE_RATE_HZ: ClassVar[int] = 24_000
+    _WAV_LINEAR16_24K_SAMPLE_RATE_HZ: ClassVar[int] = 24_000
     LIST_IDENTIFYING_GEMINI_TTS_MODELS: ClassVar[list[str]] = ["gemini", "tts"]
     STT_MAX_SYNC_REQUEST_BYTES: ClassVar[int] = 10 * 1024 * 1024
     STT_DEFAULT_CHUNK_LENGTH_MS: ClassVar[int] = 30_000
@@ -67,21 +88,36 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
 
     _MODEL_DEFINITIONS: ClassVar[list[dict[str, str]]] = [
         {
+            "name": "gemini-3.8-flash-tts",
+            "display_name": "Gemini 3.8 Flash TTS",
+            "description": "Gemini speech with instruction prompts.",
+            "is_default": True,
+        },
+        {
+            "name": "gemini-3.8-flash-lite-tts",
+            "display_name": "Gemini 3.8 Flash-Lite TTS",
+            "description": "Lower-cost Gemini speech with instruction prompts.",
+            "is_default": False,
+        },
+        {
             "name": "gemini-2.5-pro-tts",
             "display_name": "Gemini 2.5 Pro TTS",
-            "description": "High fidelity Gemini speech with instruction prompts.",
-            "is_default": True,
+            "description": "Deprecated: Google retires it on 2027-06-15. Use "
+            "gemini-3.8-flash-tts.",
+            "is_default": False,
         },
         {
             "name": "gemini-2.5-flash-tts",
             "display_name": "Gemini 2.5 Flash TTS",
-            "description": "Cost-optimized Gemini speech with instruction prompts.",
+            "description": "Deprecated: Google retires it on 2027-06-15. Use "
+            "gemini-3.8-flash-tts.",
             "is_default": False,
         },
         {
             "name": "gemini-3.1-flash-tts-preview",
             "display_name": "Gemini 3.1 Flash TTS (Preview)",
-            "description": "Newest Cloud TTS Gemini speech model; preview status.",
+            "description": "Deprecated: Google retires it on 2027-02-28. Use "
+            "gemini-3.8-flash-tts.",
             "is_default": False,
         },
     ]
@@ -92,6 +128,9 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
     _DEFAULT_SPEAKING_RATE: ClassVar[float] = 1.0
 
     _tts_client: texttospeech.TextToSpeechClient | None = PrivateAttr(default=None)
+    # The google-genai client for the Gemini 3.8 TTS models, built at their
+    # first synthesis.
+    _genai_tts_client: Any = PrivateAttr(default=None)
     _env: EnvSettings | None = PrivateAttr(default=None)
     # A per-call key, which forces API-key auth for this client alone.
     _api_key: str | None = PrivateAttr(default=None)
@@ -134,6 +173,8 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                 self.DEFAULT_TTS_MODEL,
             )
             resolved_model = self.DEFAULT_TTS_MODEL
+        # A deprecated model logs its retirement date and replacement.
+        enforce_model_lifecycle(PROVIDER_GOOGLE, resolved_model)
         self.default_model_id: str = resolved_model
 
         self.list_output_formats: list[AudioFormat] = self._build_output_formats()
@@ -240,7 +281,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                 key="wav_linear16_24000",
                 description="WAV (Linear16 - 24 kHz)",
                 file_extension=".wav",
-                sample_rate_hz=self._RAW_SAMPLE_RATE_HZ,
+                sample_rate_hz=self._WAV_LINEAR16_24K_SAMPLE_RATE_HZ,
             ),
             AudioFormat(
                 key="mulaw_8000",
@@ -583,6 +624,9 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         model_name: str = (
             self.selected_model.name if self.selected_model else self.default_model_id
         )
+        # The model used here may have been selected after construction, so
+        # its lifecycle is checked before any provider call.
+        enforce_model_lifecycle(PROVIDER_GOOGLE, model_name)
 
         def _generate_audio() -> bytes:
             """
@@ -594,6 +638,21 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             Returns:
                 Raw provider audio bytes before caller-facing format conversion.
             """
+            if model_name in self.TUPLE_GENERATE_CONTENT_TTS_MODELS:
+                _LOGGER.debug(
+                    "Gemini API TTS request dispatched: model=%s voice=%s prompt_char_count=%s emotion_prompt_char_count=%s",
+                    model_name,
+                    voice.voice_id,
+                    prompt_char_count,
+                    int_emotion_prompt_char_count,
+                )
+                # Early return with the Gemini API's audio as WAV.
+                return self._generate_content_audio(
+                    str_model=model_name,
+                    voice=voice,
+                    str_text=stripped_text_to_convert,
+                    str_prompt=stripped_emotion_prompt,
+                )
             synthesis_kwargs: dict[str, str] = {"text": stripped_text_to_convert}
             if stripped_emotion_prompt is not None:
                 synthesis_kwargs["prompt"] = stripped_emotion_prompt
@@ -686,6 +745,113 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         )
         # Normal return with caller-facing converted audio bytes.
         return converted_audio_bytes
+
+    def _get_genai_tts_client(self, str_model: str) -> Any:
+        """
+        The google-genai client for the Gemini API TTS models, built once
+        with the engine's auth: the per-call key, GOOGLE_GEMINI_API_KEY, or
+        the service account on Agent Platform.
+        """
+        if self._genai_tts_client is None:
+            self._genai_tts_client = self.get_client(
+                str_model,
+                use_api_key=self._api_key is not None,
+                api_key=self._api_key,
+            )
+        # Normal return with the shared client.
+        return self._genai_tts_client
+
+    def _generate_content_audio(
+        self,
+        *,
+        str_model: str,
+        voice: AIVoiceSelectionGoogle,
+        str_text: str,
+        str_prompt: str | None,
+    ) -> bytes:
+        """
+        Synthesizes one request on a Gemini 3.8 TTS model through the
+        Gemini API.
+
+        Args:
+            str_model: The Gemini 3.8 TTS model id.
+            voice: The resolved voice; its voice_id is the Gemini voice name.
+            str_text: The text to speak.
+            str_prompt: Optional delivery instruction, sent as the text's
+                speech_metadata.style, which the model follows and does not
+                speak.
+
+        Returns:
+            WAV audio.
+
+        Raises:
+            RuntimeError: The response carried no audio.
+        """
+        list_contents: list[genai_types.Content] = [
+            genai_types.Content(
+                role="user",
+                parts=[
+                    genai_types.Part(
+                        text=str_text,
+                        speech_metadata=(
+                            genai_types.SpeechMetadata(style=str_prompt)
+                            if str_prompt
+                            else None
+                        ),
+                    )
+                ],
+            )
+        ]
+        config: genai_types.GenerateContentConfig = genai_types.GenerateContentConfig(
+            response_modalities=["AUDIO"],
+            speech_config=genai_types.SpeechConfig(
+                language_code=voice.locale or self._DEFAULT_LOCALE,
+                voice_config=genai_types.VoiceConfig(
+                    prebuilt_voice_config=genai_types.PrebuiltVoiceConfig(
+                        voice_name=voice.voice_id
+                    )
+                ),
+            ),
+        )
+        response: Any = self._get_genai_tts_client(str_model).models.generate_content(
+            model=str_model, contents=list_contents, config=config
+        )
+        # Loop over the candidates' parts for the first audio payload.
+        for candidate in getattr(response, "candidates", None) or []:
+            content: Any = getattr(candidate, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                inline_data: Any = getattr(part, "inline_data", None)
+                bytes_audio: bytes | None = getattr(inline_data, "data", None)
+                if bytes_audio:
+                    # Early return with the audio as WAV.
+                    return self._as_wav(
+                        bytes_audio, str(getattr(inline_data, "mime_type", "") or "")
+                    )
+        raise RuntimeError(f"Gemini API TTS model {str_model} returned no audio.")
+
+    def _as_wav(self, bytes_audio: bytes, str_mime_type: str) -> bytes:
+        """
+        Returns WAV audio: as given when it has a RIFF header, else raw
+        16-bit mono PCM wrapped at the rate its MIME type names
+        (audio/L16;codec=pcm;rate=24000).
+        """
+        if bytes_audio.startswith(self._WAV_HEADER_PREFIX):
+            # Early return: already WAV.
+            return bytes_audio
+        match_rate: re.Match[str] | None = re.search(r"rate=(\d+)", str_mime_type)
+        int_rate: int = (
+            int(match_rate.group(1))
+            if match_rate
+            else self.GEMINI_API_TTS_SAMPLE_RATE_HZ
+        )
+        buffer: BytesIO = BytesIO()
+        with wave.open(buffer, "wb") as wav_writer:
+            wav_writer.setnchannels(self._RAW_CHANNELS)
+            wav_writer.setsampwidth(self._RAW_SAMPLE_WIDTH_BYTES)
+            wav_writer.setframerate(int_rate)
+            wav_writer.writeframes(bytes_audio)
+        # Normal return with the wrapped PCM.
+        return buffer.getvalue()
 
     def compute_adjusted_speed(
         self,

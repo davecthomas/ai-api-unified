@@ -1192,7 +1192,7 @@ class AIVoiceBase(BaseModel, ABC):
                 )
             if (
                 audio_format.sample_rate_hz
-                and audio_format.sample_rate_hz != self._RAW_SAMPLE_RATE_HZ
+                and audio_format.sample_rate_hz != audio_segment.frame_rate
             ):
                 audio_segment = audio_segment.set_frame_rate(
                     audio_format.sample_rate_hz
