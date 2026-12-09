@@ -14,8 +14,10 @@ version lives in `pyproject.toml` (see the README release section).
   `turn_detection_modes` (preferred first), `supports_image_input`, and
   `idle_timeout_seconds` (295 on Nova Sonic).
 - Every model accepts 8, 16, or 24 kHz audio. When a model takes or speaks
-  other rates, the session converts at its edge (a standard-library
-  converter, about 3 ms of CPU per second of 24 kHz audio), and
+  other rates, the session converts at its edge with a standard-library
+  windowed-sinc converter. Its filter removes what the lower rate cannot
+  carry and passes speech flat to about 3 kHz at 8 kHz. It costs about 1%
+  of a core per direction.
   `session.provider_config` shows the rates the model gets.
 - `AISpeechSessionConfig.turn_detection` (`server`, `semantic`, `manual`),
   defaulting to the model's preferred mode, and

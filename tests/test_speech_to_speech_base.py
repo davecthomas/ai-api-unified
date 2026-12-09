@@ -639,12 +639,12 @@ class TestCapabilityDriven:
         assert session.provider_config.output_format.sample_rate_hertz == 24000
         # The provider got 24 kHz: about 2400 samples for 100 ms.
         int_sent = sum(len(pcm) for kind, pcm in session.list_sent if kind == "audio")
-        assert 2390 * 2 <= int_sent <= 2400 * 2
+        assert 2360 * 2 <= int_sent <= 2400 * 2
         # The caller got 16 kHz back, labeled so.
         event_audio = list_events[0]
         assert isinstance(event_audio, AISpeechAudioOutputEvent)
         assert event_audio.sample_rate_hertz == 16000
-        assert 1590 * 2 <= len(event_audio.audio) <= 1600 * 2
+        assert 1570 * 2 <= len(event_audio.audio) <= 1600 * 2
         # Usage counts the caller's audio, at the caller's rate.
         assert session._int_audio_bytes_sent == 1600 * 2
 
