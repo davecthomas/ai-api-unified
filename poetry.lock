@@ -1667,7 +1667,7 @@ description = "A minimal low-level HTTP client."
 optional = true
 python-versions = ">=3.11"
 groups = ["main"]
-markers = "(extra == \"openai\" or extra == \"azure-openai\" or extra == \"anthropic\" or extra == \"google-gemini\") and sys_platform != \"emscripten\""
+markers = "(extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\") and sys_platform != \"emscripten\""
 files = [
     {file = "httpcore2-2.17.0-py3-none-any.whl", hash = "sha256:72e3674317e5d6bdfc4ca5ea52e4b05302b0b185f95eecfb7dd9399230c51a6f"},
     {file = "httpcore2-2.17.0.tar.gz", hash = "sha256:cf652b1f8e892ada4ab189b395c444ca3afbea4cb9a05f9a8359431228c0d040"},
@@ -1715,7 +1715,7 @@ description = "The next generation HTTP client."
 optional = true
 python-versions = ">=3.11"
 groups = ["main"]
-markers = "extra == \"openai\" or extra == \"azure-openai\" or extra == \"anthropic\" or extra == \"google-gemini\""
+markers = "extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\""
 files = [
     {file = "httpx2-2.17.0-py3-none-any.whl", hash = "sha256:4345a932391496a082b65929f72260dbc9ce5cd2d21bcb28d00f0569935a6eb1"},
     {file = "httpx2-2.17.0.tar.gz", hash = "sha256:807d9eb393c8d8c20accf33a6a596343dfda6c7cdbcb972ed4163c900dcdf89f"},
@@ -1744,7 +1744,7 @@ description = "httpx2 transports for Emscripten/Pyodide, backed by the JavaScrip
 optional = true
 python-versions = ">=3.12"
 groups = ["main"]
-markers = "sys_platform == \"emscripten\" and (extra == \"openai\" or extra == \"azure-openai\" or extra == \"anthropic\" or extra == \"google-gemini\") and python_version >= \"3.12\""
+markers = "sys_platform == \"emscripten\" and (extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\") and python_version >= \"3.12\""
 files = [
     {file = "httpx2_jsfetch-1.0-py3-none-any.whl", hash = "sha256:cb916b707601e69a07721aabc8f3f6659be3a6893bc1ff5c6f9e02241df2da32"},
     {file = "httpx2_jsfetch-1.0.tar.gz", hash = "sha256:70a0e3eabfef7cce5ad9c629f7d01ca05e418f586646f4ddf14782e4c1454c60"},
@@ -1893,7 +1893,7 @@ description = "Fast iterable JSON parser."
 optional = true
 python-versions = ">=3.11"
 groups = ["main"]
-markers = "extra == \"openai\" or extra == \"azure-openai\" or extra == \"anthropic\""
+markers = "extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\""
 files = [
     {file = "jiter-0.19.0-cp311-cp311-macosx_10_12_x86_64.whl", hash = "sha256:9e1773b9a58b76c6c5398557f9beeddc64fdbb31ba66ef940280a6d603e0b989"},
     {file = "jiter-0.19.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:af3ee9471733f88d1f13061fc58e4731a6b0141bf47e08c39a95a9bb391c3955"},
@@ -2676,7 +2676,7 @@ description = "The official Python library for the openai API"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"openai\" or extra == \"azure-openai\""
+markers = "extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\""
 files = [
     {file = "openai-3.62.2-py3-none-any.whl", hash = "sha256:8b8cc1e3f7455c2df34372fa2762d00ea87b86dadfd9799ae32124a3e74b9f2f"},
     {file = "openai-3.62.2.tar.gz", hash = "sha256:5e8e1dcfd6155fb045d6405f7c6f915a261fd23b54c08dcf27932074244e1eac"},
@@ -4401,7 +4401,7 @@ description = "Sniff out which async library your code is running under"
 optional = true
 python-versions = ">=3.7"
 groups = ["main"]
-markers = "extra == \"openai\" or extra == \"azure-openai\" or extra == \"anthropic\" or extra == \"voyage\" or extra == \"google-gemini\""
+markers = "extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"voyage\" or extra == \"google-gemini\""
 files = [
     {file = "sniffio-1.3.1-py3-none-any.whl", hash = "sha256:2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2"},
     {file = "sniffio-1.3.1.tar.gz", hash = "sha256:f4324edc670a0f49750a81b895f35c3adb843cca46f0530f79fc1babb23789dc"},
@@ -4812,7 +4812,7 @@ description = "Verify certificates using native system trust stores"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "(extra == \"openai\" or extra == \"azure-openai\" or extra == \"anthropic\" or extra == \"google-gemini\") and sys_platform != \"emscripten\""
+markers = "(extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\") and sys_platform != \"emscripten\""
 files = [
     {file = "truststore-0.10.5-py3-none-any.whl", hash = "sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c"},
     {file = "truststore-0.10.5.tar.gz", hash = "sha256:30d36967ccaded5cbb38d602c433f53600036c79d502f4533a49b60a03bbefcd"},
@@ -5086,7 +5086,7 @@ description = "An implementation of the WebSocket Protocol (RFC 6455 & 7692)"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"voyage\" or extra == \"elevenlabs\" or extra == \"google-gemini\""
+markers = "extra == \"voyage\" or extra == \"elevenlabs\" or extra == \"google-gemini\" or extra == \"openai-speech\""
 files = [
     {file = "websockets-15.0.1-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:d63efaa0cd96cf0c5fe4d581521d9fa87744540d4bc999ae6e08595a1014b45b"},
     {file = "websockets-15.0.1-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:ac60e3b188ec7574cb761b08d50fcedf9d77f1530352db4eef1707fe9dee7205"},
@@ -5707,6 +5707,7 @@ middleware-pii-redaction = ["presidio-analyzer", "presidio-anonymizer", "spacy",
 middleware-pii-redaction-large = ["presidio-analyzer", "presidio-anonymizer", "spacy", "usaddress"]
 middleware-pii-redaction-small = ["presidio-analyzer", "presidio-anonymizer", "spacy", "usaddress"]
 openai = ["openai"]
+openai-speech = ["openai", "websockets"]
 otel = ["opentelemetry-api"]
 similarity-score = ["numpy"]
 typesafe = ["httpx"]
@@ -5717,4 +5718,4 @@ voyage = ["voyageai"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "90c119265b07894e280ec229c9b59fa949a15c886615372d6ec664e2d55e8c16"
+content-hash = "e48eb9404a4a6de5e95dbf423932718c769a705ba6bd2c30f4d7e13435b2a325"

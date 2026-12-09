@@ -17,14 +17,17 @@ Two modes:
   (default speech_to_speech_reply.wav); `--play` plays it afterward.
 
 Either mode prints both sides' transcripts and the session's token usage and
-cost. Bedrock credentials come from the environment or .env (AWS_PROFILE,
-AWS_REGION); Nova Sonic runs in us-east-1, us-west-2, eu-north-1, and
-ap-northeast-1. The microphone needs the dev dependency sounddevice, and on
-macOS the terminal app needs microphone permission (System Settings >
-Privacy & Security > Microphone).
+cost. The engine and model come from `--engine` and `--model`, else from
+the config (SPEECH_TO_SPEECH_ENGINE, SPEECH_TO_SPEECH_MODEL_NAME).
+Credentials come from the environment or .env: AWS_PROFILE and AWS_REGION
+for `nova-sonic` (Nova Sonic runs in us-east-1, us-west-2, eu-north-1, and
+ap-northeast-1), OPENAI_API_KEY for `openai-realtime`. The microphone needs
+the dev dependency sounddevice, and on macOS the terminal app needs
+microphone permission (System Settings > Privacy & Security > Microphone).
 
     poetry run python scripts/try_speech_to_speech.py --mic
     poetry run python scripts/try_speech_to_speech.py --mic --voice tiffany
+    poetry run python scripts/try_speech_to_speech.py --mic --engine openai-realtime
     poetry run python scripts/try_speech_to_speech.py --wav question.wav --play
     poetry run python scripts/try_speech_to_speech.py --list-voices
 
@@ -47,7 +50,8 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-# 32 ms of audio per chunk, the pacing Nova Sonic is tuned for.
+# 32 ms of audio per chunk, the pacing Nova Sonic is tuned for; OpenAI
+# Realtime takes any chunk size.
 CHUNK_SECONDS: float = 0.032
 # Silence streamed after a recorded question so the model hears the pause.
 WAV_TRAILING_SILENCE_SECONDS: float = 2.0
@@ -98,12 +102,12 @@ class PlaybackBuffer:
 def print_event(event: Any, state: dict[str, Any]) -> None:
     """Prints transcripts, interruptions, and tool calls as they arrive."""
     if event.type == "transcript":
-        if event.role == "user":
-            print(f"\nyou:   {event.text}")
-        elif event.final:
-            print(f"model: {event.text}")
+        str_who: str = "you:  " if event.role == "user" else "model:"
+        if event.final:
+            str_gap: str = "\n" if event.role == "user" else ""
+            print(f"{str_gap}{str_who} {event.text}")
         elif state.get("show_previews"):
-            print(f"{DIM}model (preview): {event.text}{RESET}")
+            print(f"{DIM}{str_who} (preview) {event.text}{RESET}")
     elif event.type == "interrupted":
         print(f"{DIM}[interrupted]{RESET}")
     elif event.type == "tool_call":
@@ -328,14 +332,40 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def engine_default_model(str_engine: str) -> str | None:
+    """
+    The default model of an engine named with --engine. A model in the
+    config belongs to the configured engine, so it is not used for another.
+    """
+    if str_engine == "openai-realtime":
+        from ai_api_unified.speech_to_speech.ai_openai_speech_to_speech import (
+            DEFAULT_OPENAI_REALTIME_MODEL,
+        )
+
+        # Early return with OpenAI's default.
+        return DEFAULT_OPENAI_REALTIME_MODEL
+    if str_engine == "nova-sonic":
+        from ai_api_unified.speech_to_speech.ai_bedrock_speech_to_speech import (
+            DEFAULT_NOVA_SONIC_MODEL,
+        )
+
+        # Early return with Nova Sonic's default.
+        return DEFAULT_NOVA_SONIC_MODEL
+    # Normal return: unknown here; the factory reports the engine.
+    return None
+
+
 async def main(list_args: list[str]) -> int:
     args: argparse.Namespace = build_parser().parse_args(list_args)
     load_dotenv()
     from ai_api_unified import AIFactory
     from ai_api_unified.speech_to_speech import AISpeechSessionConfig
 
+    str_model: str | None = args.model
+    if args.engine and not str_model:
+        str_model = engine_default_model(args.engine)
     client: Any = AIFactory.get_ai_speech_to_speech_client(
-        model_name=args.model, speech_to_speech_engine=args.engine
+        model_name=str_model, speech_to_speech_engine=args.engine
     )
     if args.list_voices:
         for voice in client.list_voices():

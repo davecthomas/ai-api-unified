@@ -4,6 +4,36 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.7.0
+
+### Added
+
+- OpenAI Realtime speech-to-speech: the `openai-realtime` engine
+  (`AIOpenAIRealtimeSpeechToSpeech`, the `openai_speech` extra) with
+  `gpt-realtime-2.1` (default), `gpt-realtime-2.1-mini`, `gpt-realtime-1.5`,
+  and the deprecated `gpt-realtime-2` and `gpt-realtime`. It offers
+  `semantic`, `server`, and `manual` turn detection, images, tools, typed
+  input, and history, and takes per-call OpenAI keys. Opening waits for
+  the provider to accept the settings. An interruption, spoken or typed,
+  truncates the reply item at the point playback reached and deletes
+  replies queued behind it. A failed response ends the session with the
+  provider's error once its usage is counted. A tool call reaches the
+  caller only from a finished function-call item in a response the caller
+  did not interrupt, and arguments that are not a JSON object go back to
+  the model to retry. The reply's final
+  transcript arrives once its audio would have finished playing, and an
+  interrupted reply has none. The `openai_speech` extra needs `openai`
+  2.32.0 or later.
+- `AISpeechSessionConfig.context_overflow` (`truncate` or `error`) and the
+  `context_overflow_modes` capability field.
+- Speech usage counts image tokens, cached input tokens per modality, and
+  seconds of transcribed user speech. The session's cost prices each at
+  its own rate: the pricing registry's `image` tier, the cached rates, and
+  the per-minute `transcription` tier.
+- Prices and lifecycle for the five OpenAI Realtime models.
+- `scripts/try_speech_to_speech.py --engine openai-realtime` uses the
+  engine's default model when `--model` is not given.
+
 ## 4.6.0
 
 ### Added

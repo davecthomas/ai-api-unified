@@ -48,6 +48,12 @@ _EFFECTIVE_NOV: date = date(2026, 11, 15)
 _EFFECTIVE_ERGO: date = date(2026, 12, 1)
 # Nova Sonic rates read from the AWS Price List API on 2026-12-09.
 _EFFECTIVE_NOVA_SONIC: date = date(2026, 12, 9)
+# OpenAI Realtime speech-to-speech rates, read from each model's page.
+_EFFECTIVE_OPENAI_REALTIME: date = date(2026, 12, 9)
+_SRC_OPENAI_MODELS: str = "https://developers.openai.com/api/docs/models/"
+# gpt-transcribe, the input-transcription model the OpenAI Realtime engine
+# turns on: billed per minute of transcribed user audio.
+_OPENAI_TRANSCRIBE_PER_MINUTE: str = "0.0045"
 _SRC_OPENAI: str = "https://developers.openai.com/api/docs/pricing"
 _SRC_GOOGLE: str = "https://ai.google.dev/gemini-api/docs/pricing"
 _SRC_GOOGLE_DEP: str = "https://ai.google.dev/gemini-api/docs/deprecations"
@@ -131,6 +137,69 @@ def _info(
         sunset_date=sunset,
         recommended_replacement=replacement,
         pricing=pricing,
+    )
+
+
+def _openai_realtime(
+    model: str,
+    audio: tuple[str, str, str],
+    text: tuple[str, str, str],
+    image: tuple[str, str],
+    *,
+    status: ModelLifecycleStatus = ModelLifecycleStatus.ACTIVE,
+    sunset: date | None = None,
+    replacement: str | None = None,
+) -> tuple[tuple[str, str], AIModelInfo]:
+    """
+    One OpenAI Realtime model: audio tokens at the main rates (input,
+    cached input, output), text and image tokens at their tiers, and
+    gpt-transcribe input transcription at the per-minute tier.
+    """
+    # Normal return with the registry pair.
+    return _info(
+        PROVIDER_OPENAI,
+        model,
+        _tok(
+            audio[0],
+            audio[2],
+            audio[1],
+            _SRC_OPENAI_MODELS + model,
+            effective=_EFFECTIVE_OPENAI_REALTIME,
+            # OpenAI caches prompts automatically; writes are free.
+            write_5m_r=_FREE_WRITES,
+            write_1h_r=_FREE_WRITES,
+            tiers=[
+                AIPricingTier(
+                    label="text",
+                    token_rates=AITokenRates(
+                        input_per_1m=Decimal(text[0]),
+                        cached_input_per_1m=Decimal(text[1]),
+                        output_per_1m=Decimal(text[2]),
+                        cache_write_5m_per_1m=Decimal(_FREE_WRITES),
+                        cache_write_1h_per_1m=Decimal(_FREE_WRITES),
+                    ),
+                ),
+                AIPricingTier(
+                    label="image",
+                    token_rates=AITokenRates(
+                        input_per_1m=Decimal(image[0]),
+                        cached_input_per_1m=Decimal(image[1]),
+                        cache_write_5m_per_1m=Decimal(_FREE_WRITES),
+                        cache_write_1h_per_1m=Decimal(_FREE_WRITES),
+                    ),
+                ),
+                AIPricingTier(
+                    label="transcription",
+                    per_unit_usd=Decimal(_OPENAI_TRANSCRIBE_PER_MINUTE),
+                ),
+            ],
+            notes="Audio tokens at the main rates; text and image tokens at "
+            "their tiers; `transcription` is gpt-transcribe per minute of "
+            "transcribed user audio.",
+        ),
+        status=status,
+        sunset=sunset,
+        replacement=replacement,
     )
 
 
@@ -1269,6 +1338,42 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             )
             for str_sonic_model in ("amazon.nova-2-sonic-v1:0", "amazon.nova-2-5-sonic")
         ],
+        # ── OpenAI Realtime speech-to-speech ───────────────────────────────
+        _openai_realtime(
+            "gpt-realtime-2.1",
+            ("32.00", "0.40", "64.00"),
+            ("4.00", "0.40", "24.00"),
+            ("5.00", "0.50"),
+        ),
+        _openai_realtime(
+            "gpt-realtime-2.1-mini",
+            ("10.00", "0.30", "20.00"),
+            ("0.60", "0.06", "2.40"),
+            ("0.80", "0.08"),
+        ),
+        _openai_realtime(
+            "gpt-realtime-2",
+            ("32.00", "0.40", "64.00"),
+            ("4.00", "0.40", "24.00"),
+            ("5.00", "0.50"),
+            status=ModelLifecycleStatus.DEPRECATED,
+            sunset=date(2027, 6, 1),
+            replacement="gpt-realtime-2.1",
+        ),
+        _openai_realtime(
+            "gpt-realtime-1.5",
+            ("32.00", "0.40", "64.00"),
+            ("4.00", "0.40", "16.00"),
+            ("5.00", "0.50"),
+        ),
+        _openai_realtime(
+            "gpt-realtime",
+            ("32.00", "0.40", "64.00"),
+            ("4.00", "0.40", "16.00"),
+            ("5.00", "0.50"),
+            status=ModelLifecycleStatus.DEPRECATED,
+            replacement="gpt-realtime-2.1",
+        ),
         _info(
             PROVIDER_BEDROCK,
             "global.amazon.ergo-1.0",

@@ -1,4 +1,4 @@
-# ai-api-unified 4.6.0
+# ai-api-unified 4.7.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -73,6 +73,7 @@ models is a configuration change: set the capability's engine and model in
 | Speech to text | Google | `google` | Google Cloud Speech-to-Text |
 | Speech to text | ElevenLabs | `elevenlabs` | `scribe_v1` |
 | Speech to speech | Amazon Bedrock: Nova Sonic | `nova-sonic` | `amazon.nova-2-5-sonic` (default), `amazon.nova-2-sonic-v1:0` |
+| Speech to speech | OpenAI | `openai-realtime` | `gpt-realtime-2.1` (default), `gpt-realtime-2.1-mini`, `gpt-realtime-1.5`, `gpt-realtime-2` ⚠ until 2027-06-01, `gpt-realtime` ⚠ |
 <!-- supported-models:end -->
 
 (default) marks the model an engine uses when no model is configured. ⚠
@@ -119,7 +120,7 @@ The public entry points are the stable base interfaces and factories:
 | Videos      | `AIBaseVideos`      | `openai`, `google-gemini`, `nova-reel` and Bedrock video aliases                                                              | `openai`, `google_gemini`, `bedrock`                 |
 | Voice TTS   | `AIVoiceBase`       | `openai`, `google`, `azure`, `elevenlabs`                                                                                     | `openai`, `google_gemini`, `azure_tts`, `elevenlabs` |
 | Voice STT   | `AIVoiceBase`       | provider-specific support such as Google and ElevenLabs                                                                       | `google_gemini`, `elevenlabs`                        |
-| Speech to speech | `AIBaseSpeechToSpeech` | `nova-sonic` (Amazon Nova Sonic on Bedrock)                                                                          | `bedrock_speech` (Python 3.12+)                      |
+| Speech to speech | `AIBaseSpeechToSpeech` | `nova-sonic` (Amazon Nova Sonic on Bedrock), `openai-realtime` (OpenAI Realtime)                                  | `bedrock_speech` (Python 3.12+), `openai_speech`     |
 
 Default model guidance in the checked-in OSS env files:
 
@@ -204,6 +205,7 @@ poetry install --all-extras --with dev
 | `bedrock`                        | AWS Bedrock completions, Titan embeddings, Bedrock image providers, and Bedrock video providers |
 | `voyage`                         | Voyage AI embeddings (the `voyage` embeddings engine; `VOYAGE_API_KEY`) |
 | `bedrock_speech`                 | Nova Sonic speech-to-speech (`nova-sonic` engine): AWS's async Bedrock SDK, `aws-sdk-bedrock-runtime` over the CRT HTTP client. Python 3.12+ |
+| `openai_speech`                  | OpenAI Realtime speech-to-speech (`openai-realtime` engine): the OpenAI SDK and `websockets` |
 | `video_frames`                   | Optional frame extraction helpers backed by ImageIO + Pillow           |
 | `azure_tts`                      | Azure Cognitive Services TTS (includes the `voice` audio deps)         |
 | `elevenlabs`                     | ElevenLabs TTS and STT (includes the `voice` audio deps)               |
@@ -1649,6 +1651,8 @@ and running usage and cost.
 "speech_to_speech": {"engine": "nova-sonic", "model": "amazon.nova-2-5-sonic"}
 ```
 
+For OpenAI, set `"engine": "openai-realtime"` and `"model": "gpt-realtime-2.1"`.
+
 ```python
 import asyncio
 
@@ -1683,7 +1687,8 @@ async def talk(microphone, speaker):
 
 - Sessions are async only. `open_session` validates the config against
   `client.capabilities` before connecting (sample rates, voice, tools,
-  history, turn detection) and raises ValueError for what the model lacks.
+  history, turn detection, context overflow) and raises ValueError for what
+  the model lacks.
   A setting you leave unset takes the model's best option.
 - Audio at the library boundary is always 16-bit little-endian mono PCM.
   The session config sets the rates: `input_format` (default 16 kHz) and
@@ -1697,20 +1702,27 @@ async def talk(microphone, speaker):
   the first of the model's `turn_detection_modes`.
 - `session.send_image(data, "image/jpeg")` shows the model a picture
   mid-conversation, on models with `supports_image_input`.
+- `context_overflow` picks what happens when the conversation outgrows the
+  context window: `truncate` drops the oldest turns, and `error` fails the
+  reply and ends the session: `events()` raises the provider's error.
+  Unset, it takes the first of the model's `context_overflow_modes`;
+  a model with none manages its context itself.
 - `events()` yields `audio`, `transcript` (`role`, `text`, `final`),
   `user_speech_started`, `user_speech_ended`, `interrupted`, `tool_call`,
   `turn_end`, and `usage`. A transcript with `final=False` previews the
   model's reply before its audio; `final=True` is what it said.
 - `interrupted` means drop any queued playback. It can arrive after
-  `turn_end`, because the model's audio arrives faster than it plays and the
-  model counts playback in real time.
+  `turn_end`, because the model's audio arrives faster than it plays and
+  playback runs in real time.
 - `send_text` types into the spoken conversation; `history` replays earlier
   turns; `turn_detection_sensitivity` (`high`, `medium`, `low`) sets how
   long a pause ends the user's turn.
 - Closing the session (or leaving its `async with`) reports one observability
-  event and one cost line for the whole session: speech and text tokens, each
-  at its own rate, timed from open to close. The line goes to the
-  request-cost scope that was active when the session opened, with
+  event and one cost line for the whole session, timed from open to close.
+  Speech, text, and image tokens each bill at their own rate, cached input
+  at its cached rate, and the user's transcribed speech per minute. The
+  line goes to the request-cost scope that was active when the session
+  opened, with
   the observability tag `speech_session_id` (`TAG_SPEECH_SESSION_ID`) set to
   `session.session_id`. `close()` is
   safe from any task, including inside the `events()` loop, and returns after
@@ -1718,9 +1730,10 @@ async def talk(microphone, speaker):
 - When a provider error ends a session, the library reports a failed call.
   The error holds the session's `usage` and `reported_usd_cost`, so its
   spend still counts.
-- A provider refusal (throttling, access denied, a bad voice) arrives from
-  `events()` as `AiProviderRequestError`, not from `open_session`: Bedrock
-  accepts the connection first.
+- On Nova Sonic, a provider refusal (throttling, access denied, a bad
+  voice) arrives from `events()` as `AiProviderRequestError`, not from
+  `open_session`: Bedrock accepts the connection first. OpenAI refuses an
+  unknown model or a bad key in `open_session`.
 - When `events()` ends, `session.end_reason` says why: `client`,
   `time_limit`, `idle`, `provider_closed`, or `error`.
 - The session reads the provider from the moment it opens and queues events
@@ -1746,12 +1759,36 @@ It costs $3.00 per 1M speech tokens in and $12.00 out, and $0.33 and $2.75
 per 1M text tokens: about two cents a minute of conversation. The
 `bedrock_speech` extra needs Python 3.12 or later.
 
+OpenAI Realtime (`openai-realtime`, with the `openai_speech` extra and
+`OPENAI_API_KEY`) runs `gpt-realtime-2.1` by default, with a 128k-token
+context (32k on `gpt-realtime-1.5` and `gpt-realtime`). The models hear and
+speak 24 kHz, so the session converts 8 and 16 kHz audio. Turn detection
+defaults to `semantic`, and the models take images, tools, typed input, and
+history. All 10 voices speak every language; `marin` is the default, and
+OpenAI recommends `marin` and `cedar`. The session's cost includes
+`gpt-transcribe`, which transcribes the user's speech at $0.0045 a minute. A
+session ends with `time_limit` at 60 minutes and has no idle limit. A
+dropped connection ends the session with an error, since a new connection
+would start without the conversation: open a new session with `history`.
+
+`gpt-realtime-2.1` costs $32 per 1M speech tokens in and $64 out, and $4
+and $24 per 1M text tokens. Each reply reads the whole conversation as
+input again, much of it at the cached rate of $0.40 per 1M.
+`gpt-realtime-2.1-mini` costs about a third as much for speech.
+OpenAI has deprecated `gpt-realtime-2` (it runs until 2027-06-01) and
+`gpt-realtime` in favor of `gpt-realtime-2.1`.
+
 What each model supports, from `client.capabilities`:
 
 | Model | Engine | Native audio rates | Turn detection | Images | Tools | Typed input | History | Session limit | Idle limit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `amazon.nova-2-5-sonic` | `nova-sonic` | 8, 16, 24 kHz in and out | `server` | No | Yes | Yes | Yes | 8 min | 295 s |
 | `amazon.nova-2-sonic-v1:0` | `nova-sonic` | 8, 16, 24 kHz in and out | `server` | No | Yes | Yes | Yes | 8 min | 295 s |
+| `gpt-realtime-2.1` | `openai-realtime` | 24 kHz in and out | `semantic`, `server`, `manual` | Yes | Yes | Yes | Yes | 60 min | None |
+| `gpt-realtime-2.1-mini` | `openai-realtime` | 24 kHz in and out | `semantic`, `server`, `manual` | Yes | Yes | Yes | Yes | 60 min | None |
+| `gpt-realtime-1.5` | `openai-realtime` | 24 kHz in and out | `semantic`, `server`, `manual` | Yes | Yes | Yes | Yes | 60 min | None |
+| `gpt-realtime-2` | `openai-realtime` | 24 kHz in and out | `semantic`, `server`, `manual` | Yes | Yes | Yes | Yes | 60 min | None |
+| `gpt-realtime` | `openai-realtime` | 24 kHz in and out | `semantic`, `server`, `manual` | Yes | Yes | Yes | Yes | 60 min | None |
 
 Talk to it from the command line, through the microphone, or with a recorded
 question. Through laptop speakers the model hears its own reply, takes it for
@@ -1762,10 +1799,10 @@ that plays the reply through speakers needs the same guard.
 
 ```bash
 poetry run python scripts/try_speech_to_speech.py --mic
+poetry run python scripts/try_speech_to_speech.py --mic --engine openai-realtime
 poetry run python scripts/try_speech_to_speech.py --wav question.wav --play
 poetry run python scripts/try_speech_to_speech.py --list-voices
 ```
-
 ## Classification
 
 A classifier answers one narrow question about a piece of text: which of

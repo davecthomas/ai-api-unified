@@ -25,7 +25,11 @@ from ai_api_unified.ai_provider_registry import DICT_TUPLE_AI_PROVIDER_REGISTRY
 from ai_api_unified.ai_base import AITool
 from ai_api_unified.ai_credentials import credential_provider_for_engine
 from ai_api_unified.ai_models_config import AIModelsConfig
-from ai_api_unified.pricing.pricing_registry import PROVIDER_BEDROCK, get_model_pricing
+from ai_api_unified.pricing.pricing_registry import (
+    PROVIDER_BEDROCK,
+    PROVIDER_OPENAI,
+    get_model_pricing,
+)
 from ai_api_unified.speech_to_speech import (
     ai_speech_to_speech_base as speech_base_module,
 )
@@ -115,6 +119,7 @@ class FakeSpeechClient(AIBaseSpeechToSpeech):
         self.list_native_input_rates: list[int] = []
         self.list_native_output_rates: list[int] = []
         self.list_turn_modes: list[str] = ["server"]
+        self.list_overflow_modes: list[str] = []
         self.bool_images: bool = False
 
     def list_model_names(self) -> list[str]:
@@ -130,6 +135,7 @@ class FakeSpeechClient(AIBaseSpeechToSpeech):
             native_input_sample_rates=self.list_native_input_rates,
             native_output_sample_rates=self.list_native_output_rates,
             turn_detection_modes=self.list_turn_modes,
+            context_overflow_modes=self.list_overflow_modes,
             supports_image_input=self.bool_images,
             voices=[AISpeechVoice(voice_id="v1", locale="en-US")],
             default_voice_id="v1",
@@ -843,6 +849,31 @@ class TestCapabilityDriven:
         assert sum(len(e.audio) for e in list_after) == 1600 * 2
         assert max(abs(v) for v in array("h", list_after[0].audio)) < 0x100
 
+    def test_context_overflow_is_refused_when_the_model_offers_no_choice(
+        self,
+    ) -> None:
+        with pytest.raises(ValueError, match="does not let a session choose"):
+            FakeSpeechClient().validate_session_config(
+                AISpeechSessionConfig(context_overflow="truncate")
+            )
+
+    def test_context_overflow_defaults_to_the_models_first_mode(self) -> None:
+        client = FakeSpeechClient()
+        assert (
+            client.capabilities.provider_config(
+                AISpeechSessionConfig()
+            ).context_overflow
+            is None
+        )
+        client.list_overflow_modes = ["truncate", "error"]
+        assert (
+            client.capabilities.provider_config(
+                AISpeechSessionConfig()
+            ).context_overflow
+            == "truncate"
+        )
+        client.validate_session_config(AISpeechSessionConfig(context_overflow="error"))
+
     def test_send_image_needs_a_model_that_takes_images(self) -> None:
         async def scenario() -> FakeSession:
             client = FakeSpeechClient()
@@ -878,6 +909,49 @@ class TestCost:
 
     def test_unpriced_model_costs_none(self) -> None:
         assert compute_speech_to_speech_cost(None, AISpeechUsage()) is None
+
+    def test_cached_image_and_transcription_bill_at_their_own_rates(self) -> None:
+        pricing = get_model_pricing(PROVIDER_OPENAI, "gpt-realtime-2.1")
+        usage = AISpeechUsage(
+            input_speech_tokens=1_000_000,
+            cached_input_speech_tokens=500_000,
+            input_text_tokens=1_000_000,
+            cached_input_text_tokens=1_000_000,
+            input_image_tokens=1_000_000,
+            cached_input_image_tokens=0,
+            transcription_audio_seconds=600.0,
+        )
+        # Audio: 0.5M at $32 plus 0.5M cached at $0.40. Text: 1M cached at
+        # $0.40. Image: 1M at $5. Transcription: 10 minutes at $0.0045.
+        assert compute_speech_to_speech_cost(pricing, usage) == Decimal("21.645")
+
+    def test_cached_counts_above_the_input_are_capped(self) -> None:
+        pricing = get_model_pricing(PROVIDER_OPENAI, "gpt-realtime-2.1")
+        usage = AISpeechUsage(input_speech_tokens=10, cached_input_speech_tokens=50)
+        # All 10 bill at the cached rate; the excess is ignored.
+        assert compute_speech_to_speech_cost(pricing, usage) == Decimal("0.000004")
+
+    def test_transcription_cost_keeps_exact_places(self) -> None:
+        pricing = get_model_pricing(PROVIDER_OPENAI, "gpt-realtime-2.1")
+        usage = AISpeechUsage(transcription_audio_seconds=4.0)
+        assert str(compute_speech_to_speech_cost(pricing, usage)) == "0.00030"
+        # A price that divides into a long decimal rounds to 10 places.
+        assert pricing is not None and pricing.tiers is not None
+        tier = next(t for t in pricing.tiers if t.label == "transcription")
+        odd = pricing.model_copy(
+            update={
+                "tiers": [tier.model_copy(update={"per_unit_usd": Decimal("0.001")})]
+            }
+        )
+        cost = compute_speech_to_speech_cost(
+            odd, AISpeechUsage(transcription_audio_seconds=1.0)
+        )
+        assert cost == Decimal("0.0000166667")
+
+    def test_without_a_transcription_tier_transcription_is_unpriced(self) -> None:
+        pricing = get_model_pricing(PROVIDER_BEDROCK, SONIC)
+        usage = AISpeechUsage(transcription_audio_seconds=60.0)
+        assert compute_speech_to_speech_cost(pricing, usage) == Decimal("0")
 
     @pytest.mark.parametrize("str_model", [SONIC, "amazon.nova-2-sonic-v1:0"])
     def test_both_sonic_models_are_priced(self, str_model: str) -> None:
