@@ -26,6 +26,7 @@ from ai_api_unified.ai_provider_exceptions import (  # noqa: E402
 from ai_api_unified.speech_to_speech import (  # noqa: E402
     AISpeechHistoryMessage,
     AISpeechSessionConfig,
+    AISpeechToSpeechSessionClosedError,
 )
 from ai_api_unified.speech_to_speech import (  # noqa: E402
     ai_bedrock_speech_to_speech as sonic_module,
@@ -329,6 +330,22 @@ class TestErrorMapping:
         assert error.status_code is None
         assert error.fallback_reason is AiFallbackReason.UNAVAILABLE
 
+    def test_a_mapped_error_passes_through(self) -> None:
+        original = AiProviderRequestError(
+            "no creds",
+            status_code=None,
+            provider_engine="nova-sonic",
+            fallback_reason=AiFallbackReason.AUTH_REJECTED,
+        )
+        assert map_nova_sonic_error(original) is original
+
+    def test_the_sdk_wrapper_is_unwrapped(self) -> None:
+        smithy_error = _sdk_error("SmithyError", "wrapped")
+        smithy_error.__cause__ = _sdk_error("AccessDeniedException", "denied")
+        error = map_nova_sonic_error(smithy_error)
+        assert error.status_code == 403
+        assert error.fallback_reason is AiFallbackReason.AUTH_REJECTED
+
 
 # ── Engine and capabilities ─────────────────────────────────────────────────
 
@@ -408,6 +425,8 @@ class FakeInput:
 
     async def send(self, chunk: Any) -> None:
         dict_event = json.loads(chunk.value.bytes_)["event"]
+        if self._stream.exception_on_send is not None and "audioInput" in dict_event:
+            raise self._stream.exception_on_send
         self._stream.list_sent.append(dict_event)
         if "sessionEnd" in dict_event:
             self._stream.queue.put_nowait(
@@ -437,6 +456,8 @@ class FakeStream:
         self._output = FakeOutput(list_raw, self.queue)
         self.bool_input_closed = False
         self.bool_closed = False
+        self.bool_client_closed = False
+        self.exception_on_send: Exception | None = None
 
     async def await_output(self) -> tuple[Any, FakeOutput]:
         return None, self._output
@@ -455,7 +476,11 @@ class TestSessionOverFakeStream:
                 self, request: Any
             ) -> FakeStream:
                 assert request.model_id == SONIC
+                stream.bool_invoked = True  # type: ignore[attr-defined]
                 return stream
+
+            async def close(self) -> None:
+                stream.bool_client_closed = True
 
         class FakeConfig:
             @staticmethod
@@ -517,6 +542,52 @@ class TestSessionOverFakeStream:
         assert list_names[-3:] == ["contentEnd", "promptEnd", "sessionEnd"]
         assert stream.list_sent[-3]["contentEnd"]["contentName"] == str_mic_name
         assert stream.bool_input_closed and stream.bool_closed
+        # The SDK client (its CRT event loop and connection) is released too.
+        assert stream.bool_client_closed
+
+    def test_unresolvable_credentials_raise_before_connecting(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stream = FakeStream([])
+        self._patch(monkeypatch, stream)
+
+        class NoCredentials:
+            def get_credentials(self) -> None:
+                return None
+
+        monkeypatch.setattr(
+            AINovaSonicSpeechToSpeech,
+            "_boto_session_for_stream",
+            lambda self: NoCredentials(),
+        )
+
+        async def scenario() -> None:
+            await asyncio.wait_for(
+                AINovaSonicSpeechToSpeech(region="us-east-1").open_session(),
+                timeout=2,
+            )
+
+        with pytest.raises(AiProviderRequestError) as info:
+            asyncio.run(scenario())
+        assert info.value.fallback_reason == AiFallbackReason.AUTH_REJECTED
+        assert not getattr(stream, "bool_invoked", False)
+
+    def test_a_send_after_the_provider_ended_raises_the_closed_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stream = FakeStream([])
+        stream.exception_on_send = OSError("Failed to write to stream.")
+        self._patch(monkeypatch, stream)
+
+        async def scenario() -> None:
+            session = await AINovaSonicSpeechToSpeech(region="us-east-1").open_session()
+            try:
+                with pytest.raises(AISpeechToSpeechSessionClosedError):
+                    await session.send_audio(b"\x00\x00")
+            finally:
+                await session.close()
+
+        asyncio.run(scenario())
 
     def test_stream_error_maps_and_closes(
         self, monkeypatch: pytest.MonkeyPatch
@@ -598,6 +669,15 @@ class TestSessionEndClassification:
             # Nova's two limits.
             ("ModelTimeoutException", "timed out", 480.6, 5, "time_limit"),
             ("ValidationException", "Invalid input request", 290, 290, "idle"),
+            (
+                "ValidationException",
+                "RequestId=x : Timed out waiting for audio bytes or interactive "
+                "content. Please ensure gaps between audio bytes and interactive "
+                "content are less than 295 seconds.",
+                296,
+                296,
+                "idle",
+            ),
             # A timeout well before the cap is a real failure.
             ("ModelTimeoutException", "timed out", 60, 5, None),
             # A validation error soon after input is the caller's to fix.

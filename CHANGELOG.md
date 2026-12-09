@@ -27,8 +27,10 @@ version lives in `pyproject.toml` (see the README release section).
 - `models.json` gains a `speech_to_speech` section (`engine`, `model`;
   `SPEECH_TO_SPEECH_ENGINE`, `SPEECH_TO_SPEECH_MODEL_NAME`).
 - `AiModelDeniedError`, a ValueError subclass the factory now raises when
-  the models.json allow/deny policy refuses a model, for every capability,
-  so callers can tell a policy refusal from a broken configuration.
+  the models.json allow/deny policy refuses a model, so callers can tell a
+  policy refusal from a broken configuration. The policy applies to
+  completions (fallback chains included), embeddings, images, videos, and
+  speech to speech; classifier and voice clients do not consult it.
 - `scripts/try_speech_to_speech.py`: talk to the model through the
   microphone, or send a recorded question and save the spoken answer.
 

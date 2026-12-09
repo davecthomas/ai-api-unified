@@ -435,6 +435,10 @@ class AISpeechToSpeechSession(ABC):
     Send audio, text, and tool results from any task while one task reads
     `events()`. Close it (or leave its `async with` block) to end the
     conversation; closing reports the session's usage and cost once.
+
+    The session reads the provider's stream from the moment it opens and
+    queues the events for `events()`, so read them as they come: unread
+    events, audio included, stay in memory until the session ends.
     """
 
     def __init__(
@@ -457,19 +461,21 @@ class AISpeechToSpeechSession(ABC):
         self._int_tool_calls: int = 0
         self._int_interruptions: int = 0
         self._bool_reading: bool = False
-        self._event_reader_done: asyncio.Event = asyncio.Event()
         self._str_end_reason: TypeSessionEndReason | None = None
         # Opening counts as user activity; speech and typed input reset it.
         self._float_last_user_activity_monotonic: float = time.monotonic()
-        # True while events() is parked at a yield, so the caller's loop body
-        # holds control and may itself be what calls (or awaits) close().
-        self._bool_reader_at_yield: bool = False
-        # Set when close() runs while the reader is parked: the reader then
-        # takes the closing events and reports the session when it ends.
-        self._bool_close_deferred: bool = False
-        self._bool_deferred_finish_started: bool = False
-        self._handle_deferred_finish: asyncio.TimerHandle | None = None
-        self._set_tasks_deferred_finish: set[asyncio.Task[Any]] = set()
+        # The session reads the provider stream itself, from the moment it
+        # opens, into this queue; events() serves the caller from it. So
+        # close() waits only on this reader, never on the caller's loop, and
+        # the closing usage is counted whether or not anyone is iterating.
+        # Items: an event, the exception that ended the stream, or None for
+        # the end.
+        self._queue_events: asyncio.Queue[AISpeechEvent | BaseException | None] = (
+            asyncio.Queue()
+        )
+        self._task_reader: asyncio.Task[None] | None = None
+        self._event_reader_done: asyncio.Event = asyncio.Event()
+        self._set_tasks_background: set[asyncio.Task[Any]] = set()
 
     # ─── provider hooks ───
 
@@ -563,7 +569,8 @@ class AISpeechToSpeechSession(ABC):
                 model expects.
 
         Raises:
-            AISpeechToSpeechSessionClosedError: The session has closed.
+            AISpeechToSpeechSessionClosedError: The session has closed, or
+                the provider ended it (`end_reason` and `events()` say why).
             ValueError: The chunk is not whole 16-bit samples.
         """
         self._require_open()
@@ -584,7 +591,8 @@ class AISpeechToSpeechSession(ABC):
         Sends typed user input into the spoken conversation.
 
         Raises:
-            AISpeechToSpeechSessionClosedError: The session has closed.
+            AISpeechToSpeechSessionClosedError: The session has closed, or
+                the provider ended it (`end_reason` and `events()` say why).
             NotImplementedError: The model takes no text input.
         """
         self._require_open()
@@ -612,7 +620,8 @@ class AISpeechToSpeechSession(ABC):
             is_error: True when the tool failed and `result` describes why.
 
         Raises:
-            AISpeechToSpeechSessionClosedError: The session has closed.
+            AISpeechToSpeechSessionClosedError: The session has closed, or
+                the provider ended it (`end_reason` and `events()` say why).
         """
         self._require_open()
         object_payload: Any = result
@@ -631,7 +640,10 @@ class AISpeechToSpeechSession(ABC):
         turn ends, and usage, in order, until the session closes.
 
         Call it once per session. Events that arrive after `close()` starts,
-        such as the final usage report, are still yielded.
+        such as the final usage report, are still yielded. Leaving the loop
+        early is safe: the session keeps reading until it closes. When the
+        loop ends, the session is closed and reported, and `end_reason` says
+        why.
 
         Raises:
             AiProviderRequestError: The provider ended the stream with an
@@ -640,42 +652,27 @@ class AISpeechToSpeechSession(ABC):
         if self._bool_reading:
             raise RuntimeError("events() is already being read for this session.")
         self._bool_reading = True
-        try:
-            async for event in self._events_provider():
-                self._bool_reader_at_yield = True
-                try:
-                    yield self._apply_event(event)
-                finally:
-                    self._bool_reader_at_yield = False
-        except Exception:
-            # The stream failed: stop waiting on this reader, then close.
-            self._set_end_reason(SESSION_END_ERROR)
-            self._event_reader_done.set()
-            await self._end_after_reader()
-            raise
-        finally:
-            self._event_reader_done.set()
-            if self._bool_close_deferred:
-                # close() ran inside this loop and the caller left it early.
-                await self._finish_deferred_close()
+        self._start_reader()
+        while True:
+            item: AISpeechEvent | BaseException | None = await self._queue_events.get()
+            if item is None:
+                break
+            if isinstance(item, BaseException):
+                await self.close()
+                raise item
+            yield item
         # The stream ended: after close(), at a provider limit the engine
         # classified, or the provider ended the conversation on its own.
-        self._set_end_reason(SESSION_END_PROVIDER_CLOSED)
-        await self._end_after_reader()
+        await self.close()
 
     async def close(self) -> None:
         """
         Ends the conversation and reports its usage and cost. Safe to call
-        more than once, and from inside the `events()` loop.
+        more than once, from any task, including inside the `events()` loop.
 
-        It waits briefly for the provider's closing events so the final
-        usage is counted: through the running `events()` reader if there is
-        one, or by reading them itself. Called while the `events()` loop
-        body is running (from inside the loop, or from anything the loop is
-        awaiting), it returns at once; the loop then yields the closing
-        events, ends, and the session is reported. If the loop does not
-        resume, the session is cut off and reported after
-        CLOSE_DRAIN_SECONDS.
+        It waits up to CLOSE_DRAIN_SECONDS for the provider's closing events
+        so the final usage is counted, then releases the connection. When it
+        returns, the session is reported; a second call waits for the first.
         """
         async with self._lock_close:
             if self._bool_closed:
@@ -683,23 +680,18 @@ class AISpeechToSpeechSession(ABC):
                 return None
             self._bool_closed = True
             self._set_end_reason(SESSION_END_CLIENT)
-            if self._is_reader_parked():
-                self._bool_close_deferred = True
-                try:
-                    await self._close_provider()
-                finally:
-                    self._handle_deferred_finish = (
-                        asyncio.get_running_loop().call_later(
-                            CLOSE_DRAIN_SECONDS, self._schedule_deferred_finish
-                        )
-                    )
-                # Early return: the reader finishes the close when it ends.
-                return None
             try:
+                # Engines send their closing events only while the stream is
+                # healthy, so this is safe after the provider ended it.
                 await self._close_provider()
-                await self._drain_after_close()
+                await self._wait_for_reader(CLOSE_DRAIN_SECONDS)
             finally:
                 await self._abort_quietly()
+                # The abort ends a read still pending; let the reader finish
+                # so no event it already received is lost.
+                await self._wait_for_reader(CLOSE_DRAIN_SECONDS)
+                if self._task_reader is not None and not self._task_reader.done():
+                    self._task_reader.cancel()
                 self._float_closed_monotonic = time.monotonic()
                 await self._record_once()
         # Normal return after closing.
@@ -720,10 +712,15 @@ class AISpeechToSpeechSession(ABC):
     # ─── internals ───
 
     def _require_open(self) -> None:
-        """Raises when the session has closed."""
+        """Raises when the session has closed or the provider ended it."""
         if self._bool_closed:
             raise AISpeechToSpeechSessionClosedError(
                 f"Speech-to-speech session {self.session_id} is closed."
+            )
+        if self._event_reader_done.is_set():
+            raise AISpeechToSpeechSessionClosedError(
+                f"The provider ended speech-to-speech session {self.session_id}; "
+                "events() reports why."
             )
 
     def _set_end_reason(self, str_reason: TypeSessionEndReason) -> None:
@@ -731,51 +728,51 @@ class AISpeechToSpeechSession(ABC):
         if self._str_end_reason is None:
             self._str_end_reason = str_reason
 
-    def _is_reader_parked(self) -> bool:
-        """
-        True while `events()` is parked at a yield. The caller's loop body
-        then holds control; waiting on the reader from here could wait on
-        the very code that is calling close().
-        """
-        # Normal return with the reader state.
-        return (
-            self._bool_reading
-            and not self._event_reader_done.is_set()
-            and self._bool_reader_at_yield
-        )
+    def _start_reader(self) -> None:
+        """Starts reading the provider stream into the queue, once."""
+        if self._task_reader is None:
+            self._task_reader = asyncio.ensure_future(self._read_provider())
 
-    async def _end_after_reader(self) -> None:
-        """Closes the session once the reader stops, or finishes a deferred close."""
-        if self._bool_close_deferred:
-            await self._finish_deferred_close()
-            # Early return: the deferred close is done.
+    async def _read_provider(self) -> None:
+        """
+        Reads every provider event into the queue until the stream ends.
+        Never waits on the caller, so close() can always wait on it.
+        """
+        bool_cancelled: bool = False
+        try:
+            async for event in self._events_provider():
+                self._queue_events.put_nowait(self._apply_event(event))
+        except asyncio.CancelledError:
+            bool_cancelled = True
+            raise
+        except Exception as exception:
+            self._set_end_reason(SESSION_END_ERROR)
+            self._queue_events.put_nowait(exception)
+        finally:
+            self._set_end_reason(SESSION_END_PROVIDER_CLOSED)
+            self._event_reader_done.set()
+            self._queue_events.put_nowait(None)
+            if not self._bool_closed and not bool_cancelled:
+                # The provider ended the conversation: close and report it
+                # even if nobody is reading events().
+                task: asyncio.Task[Any] = asyncio.ensure_future(self.close())
+                self._set_tasks_background.add(task)
+                task.add_done_callback(self._set_tasks_background.discard)
+
+    async def _wait_for_reader(self, float_timeout_seconds: float) -> None:
+        """Waits, up to the timeout, for the provider stream to end."""
+        if self._task_reader is None:
+            # Early return: the reader never started.
             return None
-        await self.close()
-        # Normal return after closing.
+        try:
+            await asyncio.wait_for(
+                self._event_reader_done.wait(), timeout=float_timeout_seconds
+            )
+        except asyncio.TimeoutError:
+            # Fail open: the session still closes with the usage it has.
+            _LOGGER.debug("speech_to_speech reader did not end in time")
+        # Normal return after waiting.
         return None
-
-    async def _finish_deferred_close(self) -> None:
-        """
-        Completes a deferred close once: when the reader ends, or when the
-        timer fires because the caller stopped iterating.
-        """
-        if self._bool_deferred_finish_started:
-            # Early return: already finishing or finished.
-            return None
-        self._bool_deferred_finish_started = True
-        if self._handle_deferred_finish is not None:
-            self._handle_deferred_finish.cancel()
-        await self._abort_quietly()
-        self._float_closed_monotonic = time.monotonic()
-        await self._record_once()
-        # Normal return after finishing.
-        return None
-
-    def _schedule_deferred_finish(self) -> None:
-        """Timer callback: cut off and report a deferred close still open."""
-        task: asyncio.Task[Any] = asyncio.ensure_future(self._finish_deferred_close())
-        self._set_tasks_deferred_finish.add(task)
-        task.add_done_callback(self._set_tasks_deferred_finish.discard)
 
     async def _abort_quietly(self) -> None:
         """Runs _abort_provider, never raising."""
@@ -810,37 +807,6 @@ class AISpeechToSpeechSession(ABC):
             self._float_last_user_activity_monotonic = time.monotonic()
         # Normal return with the event unchanged.
         return event
-
-    async def _drain_after_close(self) -> None:
-        """
-        Waits, up to CLOSE_DRAIN_SECONDS, for the provider's closing events.
-        A running `events()` reader receives them; with none, they are read
-        here and only their usage is kept.
-        """
-        try:
-            if self._bool_reading:
-                await asyncio.wait_for(
-                    self._event_reader_done.wait(), timeout=CLOSE_DRAIN_SECONDS
-                )
-                # Early return: the caller's reader took the closing events.
-                return None
-            self._bool_reading = True
-
-            async def _read_rest() -> None:
-                async for event in self._events_provider():
-                    self._apply_event(event)
-
-            await asyncio.wait_for(_read_rest(), timeout=CLOSE_DRAIN_SECONDS)
-        except (asyncio.TimeoutError, Exception) as exception:
-            # Fail open: the session still closes with the usage it has.
-            _LOGGER.debug(
-                "speech_to_speech close drain ended: %s",
-                exception.__class__.__name__,
-            )
-        finally:
-            self._event_reader_done.set()
-        # Normal return after the drain.
-        return None
 
     async def _record_once(self) -> None:
         """Reports the session to observability and request cost, once."""
@@ -965,8 +931,12 @@ class AIBaseSpeechToSpeech(AIBase):
         """
         resolved_config: AISpeechSessionConfig = config or AISpeechSessionConfig()
         self.validate_session_config(resolved_config)
-        # Normal return with the provider's session.
-        return await self._open_session_provider(resolved_config)
+        session: AISpeechToSpeechSession = await self._open_session_provider(
+            resolved_config
+        )
+        session._start_reader()
+        # Normal return with the open session, already reading the provider.
+        return session
 
     def validate_session_config(self, config: AISpeechSessionConfig) -> None:
         """
@@ -1010,6 +980,10 @@ class AIBaseSpeechToSpeech(AIBase):
         ) and not caps.supports_sampling_parameters:
             raise ValueError(f"{self.model} does not accept temperature or top_p.")
         list_tool_names: list[str] = [tool.name for tool in config.tools]
+        if config.tool_choice is not None and not config.tools:
+            raise ValueError(
+                f"tool_choice {config.tool_choice!r} needs at least one tool."
+            )
         if config.tool_choice not in (None, "*") and (
             config.tool_choice not in list_tool_names
         ):

@@ -47,6 +47,8 @@ class AiProviderSpec(BaseModel):
         str_local_install_command: Install command for local repository use.
         set_str_dependency_roots: Root module names considered valid dependency
             misses for this provider.
+        tuple_min_python: Oldest Python (major, minor) the extra installs its
+            SDK on, when newer than the library's own minimum; None otherwise.
 
     Returns:
         A validated AiProviderSpec instance.
@@ -60,6 +62,7 @@ class AiProviderSpec(BaseModel):
     str_consumer_install_command: str
     str_local_install_command: str
     set_str_dependency_roots: set[str] = Field(default_factory=set)
+    tuple_min_python: tuple[int, int] | None = None
 
     @field_validator("str_engine")
     @classmethod
@@ -668,6 +671,8 @@ DICT_TUPLE_AI_PROVIDER_REGISTRY: dict[TypeAiProviderRegistryKey, AiProviderSpec]
         str_required_extra="bedrock_speech",
         str_consumer_install_command=("poetry add 'ai-api-unified[bedrock_speech]'"),
         str_local_install_command='poetry install --extras "bedrock_speech"',
+        # AWS's async Bedrock SDK supports Python 3.12 and later only.
+        tuple_min_python=(3, 12),
         set_str_dependency_roots={
             "aws_sdk_bedrock_runtime",
             "smithy_aws_core",

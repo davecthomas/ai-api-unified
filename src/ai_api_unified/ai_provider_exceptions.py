@@ -201,6 +201,23 @@ class AiModelDeniedError(ValueError):
         self.model: str = model
         self.reason: str = reason
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The keyword-only fields are not in args, so pickling (a process
+        # pool, multiprocessing) needs its own rebuild.
+        # Normal return with the rebuild recipe.
+        return (
+            _rebuild_model_denied_error,
+            (str(self), self.engine, self.model, self.reason),
+        )
+
+
+def _rebuild_model_denied_error(
+    message: str, engine: str, model: str, reason: str
+) -> AiModelDeniedError:
+    """Unpickles an AiModelDeniedError."""
+    # Normal return with the rebuilt error.
+    return AiModelDeniedError(message, engine=engine, model=model, reason=reason)
+
 
 class AiProviderRuntimeError(AiProviderError):
     """

@@ -128,6 +128,8 @@ async def run_mic(client: Any, config: Any, args: argparse.Namespace) -> None:
     """A live conversation through the microphone and speakers."""
     import sounddevice
 
+    from ai_api_unified.speech_to_speech import AISpeechToSpeechSessionClosedError
+
     int_in_rate: int = config.input_format.sample_rate_hertz
     int_out_rate: int = config.output_format.sample_rate_hertz
     int_in_frames: int = int(int_in_rate * CHUNK_SECONDS)
@@ -142,13 +144,7 @@ async def run_mic(client: Any, config: Any, args: argparse.Namespace) -> None:
     def on_speaker(outdata: Any, frames: int, time_info: Any, status: Any) -> None:
         outdata[:] = playback.read(len(outdata))
 
-    session: Any = await client.open_session(config)
-    print(
-        f"Talking to {client.model} as voice "
-        f"{config.voice_id or client.capabilities.default_voice_id}. "
-        f"Start speaking; Ctrl+C ends "
-        f"(the model's limit is {client.capabilities.max_session_seconds} s)."
-    )
+    session: Any = None
 
     async def pump_mic() -> None:
         silence: bytes = b"\x00" * int_in_frames * 2
@@ -167,6 +163,8 @@ async def run_mic(client: Any, config: Any, args: argparse.Namespace) -> None:
                 playback.clear()
             print_event(event, state)
 
+    # Open the microphone and speaker first: if the OS refuses them, no
+    # session is left open holding one of the account's session slots.
     with (
         sounddevice.RawInputStream(
             samplerate=int_in_rate,
@@ -183,6 +181,16 @@ async def run_mic(client: Any, config: Any, args: argparse.Namespace) -> None:
             callback=on_speaker,
         ),
     ):
+        session = await client.open_session(config)
+        # Drop what the microphone caught while the session was opening.
+        while not queue_mic.empty():
+            queue_mic.get_nowait()
+        print(
+            f"Talking to {client.model} as voice "
+            f"{config.voice_id or client.capabilities.default_voice_id}. "
+            f"Start speaking; Ctrl+C ends "
+            f"(the model's limit is {client.capabilities.max_session_seconds} s)."
+        )
         event_stop: asyncio.Event = asyncio.Event()
         loop.add_signal_handler(signal.SIGINT, event_stop.set)
         task_reader: asyncio.Task[None] = asyncio.create_task(read_events())
@@ -202,13 +210,19 @@ async def run_mic(client: Any, config: Any, args: argparse.Namespace) -> None:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(asyncio.shield(task_reader), timeout=10)
     print_summary(session)
-    for task in (task_reader, task_mic):
-        if task.done() and not task.cancelled() and task.exception():
-            raise task.exception()  # type: ignore[misc]
+    if task_reader.done() and not task_reader.cancelled() and task_reader.exception():
+        # The provider's error, which explains a send that failed after it.
+        raise task_reader.exception()  # type: ignore[misc]
+    if task_mic.done() and not task_mic.cancelled() and task_mic.exception():
+        exception_mic: BaseException | None = task_mic.exception()
+        if not isinstance(exception_mic, AISpeechToSpeechSessionClosedError):
+            raise exception_mic  # type: ignore[misc]
 
 
 async def run_wav(client: Any, config: Any, args: argparse.Namespace) -> None:
     """Streams a recorded question and saves the spoken answer."""
+    from ai_api_unified.speech_to_speech import AISpeechToSpeechSessionClosedError
+
     with wave.open(str(args.wav)) as wav_in:
         if wav_in.getsampwidth() != 2 or wav_in.getnchannels() != 1:
             raise SystemExit("--wav needs 16-bit mono PCM.")
@@ -237,28 +251,35 @@ async def run_wav(client: Any, config: Any, args: argparse.Namespace) -> None:
 
     task_reader: asyncio.Task[None] = asyncio.create_task(read_events())
     int_chunk: int = int(int_in_rate * CHUNK_SECONDS) * 2
-    for int_offset in range(0, len(pcm_question), int_chunk):
-        await session.send_audio(pcm_question[int_offset : int_offset + int_chunk])
-        await asyncio.sleep(CHUNK_SECONDS)
-    # The model's clock runs on input audio, so silence keeps it running:
-    # first until the answer's audio has all arrived, then for as long as
-    # the answer takes to play, so the final transcript of it arrives.
-    silence: bytes = b"\x00" * int_chunk
-    float_deadline: float = time.monotonic() + WAV_ANSWER_TIMEOUT_SECONDS
-    while time.monotonic() < float_deadline and not event_turn_end.is_set():
-        await session.send_audio(silence)
-        await asyncio.sleep(CHUNK_SECONDS)
-    float_play_seconds: float = len(reply) / config.output_format.bytes_per_second
-    float_until: float = min(
-        float_deadline,
-        time.monotonic() + float_play_seconds + WAV_TRAILING_SILENCE_SECONDS,
-    )
-    while time.monotonic() < float_until:
-        await session.send_audio(silence)
-        await asyncio.sleep(CHUNK_SECONDS)
-    await session.close()
-    with contextlib.suppress(asyncio.TimeoutError):
-        await asyncio.wait_for(task_reader, timeout=10)
+    try:
+        for int_offset in range(0, len(pcm_question), int_chunk):
+            await session.send_audio(pcm_question[int_offset : int_offset + int_chunk])
+            await asyncio.sleep(CHUNK_SECONDS)
+        # The model's clock runs on input audio, so silence keeps it running:
+        # first until the answer's audio has all arrived, then for as long as
+        # the answer takes to play, so the final transcript of it arrives.
+        silence: bytes = b"\x00" * int_chunk
+        float_deadline: float = time.monotonic() + WAV_ANSWER_TIMEOUT_SECONDS
+        while time.monotonic() < float_deadline and not event_turn_end.is_set():
+            await session.send_audio(silence)
+            await asyncio.sleep(CHUNK_SECONDS)
+        float_play_seconds: float = len(reply) / config.output_format.bytes_per_second
+        float_until: float = min(
+            float_deadline,
+            time.monotonic() + float_play_seconds + WAV_TRAILING_SILENCE_SECONDS,
+        )
+        while time.monotonic() < float_until:
+            await session.send_audio(silence)
+            await asyncio.sleep(CHUNK_SECONDS)
+    except AISpeechToSpeechSessionClosedError:
+        # The provider ended the session; the reader holds the reason.
+        pass
+    finally:
+        await session.close()
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(asyncio.shield(task_reader), timeout=10)
+    if task_reader.done() and not task_reader.cancelled() and task_reader.exception():
+        raise task_reader.exception()  # type: ignore[misc]
     path_out: Path = Path(args.out)
     with wave.open(str(path_out), "wb") as wav_out:
         wav_out.setnchannels(1)

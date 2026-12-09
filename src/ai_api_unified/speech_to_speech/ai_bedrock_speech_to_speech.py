@@ -47,6 +47,7 @@ from .ai_speech_to_speech_base import (
     CLOSE_DRAIN_SECONDS,
     SESSION_END_IDLE,
     SESSION_END_TIME_LIMIT,
+    AISpeechToSpeechSessionClosedError,
     AIBaseSpeechToSpeech,
     AISpeechAudioOutputEvent,
     AISpeechEvent,
@@ -76,6 +77,8 @@ DEFAULT_NOVA_SONIC_MAX_TOKENS: int = 1024
 NOVA_SONIC_MAX_OUTPUT_TOKENS: int = 64_000
 NOVA_SONIC_SAMPLE_RATES: list[int] = [8000, 16000, 24000]
 NOVA_SONIC_MAX_SESSION_SECONDS: int = 480
+# Longest open_session waits for Bedrock to accept the stream.
+NOVA_SONIC_OPEN_TIMEOUT_SECONDS: float = 30.0
 NOVA_SONIC_MAX_CONCURRENT_SESSIONS: int = 20
 NOVA_SONIC_REGIONS: list[str] = [
     "us-east-1",
@@ -159,6 +162,18 @@ DICT_SENSITIVITY_BY_LEVEL: dict[str, str] = {
 DICT_ROLE_BY_HISTORY_ROLE: dict[str, str] = {"user": "USER", "assistant": "ASSISTANT"}
 
 
+def _unwrap_smithy_error(exception: BaseException) -> BaseException:
+    """
+    The smithy SDK wraps errors it does not model (a credential failure in
+    the identity resolver, for example) in SmithyError; the cause is the
+    error that says what went wrong.
+    """
+    while type(exception).__name__ == "SmithyError" and exception.__cause__:
+        exception = exception.__cause__
+    # Normal return with the innermost meaningful error.
+    return exception
+
+
 def map_nova_sonic_error(exception: BaseException) -> AiProviderRequestError:
     """
     Maps one bidirectional-stream failure to AiProviderRequestError.
@@ -170,6 +185,13 @@ def map_nova_sonic_error(exception: BaseException) -> AiProviderRequestError:
         The typed error, carrying a status and fallback reason when the
         exception names a Bedrock error.
     """
+    if isinstance(exception, AiProviderRequestError):
+        # Early return: already mapped (credential resolution, for example).
+        return exception
+    exception = _unwrap_smithy_error(exception)
+    if isinstance(exception, AiProviderRequestError):
+        # Early return: the SDK wrapped an error this module raised.
+        return exception
     str_name: str = type(exception).__name__
     str_message: str = str(getattr(exception, "message", None) or exception)
     int_status: int | None = DICT_STATUS_BY_ERROR_NAME.get(str_name)
@@ -201,13 +223,20 @@ def map_nova_sonic_error(exception: BaseException) -> AiProviderRequestError:
 
 
 # Nova ends a session itself in two measured ways (2026-12-09, live):
-# ModelTimeoutException at its 480 s cap, and ValidationException "Invalid
-# input request" about 290 s after the last user speech. A real validation
-# failure (a bad voice or event) arrives within seconds of opening, so the
-# idle threshold keeps the two apart.
+# ModelTimeoutException at its 480 s cap, and a ValidationException 295 s
+# after the last user speech or typed input (streamed silence does not
+# count). The idle message has come in two wordings: "Invalid input
+# request" and "Timed out waiting for audio bytes or interactive content
+# ... less than 295 seconds". A real validation failure (a bad voice or
+# event) arrives within seconds of opening, so the idle threshold keeps the
+# two apart.
 NOVA_SONIC_TIME_LIMIT_MARGIN_SECONDS: float = 30.0
+NOVA_SONIC_IDLE_SECONDS: int = 295
 NOVA_SONIC_IDLE_MIN_SECONDS: float = 240.0
-NOVA_SONIC_IDLE_MESSAGE: str = "invalid input request"
+TUPLE_NOVA_SONIC_IDLE_MESSAGES: tuple[str, ...] = (
+    "invalid input request",
+    "timed out waiting for audio bytes or interactive content",
+)
 
 
 def classify_nova_sonic_session_end(
@@ -243,7 +272,9 @@ def classify_nova_sonic_session_end(
         return SESSION_END_TIME_LIMIT
     if (
         str_name == "ValidationException"
-        and NOVA_SONIC_IDLE_MESSAGE in str_message
+        and any(
+            str_marker in str_message for str_marker in TUPLE_NOVA_SONIC_IDLE_MESSAGES
+        )
         and float_seconds_since_user_activity >= NOVA_SONIC_IDLE_MIN_SECONDS
     ):
         # Early return: Nova ended a session with no recent user input.
@@ -598,6 +629,25 @@ class NovaSonicEventMapper:
         return [AISpeechInterruptedEvent()]
 
 
+async def _close_stream_and_client(stream: Any, sdk_client: Any) -> None:
+    """
+    Closes the event stream, then the SDK client, each bounded by
+    CLOSE_DRAIN_SECONDS and neither raising: the stream's close first waits
+    for the initial response, which a broken stream may never send.
+    """
+    for str_label, object_closable in (("stream", stream), ("client", sdk_client)):
+        if object_closable is None:
+            continue
+        try:
+            await asyncio.wait_for(object_closable.close(), timeout=CLOSE_DRAIN_SECONDS)
+        except Exception as exception:
+            _LOGGER.debug(
+                "nova sonic %s close failed: %s",
+                str_label,
+                exception.__class__.__name__,
+            )
+
+
 class _BotoIdentityResolver:
     """
     Resolves SigV4 credentials for the async SDK from a boto3 Session, so
@@ -618,8 +668,23 @@ class _BotoIdentityResolver:
         )
 
     def _frozen_credentials(self) -> Any:
-        credentials: Any = self._boto_session.get_credentials()
-        if credentials is None:
+        try:
+            credentials: Any = self._boto_session.get_credentials()
+            frozen: Any = (
+                credentials.get_frozen_credentials()
+                if credentials is not None
+                else None
+            )
+        except Exception as exception:
+            # An expired `aws login` or SSO token, a bad profile, and so on.
+            raise AiProviderRequestError(
+                "AWS credentials for Nova Sonic could not be resolved: "
+                f"{type(exception).__name__}: {exception}",
+                status_code=None,
+                provider_engine=NOVA_SONIC_ENGINE_TOKEN,
+                fallback_reason=AiFallbackReason.AUTH_REJECTED,
+            ) from exception
+        if frozen is None:
             raise AiProviderRequestError(
                 "No AWS credentials found for Nova Sonic. Set AWS_PROFILE (for "
                 "example an `aws login` profile) or pass per-call AWS credentials.",
@@ -628,7 +693,7 @@ class _BotoIdentityResolver:
                 fallback_reason=AiFallbackReason.AUTH_REJECTED,
             )
         # Normal return with a consistent snapshot.
-        return credentials.get_frozen_credentials()
+        return frozen
 
 
 class AINovaSonicSession(AISpeechToSpeechSession):
@@ -640,9 +705,13 @@ class AINovaSonicSession(AISpeechToSpeechSession):
         client: AINovaSonicSpeechToSpeech,
         config: AISpeechSessionConfig,
         stream: Any,
+        sdk_client: Any = None,
     ) -> None:
         super().__init__(client=client, config=config)
         self._stream: Any = stream
+        # The SDK client owns a CRT event loop and connection pool; the
+        # session closes it when it ends.
+        self._sdk_client: Any = sdk_client
         self._str_prompt_name: str = str(uuid.uuid4())
         self._str_audio_content_name: str = str(uuid.uuid4())
         self._lock_send: asyncio.Lock = asyncio.Lock()
@@ -650,7 +719,6 @@ class AINovaSonicSession(AISpeechToSpeechSession):
             int_output_sample_rate_hertz=config.output_format.sample_rate_hertz
         )
         self._bool_stream_failed: bool = False
-        self._bool_stream_closed_by_us: bool = False
 
     async def _start(self, str_default_voice_id: str) -> None:
         """Sends the opening events."""
@@ -673,9 +741,28 @@ class AINovaSonicSession(AISpeechToSpeechSession):
             )
         )
 
+    async def _send_caller_event(self, dict_event: dict[str, Any]) -> None:
+        """
+        Sends one event for the caller, raising only documented errors: the
+        SDK raises a bare OSError once the provider has ended the stream.
+        """
+        try:
+            await self._send_event(dict_event)
+        except Exception as exception:
+            if (
+                self.closed
+                or self._bool_stream_failed
+                or isinstance(exception, OSError)
+            ):
+                raise AISpeechToSpeechSessionClosedError(
+                    f"Speech-to-speech session {self.session_id} has ended; "
+                    "events() reports why."
+                ) from exception
+            raise map_nova_sonic_error(exception) from exception
+
     async def _send_audio_provider(self, pcm: bytes) -> None:
         async with self._lock_send:
-            await self._send_event(
+            await self._send_caller_event(
                 {
                     "audioInput": {
                         "promptName": self._str_prompt_name,
@@ -693,14 +780,14 @@ class AINovaSonicSession(AISpeechToSpeechSession):
                 str_text=text,
                 bool_interactive=True,
             ):
-                await self._send_event(dict_event)
+                await self._send_caller_event(dict_event)
 
     async def _send_tool_result_provider(
         self, tool_call_id: str, str_content: str
     ) -> None:
         str_content_name: str = str(uuid.uuid4())
         async with self._lock_send:
-            await self._send_event(
+            await self._send_caller_event(
                 {
                     "contentStart": {
                         "promptName": self._str_prompt_name,
@@ -716,7 +803,7 @@ class AINovaSonicSession(AISpeechToSpeechSession):
                     }
                 }
             )
-            await self._send_event(
+            await self._send_caller_event(
                 {
                     "toolResult": {
                         "promptName": self._str_prompt_name,
@@ -725,7 +812,7 @@ class AINovaSonicSession(AISpeechToSpeechSession):
                     }
                 }
             )
-            await self._send_event(
+            await self._send_caller_event(
                 {
                     "contentEnd": {
                         "promptName": self._str_prompt_name,
@@ -756,7 +843,9 @@ class AINovaSonicSession(AISpeechToSpeechSession):
                 for event in self._mapper.map(dict_event or {}):
                     yield event
         except Exception as exception:
-            if self.closed and self._bool_stream_closed_by_us:
+            if self.closed:
+                # Any read failure after close() started (an error answering
+                # the half-close, or the abort) ends a deliberate close.
                 _LOGGER.debug(
                     "nova sonic read ended after close: %s",
                     exception.__class__.__name__,
@@ -812,9 +901,9 @@ class AINovaSonicSession(AISpeechToSpeechSession):
 
     async def _abort_provider(self) -> None:
         # Whatever the provider has not finished by now is cut off, so a
-        # reader still waiting on the stream ends quietly.
-        self._bool_stream_closed_by_us = True
-        await asyncio.wait_for(self._stream.close(), timeout=CLOSE_DRAIN_SECONDS)
+        # read still waiting on the stream ends quietly; then the SDK
+        # client's CRT event loop and connection are released.
+        await _close_stream_and_client(self._stream, self._sdk_client)
 
 
 class AINovaSonicSpeechToSpeech(AIBedrockBase, AIBaseSpeechToSpeech):
@@ -892,34 +981,47 @@ class AINovaSonicSpeechToSpeech(AIBedrockBase, AIBaseSpeechToSpeech):
                 f"{self.model} is served in {NOVA_SONIC_REGIONS}, not {self.region}. "
                 "Set AWS_REGION or the client's region to one of them."
             )
+        resolver: _BotoIdentityResolver = _BotoIdentityResolver(
+            self._boto_session_for_stream()
+        )
+        # Resolve credentials before connecting: the SDK resolves them in a
+        # background task whose failure never reaches the caller, so a
+        # missing or expired credential would hang the open.
+        await asyncio.to_thread(resolver._frozen_credentials)
+        sdk_client: Any = None
         try:
             sdk_config: Any = await AsyncBedrockRuntimeConfig.resolve(
                 region=self.region,
                 transport=AWSCRTHTTPClient(),
-                aws_credentials_identity_resolver=_BotoIdentityResolver(
-                    self._boto_session_for_stream()
+                aws_credentials_identity_resolver=resolver,
+            )
+            sdk_client = AsyncBedrockRuntimeClient(config=sdk_config)
+            stream: Any = await asyncio.wait_for(
+                sdk_client.invoke_model_with_bidirectional_stream(
+                    InvokeModelWithBidirectionalStreamOperationInput(
+                        model_id=self.model
+                    )
                 ),
+                timeout=NOVA_SONIC_OPEN_TIMEOUT_SECONDS,
             )
-            sdk_client: AsyncBedrockRuntimeClient = AsyncBedrockRuntimeClient(
-                config=sdk_config
-            )
-            stream: Any = await sdk_client.invoke_model_with_bidirectional_stream(
-                InvokeModelWithBidirectionalStreamOperationInput(model_id=self.model)
-            )
-        except AiProviderRequestError:
-            raise
         except Exception as exception:
+            await _close_stream_and_client(None, sdk_client)
+            if isinstance(exception, asyncio.TimeoutError):
+                raise AiProviderRequestError(
+                    "Nova Sonic did not open a stream within "
+                    f"{NOVA_SONIC_OPEN_TIMEOUT_SECONDS:.0f} s.",
+                    status_code=None,
+                    provider_engine=NOVA_SONIC_ENGINE_TOKEN,
+                    fallback_reason=AiFallbackReason.UNAVAILABLE,
+                ) from exception
             raise map_nova_sonic_error(exception) from exception
         session: AINovaSonicSession = AINovaSonicSession(
-            client=self, config=config, stream=stream
+            client=self, config=config, stream=stream, sdk_client=sdk_client
         )
         try:
             await session._start(DEFAULT_NOVA_SONIC_VOICE)
         except Exception as exception:
-            try:
-                await stream.close()
-            except Exception:
-                _LOGGER.debug("nova sonic stream close after failed start failed")
+            await _close_stream_and_client(stream, sdk_client)
             raise map_nova_sonic_error(exception) from exception
         # Normal return with the open session.
         return session

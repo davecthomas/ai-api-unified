@@ -2662,7 +2662,8 @@ class AIFactory:
             env_settings=env_settings,
             str_capability=AI_PROVIDER_CAPABILITY_SPEECH_TO_SPEECH,
             str_engine=str_engine,
-            str_model=client.model or "",
+            # Like images and videos: an engine's default model is not checked.
+            str_model=str_model_name or "",
             credentials=credentials,
             str_credential_id=str_credential_id,
         )

@@ -1705,6 +1705,10 @@ async def talk(microphone, speaker):
   accepts the connection first.
 - When `events()` ends, `session.end_reason` says why: `client`,
   `time_limit`, `idle`, `provider_closed`, or `error`.
+- The session reads the provider from the moment it opens and queues events
+  for `events()`, so read them as they come; leaving the loop early is safe.
+  After the provider ends a session, sends raise
+  `AISpeechToSpeechSessionClosedError`.
 
 Amazon Nova Sonic runs in us-east-1, us-west-2, eu-north-1, and
 ap-northeast-1 (set `AWS_REGION`), with 16 voices in 10 locales (`tiffany`

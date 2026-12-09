@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pickle
 from collections.abc import AsyncIterator
 from decimal import Decimal
 from typing import Any, ClassVar
@@ -16,13 +17,12 @@ from typing import Any, ClassVar
 import pytest
 
 from ai_api_unified import AIFactory, AiModelDeniedError, request_cost_scope
+from ai_api_unified.ai_provider_loader import _build_dependency_message
+from ai_api_unified.ai_provider_registry import DICT_TUPLE_AI_PROVIDER_REGISTRY
 from ai_api_unified.ai_base import AITool
 from ai_api_unified.ai_credentials import credential_provider_for_engine
 from ai_api_unified.ai_models_config import AIModelsConfig
 from ai_api_unified.pricing.pricing_registry import PROVIDER_BEDROCK, get_model_pricing
-from ai_api_unified.speech_to_speech import (
-    ai_speech_to_speech_base as speech_base_module,
-)
 from ai_api_unified.speech_to_speech import (
     AIBaseSpeechToSpeech,
     AISpeechAudioFormat,
@@ -145,7 +145,18 @@ class TestValidateSessionConfig:
                 "speaks at",
             ),
             ({"voice_id": "nobody"}, "no voice"),
-            ({"tool_choice": "missing"}, "names no tool"),
+            ({"tool_choice": "*"}, "needs at least one tool"),
+            (
+                {
+                    "tool_choice": "missing",
+                    "tools": [
+                        AITool(
+                            name="t", description="d", input_schema={"type": "object"}
+                        )
+                    ],
+                },
+                "names no tool",
+            ),
         ],
     )
     def test_unsupported_settings_raise_before_connecting(
@@ -326,7 +337,7 @@ class TestSession:
         return scenario()
 
     @pytest.mark.parametrize("bool_in_own_task", [False, True])
-    def test_close_inside_the_reader_returns_and_the_loop_finishes(
+    def test_close_inside_the_loop_reports_before_returning(
         self, bool_in_own_task: bool
     ) -> None:
         # In its own task: what asyncio.wait_for does on Python 3.11, and
@@ -343,32 +354,68 @@ class TestSession:
                         else session.close()
                     )
                     await asyncio.wait_for(awaitable, timeout=1)
-                    assert not session._bool_recorded
+                    # The closing usage is in and reported when close returns.
+                    assert session._bool_recorded
+                    assert session.usage.output_speech_tokens == 3
             return list_seen, session
 
         list_seen, session = _run(scenario())
+        # The loop still yields the closing events.
         assert list_seen == ["transcript", "usage"]
-        assert session._bool_recorded and session.usage.output_speech_tokens == 3
 
-    def test_close_while_the_loop_is_paused_reports_after_the_drain_time(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(speech_base_module, "CLOSE_DRAIN_SECONDS", 0.05)
+    def test_close_from_another_task_while_the_loop_body_waits(self) -> None:
+        async def scenario() -> tuple[FakeSession, Any]:
+            client = FakeSpeechClient()
+            with request_cost_scope("talk") as scope:
+                session = await self._held_session(client)
+                event_never: asyncio.Event = asyncio.Event()
 
+                async def read() -> None:
+                    async for _event in session.events():
+                        # The loop body is busy (playback, a tool call).
+                        await event_never.wait()
+
+                task_read = asyncio.create_task(read())
+                await asyncio.sleep(0.01)
+                await asyncio.wait_for(session.close(), timeout=1)
+                assert session._bool_recorded
+                task_read.cancel()
+            return session, scope.report
+
+        session, report = _run(scenario())
+        assert session.usage.output_speech_tokens == 3
+        assert len(report.calls) == 1
+
+    def test_leaving_the_loop_then_closing_counts_the_closing_usage(self) -> None:
         async def scenario() -> FakeSession:
             session = await self._held_session(FakeSpeechClient())
-            events = session.events()
-            await events.__anext__()
-            await session.close()
-            assert not session._bool_recorded
-            # The caller never resumes the loop; the timer still reports it.
-            await asyncio.sleep(0.3)
-            assert session._bool_recorded
-            await events.aclose()
+            async for _event in session.events():
+                break
+            await asyncio.wait_for(session.close(), timeout=1)
             return session
 
         session = _run(scenario())
-        assert session.closed and session._bool_recorded
+        assert session._bool_recorded and session.usage.output_speech_tokens == 3
+
+    def test_two_closes_do_not_stall_each_other(self) -> None:
+        async def scenario() -> FakeSession:
+            session = await self._held_session(FakeSpeechClient())
+
+            async def read() -> None:
+                async for event in session.events():
+                    if event.type == "usage":
+                        # A goodbye handler closing on the closing event.
+                        await session.close()
+
+            task_read = asyncio.create_task(read())
+            await asyncio.sleep(0.01)
+            # A watchdog closes while the reader waits on the provider.
+            await asyncio.wait_for(session.close(), timeout=1)
+            await asyncio.wait_for(task_read, timeout=1)
+            return session
+
+        session = _run(scenario())
+        assert session._bool_recorded and session.usage.output_speech_tokens == 3
 
     def test_close_inside_the_reader_then_leaving_the_loop(self) -> None:
         async def scenario() -> FakeSession:
@@ -521,3 +568,22 @@ class TestFactory:
         assert isinstance(info.value, ValueError)
         assert (info.value.engine, info.value.model) == ("nova-sonic", SONIC)
         assert info.value.reason
+
+    def test_the_policy_error_survives_pickling(self) -> None:
+        error = AiModelDeniedError("no", engine="e", model="m", reason="denied")
+        copied = pickle.loads(pickle.dumps(error))
+        assert isinstance(copied, AiModelDeniedError)
+        assert (str(copied), copied.engine, copied.model, copied.reason) == (
+            "no",
+            "e",
+            "m",
+            "denied",
+        )
+
+    def test_an_extra_that_needs_a_newer_python_says_so(self) -> None:
+        spec = DICT_TUPLE_AI_PROVIDER_REGISTRY[
+            ("speech_to_speech", "nova-sonic")
+        ].model_copy(update={"tuple_min_python": (99, 0)})
+        str_message = _build_dependency_message(spec, "aws_sdk_bedrock_runtime")
+        assert "needs Python 99.0 or later" in str_message
+        assert "poetry add" not in str_message
