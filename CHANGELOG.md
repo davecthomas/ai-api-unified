@@ -16,7 +16,8 @@ version lives in `pyproject.toml` (see the README release section).
   tool calls, turn ends, and usage from `events()`. A session is reported
   as one observed call from open to close: one observability event, one
   OTel span, and one cost line timed over the whole conversation, in the
-  request-cost scope that was active when it opened. `close()` returns
+  request-cost scope that was active when it opened, tagged
+  `speech_session_id` (`TAG_SPEECH_SESSION_ID`). `close()` returns
   after the report, from any task. A session a provider error ended is
   reported as a failed call; the error carries the session's `usage` and
   `reported_usd_cost`, so its spend still counts.

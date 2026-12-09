@@ -45,6 +45,7 @@ from ai_api_unified.speech_to_speech import (
     AISpeechUsageEvent,
     AISpeechUserSpeechStartedEvent,
     AISpeechVoice,
+    TAG_SPEECH_SESSION_ID,
     compute_speech_to_speech_cost,
 )
 from ai_api_unified.ai_base import AIToolCall
@@ -576,10 +577,13 @@ class TestSession:
             client = FakeSpeechClient()
             session = await client.open_session()
             await _collect(session)
-            return client.last_request_cost
+            return client.last_request_cost, session.session_id
 
-        report = _run(scenario())
+        report, str_session_id = _run(scenario())
         assert report is not None and report.served_by_model == SONIC
+        # The report carries the session id, which the caller only learns
+        # after open_session returns, too late to tag the report itself.
+        assert report.tags[TAG_SPEECH_SESSION_ID] == str_session_id
 
 
 # ── Cost ────────────────────────────────────────────────────────────────────

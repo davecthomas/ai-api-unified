@@ -48,6 +48,7 @@ from ..middleware.observability_runtime import (
     TOKEN_COUNT_SOURCE_PROVIDER,
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
+    push_observability_tags,
 )
 from ..pricing.model_pricing import AIModelPricing, AITokenRates
 
@@ -59,6 +60,8 @@ OPERATION_SPEECH_TO_SPEECH_SESSION: str = "speech_to_speech_session"
 # main token_rates are the speech-token rates.
 PRICING_TIER_TEXT_TOKENS: str = "text"
 COST_SOURCE_SPEECH_TOKENS: str = "pricing registry: speech and text token rates"
+# Observability tag carrying session_id on the session's cost rows and events.
+TAG_SPEECH_SESSION_ID: str = "speech_session_id"
 # Longest close() waits for the provider's closing events (the final usage).
 CLOSE_DRAIN_SECONDS: float = 5.0
 # 16-bit samples, one channel: the only audio layout at the library boundary.
@@ -840,6 +843,11 @@ class AISpeechToSpeechSession(ABC):
 
     async def _run_record(self) -> None:
         """Runs the session's observed call, never raising."""
+        # The task runs on a copy of the opener's context made inside
+        # open_session, before the caller knows the session id, so a tag the
+        # caller pushes afterward never reaches it. Tag the copy here, so the
+        # session's cost rows and events can be joined to its logs.
+        push_observability_tags({TAG_SPEECH_SESSION_ID: self.session_id})
         try:
             await self._client._record_session(self)
         except Exception as exception:
@@ -1128,6 +1136,7 @@ __all__ = [
     "SESSION_END_IDLE",
     "SESSION_END_PROVIDER_CLOSED",
     "SESSION_END_TIME_LIMIT",
+    "TAG_SPEECH_SESSION_ID",
     "TypeSessionEndReason",
     "compute_speech_to_speech_cost",
 ]

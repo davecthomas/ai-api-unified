@@ -1700,7 +1700,9 @@ async def talk(microphone, speaker):
 - Closing the session (or leaving its `async with`) reports one observability
   event and one cost line for the whole session: speech and text tokens, each
   at its own rate, timed from open to close. The line goes to the
-  request-cost scope that was active when the session opened. `close()` is
+  request-cost scope that was active when the session opened, and carries
+  the observability tag `speech_session_id` (`TAG_SPEECH_SESSION_ID`) set to
+  `session.session_id`. `close()` is
   safe from any task, including inside the `events()` loop, and returns after
   the report.
 - A session a provider error ended is reported as a failed call. The error
