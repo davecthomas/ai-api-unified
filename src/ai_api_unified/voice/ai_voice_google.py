@@ -624,6 +624,9 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         model_name: str = (
             self.selected_model.name if self.selected_model else self.default_model_id
         )
+        # The model used here may have been selected after construction, so
+        # its lifecycle is checked before any provider call.
+        enforce_model_lifecycle(PROVIDER_GOOGLE, model_name)
 
         def _generate_audio() -> bytes:
             """

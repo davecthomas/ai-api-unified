@@ -15,13 +15,21 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from ai_api_unified.pricing.pricing_registry import (
+# The Google voice engine needs the Google SDKs, and synthesis converts audio
+# with pydub; skip on installs without them.
+pytest.importorskip("google.genai")
+pytest.importorskip("google.cloud.texttospeech")
+pytest.importorskip("google.cloud.speech_v1p1beta1")
+pytest.importorskip("pydub")
+
+from ai_api_unified.pricing import pricing_registry  # noqa: E402
+from ai_api_unified.pricing.pricing_registry import (  # noqa: E402
     PROVIDER_GOOGLE,
     get_model_info,
 )
-from ai_api_unified.pricing.model_pricing import ModelLifecycleStatus
-from ai_api_unified.voice import ai_voice_google
-from ai_api_unified.voice.ai_voice_google import AIVoiceGoogle
+from ai_api_unified.pricing.model_pricing import ModelLifecycleStatus  # noqa: E402
+from ai_api_unified.voice import ai_voice_google  # noqa: E402
+from ai_api_unified.voice.ai_voice_google import AIVoiceGoogle  # noqa: E402
 
 
 def _voice(dict_settings: dict[str, str] | None = None) -> AIVoiceGoogle:
@@ -150,8 +158,10 @@ def test_an_empty_gemini_api_reply_is_an_error() -> None:
 
 
 def test_a_retiring_model_still_uses_cloud_text_to_speech_and_warns(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The registry warns once per model per process; start from none warned.
+    monkeypatch.setattr(pricing_registry, "_SET_WARNED_MODELS", set())
     with caplog.at_level(logging.WARNING):
         voice = _voice({"DEFAULT_GEMINI_TTS_MODEL": "gemini-2.5-pro-tts"})
     assert voice.default_model_id == "gemini-2.5-pro-tts"
@@ -171,6 +181,26 @@ def test_a_retiring_model_still_uses_cloud_text_to_speech_and_warns(
         )
     get_client.assert_not_called()
     voice._tts_client.synthesize_speech.assert_called_once()  # type: ignore[union-attr]
+
+
+def test_a_retiring_model_selected_after_construction_is_checked_at_synthesis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    voice = _voice()
+    voice.selected_model = next(
+        model
+        for model in voice.list_models_capabilities
+        if model.name == "gemini-3.1-flash-tts-preview"
+    )
+    # Under strict deprecations the call is refused before the provider.
+    monkeypatch.setenv("AI_STRICT_DEPRECATIONS", "true")
+    with pytest.raises(Exception, match="gemini-3.1-flash-tts-preview"):
+        voice.text_to_voice(
+            text_to_convert="Hello there.",
+            voice=voice._resolve_voice(None),
+            audio_format=voice.default_audio_format,
+        )
+    voice._tts_client.synthesize_speech.assert_not_called()  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize(

@@ -30,6 +30,8 @@ def _catalogs() -> dict[str, list[str]]:
     pytest.importorskip("anthropic")
     pytest.importorskip("boto3")
     pytest.importorskip("google.genai")
+    pytest.importorskip("google.cloud.texttospeech")
+    pytest.importorskip("google.cloud.speech_v1p1beta1")
     pytest.importorskip("voyageai")
     from ai_api_unified.completions.ai_anthropic_completions import (
         AiAnthropicCompletions,

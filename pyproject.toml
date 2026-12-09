@@ -137,7 +137,7 @@ google_gemini = [
   # 2.26.0, and our "googleapis-common-protos>=1.63.0" floor sat below the
   # >=1.69.2 google-api-core actually requires. Let the Google libraries own
   # both ranges.
-  "google-genai (>=2.10.0,<4.0.0)",
+  "google-genai (>=2.25.0,<4.0.0)",
   "google-cloud-texttospeech (>=2.29.0)",
 ]
 middleware-pii-redaction = [

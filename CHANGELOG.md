@@ -13,7 +13,8 @@ version lives in `pyproject.toml` (see the README release section).
   so the library calls the Gemini API through `google-genai`, with an API
   key or a service account. `text_to_voice_with_emotion_prompt` sends the
   prompt as the text's speech style, which the model follows and does not
-  read aloud.
+  read aloud. The `google_gemini` extra needs `google-genai` 2.25.0 or
+  later for that field.
 
 ### Changed
 
@@ -26,8 +27,9 @@ version lives in `pyproject.toml` (see the README release section).
   2027-06-15 and `gemini-3.1-flash-tts-preview` on 2027-02-28. New and
   inactive projects lose access on 2027-01-28. The library marks all three
   deprecated with `gemini-3.8-flash-tts` as the replacement, so selecting
-  one warns, and `"strict_deprecations": true` refuses it. They keep
-  working through Cloud Text-to-Speech until Google's dates.
+  one warns, and `"strict_deprecations": true` refuses it. The check also
+  runs at synthesis, so a model selected after construction is covered.
+  They keep working through Cloud Text-to-Speech until Google's dates.
 
 ### Fixed
 
