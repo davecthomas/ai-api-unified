@@ -18,8 +18,9 @@ version lives in `pyproject.toml` (see the README release section).
   truncates the reply item at the point playback reached and deletes
   replies queued behind it. A failed response ends the session with the
   provider's error once its usage is counted. A tool call reaches the
-  caller only from a finished function-call item, and arguments that are
-  not a JSON object go back to the model to retry. The reply's final
+  caller only from a finished function-call item in a response the caller
+  did not interrupt, and arguments that are not a JSON object go back to
+  the model to retry. The reply's final
   transcript arrives once its audio would have finished playing, and an
   interrupted reply has none. The `openai_speech` extra needs `openai`
   2.32.0 or later.

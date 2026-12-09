@@ -827,6 +827,11 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
             # Early return: bookkeeping only.
             return []
         if str_type == "response.output_item.done":
+            if _get(event, "response_id") in self._set_response_ids_muted:
+                await self._drop_muted_tool_call(_get(event, "item"))
+                # Early return: the caller interrupted this response, so its
+                # tool call is not run.
+                return []
             # Early return with the tool call, if the item is a finished one.
             return await self._tool_call_events(_get(event, "item"))
         if str_type == "response.done":
@@ -834,6 +839,32 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
             return await self._on_response_done(_get(event, "response"))
         # Normal return: an event the neutral types do not carry.
         return []
+
+    async def _drop_muted_tool_call(self, object_item: Any) -> None:
+        """
+        Removes a function call that finished in a response the caller
+        interrupted, so the model does not see a call that was never
+        answered. Fails open: the drop matters more than the cleanup.
+        """
+        if _get(object_item, "type") != ITEM_TYPE_FUNCTION_CALL:
+            # Early return: not a tool call.
+            return None
+        str_item_id: str = str(_get(object_item, "id", "") or "")
+        _LOGGER.info(
+            "openai realtime dropped tool call %s from an interrupted response",
+            _get(object_item, "name"),
+        )
+        if not str_item_id:
+            # Early return: no item to delete.
+            return None
+        try:
+            await self._send(
+                {"type": "conversation.item.delete", "item_id": str_item_id}
+            )
+        except Exception as exception:
+            _LOGGER.debug("openai realtime item delete failed: %s", exception)
+        # Normal return after the delete.
+        return None
 
     async def _tool_call_events(self, object_item: Any) -> list[AISpeechEvent]:
         """

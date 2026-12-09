@@ -678,6 +678,32 @@ class TestConversation:
         assert connection.sent_types()[-1] == "response.cancel"
         assert not any(isinstance(e, AISpeechAudioOutputEvent) for e in list_events)
 
+    def test_a_tool_call_from_an_interrupted_response_is_not_run(self) -> None:
+        async def scenario() -> tuple[FakeConnection, list[AISpeechEvent]]:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session()
+            connection.push({"type": "response.created", "response": {"id": "r1"}})
+            task = asyncio.create_task(_collect(session))
+            await asyncio.sleep(0.05)
+            await session.send_text("Never mind.")
+            # A call the provider finished before it saw the cancel.
+            connection.push(
+                {
+                    "type": "response.output_item.done",
+                    "response_id": "r1",
+                    "item": {**_function_call('{"zone": "UTC"}'), "id": "fc1"},
+                }
+            )
+            await asyncio.sleep(0.05)
+            await session.close()
+            return connection, await task
+
+        connection, list_events = _run(scenario())
+        assert not any(isinstance(e, AISpeechToolCallEvent) for e in list_events)
+        assert {"type": "conversation.item.delete", "item_id": "fc1"} in (
+            connection.list_sent
+        )
+
     def test_the_final_transcript_waits_for_the_audio_to_play(self) -> None:
         async def scenario() -> tuple[list[bool], list[AISpeechEvent]]:
             connection = FakeConnection([SESSION_CREATED])
