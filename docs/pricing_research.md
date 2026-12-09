@@ -79,6 +79,8 @@ models split into input / cached-input / output.
 | Bedrock | amazon.nova-lite | 0.06 | n/a | 0.24 | high |
 | Bedrock | amazon.nova-pro | 0.80 | n/a | 3.20 | high |
 | Bedrock | amazon.nova-premier | 2.50 | n/a | 12.50 | high |
+| Bedrock | us.amazon.ergo-1.0 | 1.10 | 0.033 | 3.30 | high |
+| Bedrock | global.amazon.ergo-1.0 | 1.00 | 0.03 | 3.00 | high |
 | Bedrock | claude-3-5-haiku | 0.80 | n/a | 4.00 | high |
 | Bedrock | deepseek.v3.2 | 0.62 | n/a | 1.85 | high |
 | Bedrock | us.deepseek.r1-v1:0 | 1.35 | n/a | 5.40 | high |

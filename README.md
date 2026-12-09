@@ -1,4 +1,4 @@
-# ai-api-unified 4.3.0
+# ai-api-unified 4.4.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -48,6 +48,7 @@ models is a configuration change: set the capability's engine and model in
 | Completions | Anthropic | `claude` | `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5` (default), `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-haiku-4-5` |
 | Completions | Google | `google-gemini` | `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-3.8-flash` (default), `gemini-3.7-flash` ⚠, `gemini-3.6-flash`, `gemini-3.5-flash` ⚠, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` ⚠ until 2027-05-07, `gemini-3.1-pro-preview`, `gemini-2.5-pro` ⚠ until 2026-12-01, `gemini-2.5-flash` ⚠ until 2026-12-01, `gemini-2.5-flash-lite` |
 | Completions | Amazon Bedrock: Amazon Nova | `bedrock`, `nova` | `us.amazon.nova-2-lite-v1:0`, `amazon.nova-micro-v1:0`, `amazon.nova-lite-v1:0` (default), `amazon.nova-pro-v1:0`, `amazon.nova-premier-v1:0` |
+| Completions | Amazon Bedrock: Amazon Ergo | `bedrock` | `us.amazon.ergo-1.0`, `global.amazon.ergo-1.0` |
 | Completions | Amazon Bedrock: Anthropic Claude | `bedrock`, `anthropic` | `us.anthropic.claude-fable-5-2`, `us.anthropic.claude-fable-5-1`, `us.anthropic.claude-opus-5-5`, `us.anthropic.claude-sonnet-5-5`, `us.anthropic.claude-haiku-5-5`, `us.anthropic.claude-opus-5`, `us.anthropic.claude-sonnet-5`, `us.anthropic.claude-3-5-haiku-20241022-v1:0` |
 | Completions | Amazon Bedrock: DeepSeek | `bedrock` | `deepseek.v3.2`, `us.deepseek.r1-v1:0` |
 | Completions | Amazon Bedrock: Qwen (Alibaba) | `bedrock` | `qwen.qwen3-next-80b-a3b`, `qwen.qwen3-235b-a22b-2507-v1:0`, `qwen.qwen3-coder-next`, `qwen.qwen3-32b-v1:0` |
@@ -2955,6 +2956,22 @@ All are text-only, stream, and are priced in the registry. None supports
 `count_tokens`. Enable each model under **Model access** in the Bedrock
 console first. For a model outside your default region, set
 `providers.aws.region` or pass `region=` to `AiBedrockCompletions`.
+
+##### Amazon Ergo on Bedrock
+
+Ergo is Amazon's open-weight model for coding and agent work (1M-token
+context, 128K output, text only). Bedrock serves it only through an
+inference profile: `us.amazon.ergo-1.0` routes among US Regions, and
+`global.amazon.ergo-1.0` runs in any enabled Region at about 10% less.
+
+```json
+"completions": {"engine": "bedrock", "model": "global.amazon.ergo-1.0"}
+```
+
+It supports tool calls, structured output, streaming, and prompt caching.
+It always reasons and does not support `count_tokens`. Ergo's reasoning
+comes out of the same token budget as the answer, so a call with no
+`max_response_tokens` sends 8192, the minimum the model card asks for.
 
 For current Bedrock model IDs, use the AWS documentation:
 

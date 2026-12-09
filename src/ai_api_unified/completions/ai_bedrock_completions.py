@@ -99,8 +99,10 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
     # Model families with Converse toolConfig support that this engine maps.
     # DeepSeek V3.x, Qwen3, and GLM tool calling was verified live on
     # 2026-09-25; DeepSeek R1 rejects toolConfig, so only "deepseek.v3" matches.
+    # Amazon Ergo lists client-side tool use on its model card.
     TUPLE_TOOL_USE_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
         "nova",
+        "amazon.ergo",
         "anthropic.claude",
         "deepseek.v3",
         "qwen.qwen3",
@@ -117,14 +119,17 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         "deepseek.v3",
         "qwen.qwen3",
         "zai.glm",
+        "amazon.ergo",
     )
     # Open-weight families served on Bedrock: text-only input, and no
     # CountTokens support (both per the Bedrock model cards, and CountTokens
-    # verified live on 2026-09-25).
+    # verified live on 2026-09-25). Amazon Ergo is open-weight too: its card
+    # lists text input only and no CountTokens.
     TUPLE_OPEN_WEIGHT_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
         "deepseek.",
         "qwen.",
         "zai.glm",
+        "amazon.ergo",
     )
     # Models that reject an assistant prefill (the last turn must be the
     # user's). "claude-opus-5" also matches opus-5-5, "claude-sonnet-5"
@@ -155,6 +160,7 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         "qwen.qwen3-next",
         "qwen.qwen3-32b",
         "qwen.qwen3-235b",
+        "amazon.ergo",
     )
     # Models that reject a forced toolChoice; they run tool use on auto only.
     TUPLE_NO_FORCED_TOOL_CHOICE_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
@@ -182,13 +188,16 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         "claude-mythos-5",
     )
     # Models that accept Converse cachePoint blocks (explicit prompt caching;
-    # same AWS page). Nova's checkpoints take the default 5-minute TTL only.
+    # same AWS page). Nova's checkpoints take the default 5-minute TTL only;
+    # Amazon Ergo's card lists implicit and explicit caching with a 30-minute
+    # cache-write TTL.
     TUPLE_PROMPT_CACHE_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
         TUPLE_PROMPT_CACHE_1H_TTL_MODEL_MARKERS
         + (
             "claude-3-7-sonnet",
             "claude-3-5-sonnet-20241022-v2",
             "nova",
+            "amazon.ergo",
         )
     )
 
@@ -233,14 +242,14 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
                 for marker in cls.TUPLE_REASONING_MODEL_MARKERS
             ),
             supported_data_types=list_data_types,
-            # Open-weight families (DeepSeek, Qwen, GLM) read text only.
+            # Open-weight families (DeepSeek, Qwen, GLM, Ergo) read text only.
             accepts_conversation_images=not bool_open_weight,
             supports_streaming=True,
             supports_async=True,
             supports_token_counting=not bool_open_weight,
             supports_tool_use=bool_supports_tool_use,
             supports_structured_output=bool_supports_structured_output,
-            # AWS documents implicit caching for Nova and for the Claude models
+            # AWS documents implicit caching for Nova, Ergo, and the Claude models
             # that support prompt caching, which is the same set that accepts
             # cachePoint blocks.
             implicit_prompt_caching=bool_prompt_cache,
@@ -320,8 +329,12 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
 
     # Context windows in tokens, from the Bedrock model cards. Nova 2 and
     # the Claude 5.x models accept on-demand traffic only through a geo or
-    # global inference profile, so the us. profile IDs are cataloged.
+    # global inference profile, so the us. profile IDs are cataloged. Amazon
+    # Ergo has no in-Region inference either: the us. profile serves US
+    # Regions and global. every other enabled Region, at a lower price.
     DICT_CONTEXT_WINDOWS: dict[str, int] = {
+        "us.amazon.ergo-1.0": 1_000_000,
+        "global.amazon.ergo-1.0": 1_000_000,
         "deepseek.v3.2": 164_000,
         "us.deepseek.r1-v1:0": 128_000,
         "qwen.qwen3-next-80b-a3b": 256_000,
@@ -348,8 +361,11 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
 
     @property
     def list_model_names(self) -> list[str]:
-        # Verified against the Bedrock model cards on 2026-09-25.
+        # Verified against the Bedrock model cards on 2026-09-25; Amazon Ergo
+        # on 2026-12-09.
         return [
+            "us.amazon.ergo-1.0",
+            "global.amazon.ergo-1.0",
             "us.amazon.nova-2-lite-v1:0",
             "amazon.nova-micro-v1:0",
             "amazon.nova-lite-v1:0",
@@ -490,6 +506,27 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
     # maxTokens for a text call with no caller cap on a budget-era Claude
     # model: room for the smallest budget (1024) plus the answer reserve.
     BUDGET_DEFAULT_MAX_TOKENS: ClassVar[int] = 4096
+
+    # The smallest maxTokens a call with no caller cap sends, per model. Amazon
+    # Ergo's card says to keep it at 8192 or more, since its reasoning is
+    # drawn from the same budget; a smaller default returns no answer.
+    DICT_DEFAULT_MAX_TOKENS_FLOOR_MODEL_MARKERS: ClassVar[dict[str, int]] = {
+        "amazon.ergo": 8192,
+    }
+
+    def _default_max_tokens(self, int_engine_default: int) -> int:
+        """The maxTokens for a call with no caller cap on this model."""
+        str_lower: str = self.model.lower()
+        int_floor: int = max(
+            (
+                int_value
+                for str_marker, int_value in self.DICT_DEFAULT_MAX_TOKENS_FLOOR_MODEL_MARKERS.items()
+                if str_marker in str_lower
+            ),
+            default=0,
+        )
+        # Normal return with the engine default, raised to the model's floor.
+        return max(int_engine_default, int_floor)
 
     def _thinking_converse_kwargs(
         self,
@@ -898,7 +935,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         inference_config = {
             "temperature": 0.2,
             "topP": 0.85,
-            "maxTokens": max_response_tokens or 256,
+            "maxTokens": max_response_tokens or self._default_max_tokens(256),
         }
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
             self._build_completions_observability_input_metadata(
@@ -1022,7 +1059,12 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             if other_params is not None and other_params.system_prompt is not None
             else AICompletionsPromptParamsBase.DEFAULT_SYSTEM_PROMPT
         )
-        inference_config = {"temperature": 0.2, "topP": 0.85, "maxTokens": 256}
+        int_stream_max_tokens: int = self._default_max_tokens(256)
+        inference_config = {
+            "temperature": 0.2,
+            "topP": 0.85,
+            "maxTokens": int_stream_max_tokens,
+        }
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
             self._build_completions_observability_input_metadata(
                 prompt=prompt,
@@ -1033,7 +1075,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         )
         dict_thinking_kwargs: dict[str, Any] = self._thinking_converse_kwargs(
             other_params,
-            max_tokens=256,
+            max_tokens=int_stream_max_tokens,
             inference_config=inference_config,
             bool_default_max_tokens=True,
         )
@@ -2086,7 +2128,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             "system": self._build_converse_system(
                 system_prompt, prompt_cache, messages, dict_merge_options
             ),
-            "inferenceConfig": {"maxTokens": max_response_tokens or 1024},
+            "inferenceConfig": {
+                "maxTokens": max_response_tokens or self._default_max_tokens(1024)
+            },
         }
         if tools:
             dict_request_kwargs["toolConfig"] = self._build_converse_tool_config(

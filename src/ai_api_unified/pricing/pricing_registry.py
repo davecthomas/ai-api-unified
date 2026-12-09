@@ -44,12 +44,17 @@ _EFFECTIVE_AUG: date = date(2026, 8, 3)
 _EFFECTIVE_SEP: date = date(2026, 9, 25)
 # Rates from the 2026-11-15 provider sweep.
 _EFFECTIVE_NOV: date = date(2026, 11, 15)
+# Amazon Ergo launch date on Bedrock (its model card).
+_EFFECTIVE_ERGO: date = date(2026, 12, 1)
 _SRC_OPENAI: str = "https://developers.openai.com/api/docs/pricing"
 _SRC_GOOGLE: str = "https://ai.google.dev/gemini-api/docs/pricing"
 _SRC_GOOGLE_DEP: str = "https://ai.google.dev/gemini-api/docs/deprecations"
 _SRC_BEDROCK: str = "https://aws.amazon.com/bedrock/pricing/"
 _SRC_BEDROCK_PRICING_API: str = (
     "AWS Price List API (service AmazonBedrock), https://aws.amazon.com/bedrock/pricing/"
+)
+_SRC_BEDROCK_ERGO: str = (
+    "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html"
 )
 _SRC_ANTHROPIC: str = "https://platform.claude.com/docs/en/about-claude/models/overview"
 _SRC_VOYAGE: str = "https://docs.voyageai.com/docs/pricing"
@@ -1215,6 +1220,33 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 None,
                 _SRC_BEDROCK,
                 notes="Bedrock reports cacheWriteInputTokens for this model but is partner-priced, and no authoritative AWS cache-write rate has been sourced. Writes fall back to the base input rate; if AWS charges a premium, that under-reports it. Add write_5m_r once the rate is confirmed.",
+            ),
+        ),
+        # Amazon Ergo is priced per inference profile: the US geo profile
+        # carries a 10% premium over the global one. Its cache write has a
+        # 30-minute TTL, the only one it offers, filed in the default slot.
+        _info(
+            PROVIDER_BEDROCK,
+            "us.amazon.ergo-1.0",
+            _tok(
+                "1.10",
+                "3.30",
+                "0.033",
+                _SRC_BEDROCK_ERGO,
+                effective=_EFFECTIVE_ERGO,
+                write_5m_r="1.375",
+            ),
+        ),
+        _info(
+            PROVIDER_BEDROCK,
+            "global.amazon.ergo-1.0",
+            _tok(
+                "1.00",
+                "3.00",
+                "0.03",
+                _SRC_BEDROCK_ERGO,
+                effective=_EFFECTIVE_ERGO,
+                write_5m_r="1.25",
             ),
         ),
         _info(
