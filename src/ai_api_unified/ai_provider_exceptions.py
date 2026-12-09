@@ -182,6 +182,26 @@ class AiProviderConfigurationValueError(AiProviderConfigurationError, ValueError
     """
 
 
+class AiModelDeniedError(ValueError):
+    """
+    The models.json allow/deny policy refuses a model the call needs. A
+    ValueError, the type the factory has always raised for it, so existing
+    handlers keep working; the type lets a caller tell a policy refusal from
+    a broken configuration.
+
+    Attributes:
+        engine: The engine token.
+        model: The model id, or "" for the engine's default.
+        reason: The policy's reason, for example "denied" or "not allowed".
+    """
+
+    def __init__(self, message: str, *, engine: str, model: str, reason: str) -> None:
+        super().__init__(message)
+        self.engine: str = engine
+        self.model: str = model
+        self.reason: str = reason
+
+
 class AiProviderRuntimeError(AiProviderError):
     """
     Raised when provider loading fails due to runtime issues unrelated to

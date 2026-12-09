@@ -60,6 +60,8 @@ DICT_OPERATION_BY_CAPABILITY: dict[str, str] = {
     "tts": OPERATION_GENERATE_CONTENT,
     "voice": OPERATION_GENERATE_CONTENT,
     "classification": OPERATION_CLASSIFICATION,
+    # A live spoken conversation is a chat, one span per session.
+    "speech_to_speech": OPERATION_CHAT,
 }
 FROZENSET_INFERENCE_OPERATIONS: frozenset[str] = frozenset(
     {OPERATION_CHAT, OPERATION_GENERATE_CONTENT}

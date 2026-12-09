@@ -106,6 +106,7 @@ from .middleware.cache_store import CacheStore, InMemoryCacheStore, set_cache_st
 from .middleware.middleware_config import ResponseCacheSettingsModel
 from .ai_provider_exceptions import (
     AiGuardrailBlockedError,
+    AiModelDeniedError,
     AiProviderConfigurationValueError,
 )
 from .middleware.guardrails import reset_guardrails, set_guardrail_classifier
@@ -200,6 +201,7 @@ __all__: list[str] = [
     "AIProviderOrgInfoCapability",
     "AIPromptResult",
     "AiGuardrailBlockedError",
+    "AiModelDeniedError",
     "AiProviderConfigurationValueError",
     "CacheStore",
     "GuardrailsSettingsModel",

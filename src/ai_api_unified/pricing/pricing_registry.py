@@ -46,6 +46,8 @@ _EFFECTIVE_SEP: date = date(2026, 9, 25)
 _EFFECTIVE_NOV: date = date(2026, 11, 15)
 # Amazon Ergo launch date on Bedrock (its model card).
 _EFFECTIVE_ERGO: date = date(2026, 12, 1)
+# Nova Sonic rates read from the AWS Price List API on 2026-12-09.
+_EFFECTIVE_NOVA_SONIC: date = date(2026, 12, 9)
 _SRC_OPENAI: str = "https://developers.openai.com/api/docs/pricing"
 _SRC_GOOGLE: str = "https://ai.google.dev/gemini-api/docs/pricing"
 _SRC_GOOGLE_DEP: str = "https://ai.google.dev/gemini-api/docs/deprecations"
@@ -1237,6 +1239,36 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 write_5m_r="1.375",
             ),
         ),
+        # Nova Sonic speech-to-speech bills speech and text tokens at
+        # separate rates: the main rates are speech tokens, the `text` tier
+        # text tokens (compute_speech_to_speech_cost reads both). Both
+        # models price the same in every Region that serves them.
+        *[
+            _info(
+                PROVIDER_BEDROCK,
+                str_sonic_model,
+                _tok(
+                    "3.00",
+                    "12.00",
+                    None,
+                    _SRC_BEDROCK_PRICING_API,
+                    effective=_EFFECTIVE_NOVA_SONIC,
+                    tiers=[
+                        AIPricingTier(
+                            label="text",
+                            token_rates=AITokenRates(
+                                input_per_1m=Decimal("0.33"),
+                                output_per_1m=Decimal("2.75"),
+                            ),
+                        )
+                    ],
+                    notes="Speech tokens at the main rates; text tokens "
+                    "(system prompt, history, transcripts, tool calls) at the "
+                    "`text` tier. No prompt cache, so no cache write rate.",
+                ),
+            )
+            for str_sonic_model in ("amazon.nova-2-sonic-v1:0", "amazon.nova-2-5-sonic")
+        ],
         _info(
             PROVIDER_BEDROCK,
             "global.amazon.ergo-1.0",
