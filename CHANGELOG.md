@@ -9,11 +9,11 @@ version lives in `pyproject.toml` (see the README release section).
 ### Fixed
 
 - A Gemini model that Google does not serve (404) raises
-  `AiProviderRequestError` with `status_code=404` when the client is built,
-  the same error a 404 raises on a request. 4.10.0 raised
+  `AiProviderRequestError` with `status_code=404` while `get_client` builds
+  the client, the same error a 404 raises on a request. 4.10.0 raised
   `AiProviderConfigurationValueError`, which a service such as the HTTP
-  gateway reads as a deployment fault, so a caller's misspelled model name
-  was blamed on the deployment. The fallback reason is `MODEL_UNAVAILABLE`,
+  gateway reads as a deployment fault, so the gateway blamed the deployment
+  for a caller's misspelled model name. The fallback reason is `MODEL_UNAVAILABLE`,
   and `provider_engine` names the engine. The factory and the router pass it
   through unchanged, and the router still skips a classifier that raises it.
 - `AIGoogleBase.get_client` keeps the type and status of any library error
