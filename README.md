@@ -1,4 +1,4 @@
-# ai-api-unified 4.5.1
+# ai-api-unified 4.6.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -1684,13 +1684,23 @@ async def talk(microphone, speaker):
 - Sessions are async only. `open_session` validates the config against
   `client.capabilities` before connecting (sample rates, voice, tools,
   history, turn detection) and raises ValueError for what the model lacks.
+  A setting you leave unset takes the model's best option.
 - Audio at the library boundary is always 16-bit little-endian mono PCM.
   The session config sets the rates: `input_format` (default 16 kHz) and
-  `output_format` (default 24 kHz).
+  `output_format` (default 24 kHz). Any of 8, 16, or 24 kHz works on every
+  model. When the model itself takes or speaks other rates
+  (`native_input_sample_rates`, `native_output_sample_rates`), the session
+  converts the audio; `session.provider_config` shows what the model gets.
+- `turn_detection` picks how the user's turn ends: `server` (after a pause),
+  `semantic` (the model also judges whether the words sound finished), or
+  `manual` (push to talk: call `session.end_user_turn()`). Unset, it takes
+  the first of the model's `turn_detection_modes`.
+- `session.send_image(data, "image/jpeg")` shows the model a picture
+  mid-conversation, on models with `supports_image_input`.
 - `events()` yields `audio`, `transcript` (`role`, `text`, `final`),
   `user_speech_started`, `user_speech_ended`, `interrupted`, `tool_call`,
   `turn_end`, and `usage`. A transcript with `final=False` previews the
-  model's reply before its audio; `final=True` is what it actually said.
+  model's reply before its audio; `final=True` is what it said.
 - `interrupted` means drop any queued playback. It can arrive after
   `turn_end`, because the model's audio arrives faster than it plays and the
   model counts playback in real time.
@@ -1700,14 +1710,14 @@ async def talk(microphone, speaker):
 - Closing the session (or leaving its `async with`) reports one observability
   event and one cost line for the whole session: speech and text tokens, each
   at its own rate, timed from open to close. The line goes to the
-  request-cost scope that was active when the session opened, and carries
+  request-cost scope that was active when the session opened, with
   the observability tag `speech_session_id` (`TAG_SPEECH_SESSION_ID`) set to
   `session.session_id`. `close()` is
   safe from any task, including inside the `events()` loop, and returns after
   the report.
-- A session a provider error ended is reported as a failed call. The error
-  carries the session's `usage` and `reported_usd_cost`, so its spend still
-  counts.
+- When a provider error ends a session, the library reports a failed call.
+  The error holds the session's `usage` and `reported_usd_cost`, so its
+  spend still counts.
 - A provider refusal (throttling, access denied, a bad voice) arrives from
   `events()` as `AiProviderRequestError`, not from `open_session`: Bedrock
   accepts the connection first.
@@ -1722,18 +1732,26 @@ Amazon Nova Sonic runs in us-east-1, us-west-2, eu-north-1, and
 ap-northeast-1 (set `AWS_REGION`), with 16 voices in 10 locales (`tiffany`
 and `matthew` speak every language), tool use, typed input, and history.
 An account holds 20 sessions per Region at once. Nova ends a session
-itself in two cases. Neither is an error: `events()` ends normally, the usage
-is recorded, and `session.end_reason` says which:
+itself in two cases. Neither is an error: `events()` ends normally, the session
+records its usage, and `session.end_reason` says which:
 
 - `time_limit`: at 8 minutes (`max_session_seconds`), even mid-conversation.
-- `idle`: after about 5 minutes without user speech or typed input.
-  Streaming silence does not keep a session open.
+- `idle`: after 295 seconds without user speech or typed input
+  (`idle_timeout_seconds`). Streaming silence does not keep a session open.
 
 To carry on past either, open a new session with `history`.
 `session.end_reason` is otherwise `client` (you closed it), `provider_closed`
-(the provider ended it for another reason), or `error` (`events()` raised). It costs $3.00 per 1M speech tokens in and $12.00 out, and
-$0.33 and $2.75 per 1M text tokens: about two cents a minute of conversation.
-The `bedrock_speech` extra needs Python 3.12 or later.
+(the provider ended it for another reason), or `error` (`events()` raised).
+It costs $3.00 per 1M speech tokens in and $12.00 out, and $0.33 and $2.75
+per 1M text tokens: about two cents a minute of conversation. The
+`bedrock_speech` extra needs Python 3.12 or later.
+
+What each model supports, from `client.capabilities`:
+
+| Model | Engine | Native audio rates | Turn detection | Images | Tools | Typed input | History | Session limit | Idle limit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `amazon.nova-2-5-sonic` | `nova-sonic` | 8, 16, 24 kHz in and out | `server` | No | Yes | Yes | Yes | 8 min | 295 s |
+| `amazon.nova-2-sonic-v1:0` | `nova-sonic` | 8, 16, 24 kHz in and out | `server` | No | Yes | Yes | Yes | 8 min | 295 s |
 
 Talk to it from the command line, through the microphone, or with a recorded
 question. Through laptop speakers the model hears its own reply, takes it for

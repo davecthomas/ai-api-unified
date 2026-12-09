@@ -394,6 +394,12 @@ class TestEngine:
         assert {"tiffany", "matthew"} <= {v.voice_id for v in caps.voices if v.polyglot}
         assert caps.input_sample_rates == [8000, 16000, 24000]
         assert caps.max_session_seconds == 480
+        assert caps.idle_timeout_seconds == 295
+        assert caps.turn_detection_modes == ["server"]
+        assert not caps.supports_image_input
+        # Nova speaks every rate it accepts, so the session never converts.
+        assert caps.native_input_sample_rates == []
+        assert caps.native_output_sample_rates == []
         assert caps.supports_interruption and caps.supports_tool_use
         assert caps.pricing is not None
         assert AINovaSonicSpeechToSpeech().list_model_names() == [

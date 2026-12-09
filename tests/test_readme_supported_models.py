@@ -57,8 +57,22 @@ def _catalogs() -> dict[str, list[str]]:
         # The catalogs are plain lists; read them without running __init__.
         return list(getattr(cls, str_name).fget(cls.__new__(cls)))
 
+    dict_speech: dict[str, list[str]] = {}
+    try:
+        from ai_api_unified.speech_to_speech.ai_bedrock_speech_to_speech import (
+            AINovaSonicSpeechToSpeech,
+        )
+
+        dict_speech["nova-sonic speech to speech"] = list(
+            AINovaSonicSpeechToSpeech.SUPPORTED_SPEECH_TO_SPEECH_MODELS
+        )
+    except ImportError:
+        # The async Bedrock SDK needs Python 3.12; older runs skip Nova.
+        pass
+
     # Normal return with every engine catalog keyed by a readable label.
     return {
+        **dict_speech,
         "openai completions": _property(AiOpenAICompletions, "list_model_names"),
         "claude completions": _property(AiAnthropicCompletions, "list_model_names"),
         "gemini completions": list(GEMINI_MODEL_SPECS),

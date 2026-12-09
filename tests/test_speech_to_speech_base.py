@@ -76,6 +76,12 @@ class FakeSession(AISpeechToSpeechSession):
     ) -> None:
         self.list_sent.append(("tool_result", (tool_call_id, str_content)))
 
+    async def _send_image_provider(self, image: bytes, mime_type: str) -> None:
+        self.list_sent.append(("image", (image, mime_type)))
+
+    async def _end_user_turn_provider(self) -> None:
+        self.list_sent.append(("end_turn", None))
+
     async def _events_provider(self) -> AsyncIterator[AISpeechEvent]:
         for event in self.list_events:
             yield event
@@ -99,6 +105,12 @@ class FakeSpeechClient(AIBaseSpeechToSpeech):
         super().__init__(model=model, **kwargs)
         self.session: FakeSession | None = None
         self.bool_tools: bool = True
+        self.list_input_rates: list[int] = [16000]
+        self.list_output_rates: list[int] = [24000]
+        self.list_native_input_rates: list[int] = []
+        self.list_native_output_rates: list[int] = []
+        self.list_turn_modes: list[str] = ["server"]
+        self.bool_images: bool = False
 
     def list_model_names(self) -> list[str]:
         return [SONIC]
@@ -108,8 +120,12 @@ class FakeSpeechClient(AIBaseSpeechToSpeech):
         return AISpeechToSpeechCapabilities(
             model=self.model or SONIC,
             context_window_length=1000,
-            input_sample_rates=[16000],
-            output_sample_rates=[24000],
+            input_sample_rates=self.list_input_rates,
+            output_sample_rates=self.list_output_rates,
+            native_input_sample_rates=self.list_native_input_rates,
+            native_output_sample_rates=self.list_native_output_rates,
+            turn_detection_modes=self.list_turn_modes,
+            supports_image_input=self.bool_images,
             voices=[AISpeechVoice(voice_id="v1", locale="en-US")],
             default_voice_id="v1",
             supports_text_input=True,
@@ -584,6 +600,112 @@ class TestSession:
         # The report carries the session id, which the caller only learns
         # after open_session returns, too late to tag the report itself.
         assert report.tags[TAG_SPEECH_SESSION_ID] == str_session_id
+
+
+# ── Capability-driven behavior ──────────────────────────────────────────────
+
+
+def _resampling_client() -> FakeSpeechClient:
+    """A model that takes and speaks only 24 kHz, like most realtime APIs."""
+    client = FakeSpeechClient()
+    client.list_input_rates = [8000, 16000, 24000]
+    client.list_output_rates = [8000, 16000, 24000]
+    client.list_native_input_rates = [24000]
+    client.list_native_output_rates = [24000]
+    return client
+
+
+class TestCapabilityDriven:
+    def test_audio_is_converted_to_the_models_rate_and_back(self) -> None:
+        async def scenario() -> tuple[FakeSession, list[AISpeechEvent]]:
+            session = await _resampling_client().open_session(
+                AISpeechSessionConfig(
+                    input_format=AISpeechAudioFormat(sample_rate_hertz=16000),
+                    output_format=AISpeechAudioFormat(sample_rate_hertz=16000),
+                )
+            )
+            assert isinstance(session, FakeSession)
+            session.list_events = [
+                AISpeechAudioOutputEvent(
+                    audio=b"\x01\x00" * 2400, sample_rate_hertz=24000
+                )
+            ]
+            # 100 ms at 16 kHz.
+            await session.send_audio(b"\x02\x00" * 1600)
+            return session, await _collect(session)
+
+        session, list_events = _run(scenario())
+        assert session.provider_config.input_format.sample_rate_hertz == 24000
+        assert session.provider_config.output_format.sample_rate_hertz == 24000
+        # The provider got 24 kHz: about 2400 samples for 100 ms.
+        int_sent = sum(len(pcm) for kind, pcm in session.list_sent if kind == "audio")
+        assert 2390 * 2 <= int_sent <= 2400 * 2
+        # The caller got 16 kHz back, labeled so.
+        event_audio = list_events[0]
+        assert isinstance(event_audio, AISpeechAudioOutputEvent)
+        assert event_audio.sample_rate_hertz == 16000
+        assert 1590 * 2 <= len(event_audio.audio) <= 1600 * 2
+        # Usage counts the caller's audio, at the caller's rate.
+        assert session._int_audio_bytes_sent == 1600 * 2
+
+    def test_rates_the_model_takes_pass_through(self) -> None:
+        async def scenario() -> FakeSession:
+            session = await FakeSpeechClient().open_session()
+            assert isinstance(session, FakeSession)
+            await session.send_audio(b"\x02\x00" * 10)
+            return session
+
+        session = _run(scenario())
+        assert session.list_sent == [("audio", b"\x02\x00" * 10)]
+        assert session.provider_config.input_format == session.config.input_format
+
+    def test_turn_detection_defaults_to_the_preferred_mode(self) -> None:
+        client = FakeSpeechClient()
+        client.list_turn_modes = ["semantic", "server", "manual"]
+        config = client.capabilities.provider_config(AISpeechSessionConfig())
+        assert config.turn_detection == "semantic"
+
+    def test_an_unsupported_turn_detection_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="no 'semantic' turn detection"):
+            FakeSpeechClient().validate_session_config(
+                AISpeechSessionConfig(turn_detection="semantic")
+            )
+
+    def test_end_user_turn_needs_manual_turn_detection(self) -> None:
+        async def scenario() -> FakeSession:
+            client = FakeSpeechClient()
+            session = await client.open_session()
+            with pytest.raises(ValueError, match="turn_detection='manual'"):
+                await session.end_user_turn()
+            client.list_turn_modes = ["server", "manual"]
+            session_manual = await client.open_session(
+                AISpeechSessionConfig(turn_detection="manual")
+            )
+            await session_manual.end_user_turn()
+            await session.close()
+            await session_manual.close()
+            assert isinstance(session_manual, FakeSession)
+            return session_manual
+
+        assert ("end_turn", None) in _run(scenario()).list_sent
+
+    def test_send_image_needs_a_model_that_takes_images(self) -> None:
+        async def scenario() -> FakeSession:
+            client = FakeSpeechClient()
+            session = await client.open_session()
+            with pytest.raises(NotImplementedError, match="does not accept images"):
+                await session.send_image(b"\x89PNG", "image/png")
+            await session.close()
+            client.bool_images = True
+            session_images = await client.open_session()
+            with pytest.raises(ValueError, match="image/"):
+                await session_images.send_image(b"\x89PNG", "text/plain")
+            await session_images.send_image(b"\x89PNG", "image/png")
+            await session_images.close()
+            assert isinstance(session_images, FakeSession)
+            return session_images
+
+        assert ("image", (b"\x89PNG", "image/png")) in _run(scenario()).list_sent
 
 
 # ── Cost ────────────────────────────────────────────────────────────────────

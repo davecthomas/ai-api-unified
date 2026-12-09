@@ -4,6 +4,33 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.6.0
+
+### Added
+
+- Speech-to-speech capability fields that tell a client what each model
+  does, so engines can differ while the session API stays the same:
+  `native_input_sample_rates` and `native_output_sample_rates`,
+  `turn_detection_modes` (preferred first), `supports_image_input`, and
+  `idle_timeout_seconds` (295 on Nova Sonic).
+- Every model accepts 8, 16, or 24 kHz audio. When a model takes or speaks
+  other rates, the session converts at its edge (a standard-library
+  converter, about 3 ms of CPU per second of 24 kHz audio), and
+  `session.provider_config` shows the rates the model gets.
+- `AISpeechSessionConfig.turn_detection` (`server`, `semantic`, `manual`),
+  defaulting to the model's preferred mode, and
+  `session.end_user_turn()` for push to talk in `manual` mode.
+- `session.send_image(data, mime_type)` on models with
+  `supports_image_input`.
+- The README's speech-to-speech section has a table of what each model
+  supports, and the supported-models test now covers speech-to-speech
+  models.
+
+### Changed
+
+- Engines build their wire setup from `session.provider_config`, not from
+  the caller's config.
+
 ## 4.5.1
 
 ### Fixed
