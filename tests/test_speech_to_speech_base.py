@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from array import array
 import pickle
 import traceback
 from collections.abc import AsyncIterator
@@ -41,6 +42,7 @@ from ai_api_unified.speech_to_speech import (
     AISpeechToSpeechSession,
     AISpeechToSpeechSessionClosedError,
     AISpeechTranscriptEvent,
+    AISpeechTurnEndEvent,
     AISpeechUsage,
     AISpeechUsageEvent,
     AISpeechUserSpeechStartedEvent,
@@ -637,14 +639,15 @@ class TestCapabilityDriven:
         session, list_events = _run(scenario())
         assert session.provider_config.input_format.sample_rate_hertz == 24000
         assert session.provider_config.output_format.sample_rate_hertz == 24000
-        # The provider got 24 kHz: about 2400 samples for 100 ms.
+        # The provider got 24 kHz: about 2400 samples for 100 ms, less the
+        # ~1.5 ms the converter holds until the next chunk or end of turn.
         int_sent = sum(len(pcm) for kind, pcm in session.list_sent if kind == "audio")
         assert 2360 * 2 <= int_sent <= 2400 * 2
-        # The caller got 16 kHz back, labeled so.
-        event_audio = list_events[0]
-        assert isinstance(event_audio, AISpeechAudioOutputEvent)
-        assert event_audio.sample_rate_hertz == 16000
-        assert 1570 * 2 <= len(event_audio.audio) <= 1600 * 2
+        # The caller got all 100 ms back at 16 kHz, labeled so: the stream's
+        # end released the converter's tail.
+        list_audio = [e for e in list_events if isinstance(e, AISpeechAudioOutputEvent)]
+        assert {e.sample_rate_hertz for e in list_audio} == {16000}
+        assert sum(len(e.audio) for e in list_audio) == 1600 * 2
         # Usage counts the caller's audio, at the caller's rate.
         assert session._int_audio_bytes_sent == 1600 * 2
 
@@ -688,6 +691,98 @@ class TestCapabilityDriven:
             return session_manual
 
         assert ("end_turn", None) in _run(scenario()).list_sent
+
+    def test_end_user_turn_sends_the_whole_turn(self) -> None:
+        async def scenario() -> FakeSession:
+            client = _resampling_client()
+            client.list_turn_modes = ["manual"]
+            session = await client.open_session(
+                AISpeechSessionConfig(
+                    turn_detection="manual",
+                    input_format=AISpeechAudioFormat(sample_rate_hertz=16000),
+                )
+            )
+            assert isinstance(session, FakeSession)
+            await session.send_audio(b"\x02\x00" * 1600)
+            await session.end_user_turn()
+            await session.close()
+            return session
+
+        session = _run(scenario())
+        list_kinds = [kind for kind, _ in session.list_sent]
+        assert list_kinds[-1] == "end_turn"
+        # All 100 ms reached the model before the turn ended.
+        int_sent = sum(len(pcm) for kind, pcm in session.list_sent if kind == "audio")
+        assert int_sent == 2400 * 2
+
+    def test_a_turn_end_releases_the_replys_last_audio(self) -> None:
+        async def scenario() -> list[AISpeechEvent]:
+            session = await _resampling_client().open_session(
+                AISpeechSessionConfig(
+                    output_format=AISpeechAudioFormat(sample_rate_hertz=16000)
+                )
+            )
+            assert isinstance(session, FakeSession)
+            session.list_events = [
+                AISpeechAudioOutputEvent(
+                    audio=b"\x01\x00" * 2400, sample_rate_hertz=24000
+                ),
+                AISpeechTurnEndEvent(),
+            ]
+            session.event_hold_open = asyncio.Event()
+            task = asyncio.create_task(_collect(session))
+            await asyncio.sleep(0.01)
+            await session.close()
+            return await task
+
+        list_events = _run(scenario())
+        int_turn_end = next(
+            index
+            for index, event in enumerate(list_events)
+            if isinstance(event, AISpeechTurnEndEvent)
+        )
+        list_audio = [
+            e
+            for e in list_events[:int_turn_end]
+            if isinstance(e, AISpeechAudioOutputEvent)
+        ]
+        # The whole reply arrives before turn_end.
+        assert sum(len(e.audio) for e in list_audio) == 1600 * 2
+
+    def test_an_interruption_drops_the_held_reply_audio(self) -> None:
+        async def scenario() -> list[AISpeechEvent]:
+            session = await _resampling_client().open_session(
+                AISpeechSessionConfig(
+                    output_format=AISpeechAudioFormat(sample_rate_hertz=16000)
+                )
+            )
+            assert isinstance(session, FakeSession)
+            session.list_events = [
+                AISpeechAudioOutputEvent(
+                    audio=b"\x00\x40" * 2400, sample_rate_hertz=24000
+                ),
+                AISpeechInterruptedEvent(),
+                AISpeechAudioOutputEvent(
+                    audio=b"\x01\x00" * 2400, sample_rate_hertz=24000
+                ),
+                AISpeechTurnEndEvent(),
+            ]
+            return await _collect(session)
+
+        list_events = _run(scenario())
+        int_interrupted = next(
+            index
+            for index, event in enumerate(list_events)
+            if isinstance(event, AISpeechInterruptedEvent)
+        )
+        list_after = [
+            e
+            for e in list_events[int_interrupted:]
+            if isinstance(e, AISpeechAudioOutputEvent)
+        ]
+        # Only the new reply's 100 ms; none of the interrupted one's tail.
+        assert sum(len(e.audio) for e in list_after) == 1600 * 2
+        assert max(abs(v) for v in array("h", list_after[0].audio)) < 0x100
 
     def test_send_image_needs_a_model_that_takes_images(self) -> None:
         async def scenario() -> FakeSession:

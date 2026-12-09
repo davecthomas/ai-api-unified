@@ -101,14 +101,58 @@ class PcmResampler:
                 FILTER_CUTOFF_FRACTION * int_rate_low / 2.0 / int_rate_in
             )
         )
+        self._list_carry: list[int] = []
+        self._int_phase: int = 0
+        self._bytes_pending: bytes = b""
+        self.reset()
+
+    def reset(self) -> None:
+        """
+        Drops any held audio and starts a new stream, for audio the caller
+        has discarded (an interrupted reply).
+        """
         # Input samples not yet fully used. It starts with K - 1 zeros so
         # the first output sample is centered on the first input sample.
-        self._list_carry: list[int] = [0] * (self._int_half_width - 1)
+        self._list_carry = [0] * (self._int_half_width - 1)
         # Position of the next output sample's window start, in 1/up input
         # samples, counted from the first sample of the carried buffer.
-        self._int_phase: int = 0
+        self._int_phase = 0
         # An odd trailing byte, held until its sample's second byte comes.
-        self._bytes_pending: bytes = b""
+        self._bytes_pending = b""
+
+    def flush(self) -> bytes:
+        """
+        Ends the stream: returns the output still held for look-ahead (the
+        last ~1.5 ms), as if silence followed, then starts a new stream.
+
+        Returns:
+            The remaining PCM at `int_rate_out`; empty when nothing is held.
+        """
+        if self.is_identity:
+            # Early return: nothing is ever held.
+            return b""
+        int_real_length: int = len(self._list_carry)
+        list_buffer: list[int] = self._list_carry + [0] * self._int_half_width
+        list_out: list[int] = []
+        int_up: int = self._int_up
+        int_window: int = 2 * self._int_half_width
+        int_phase: int = self._int_phase
+        # Loop while the next output sample is centered on held audio, not
+        # on the silence padding after it.
+        while int_phase // int_up + self._int_half_width - 1 < int_real_length:
+            int_start, int_fraction = divmod(int_phase, int_up)
+            float_value: float = _SUMPROD(
+                self._list_coefficients[int_fraction],
+                list_buffer[int_start : int_start + int_window],
+            )
+            list_out.append(min(INT16_MAX, max(INT16_MIN, round(float_value))))
+            int_phase += self._int_down
+        self.reset()
+        result: array[int] = array("h", list_out)
+        if sys.byteorder == "big":
+            result.byteswap()
+        # Normal return with the held output.
+        return result.tobytes()
 
     @property
     def is_identity(self) -> bool:

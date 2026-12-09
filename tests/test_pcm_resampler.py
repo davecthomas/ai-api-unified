@@ -125,6 +125,43 @@ class TestPcmResampler:
         )
         assert 8000 * 0.95 <= max(abs(value) for value in list_out[50:-50]) <= 8100
 
+    @pytest.mark.parametrize(
+        ("int_in", "int_out"),
+        [(16000, 24000), (24000, 16000), (24000, 8000), (8000, 24000)],
+    )
+    def test_flush_releases_the_held_tail(self, int_in: int, int_out: int) -> None:
+        resampler = PcmResampler(int_in, int_out)
+        # 100 ms in odd chunks; convert plus flush is exactly 100 ms out.
+        pcm = _tone(int_in, 0.1)
+        bytes_out = b"".join(
+            resampler.convert(pcm[index : index + 302])
+            for index in range(0, len(pcm), 302)
+        )
+        bytes_out += resampler.flush()
+        assert len(bytes_out) // 2 == int_out // 10
+        # The tail continues the tone; it is not a click to silence.
+        assert abs(_samples(bytes_out)[-2]) > 0
+
+    def test_flush_starts_a_new_stream(self) -> None:
+        resampler = PcmResampler(24000, 16000)
+        pcm = _tone(24000, 0.05)
+        first = resampler.convert(pcm) + resampler.flush()
+        assert resampler.convert(pcm) + resampler.flush() == first
+        assert resampler.flush() == b""
+
+    def test_reset_drops_held_audio(self) -> None:
+        resampler = PcmResampler(24000, 16000)
+        resampler.convert(_tone(24000, 0.05, 3000.0))
+        resampler.reset()
+        pcm = _tone(24000, 0.05)
+        fresh = PcmResampler(24000, 16000)
+        assert resampler.convert(pcm) == fresh.convert(pcm)
+
+    def test_identity_holds_nothing(self) -> None:
+        resampler = PcmResampler(16000, 16000)
+        resampler.convert(_tone(16000, 0.01))
+        assert resampler.flush() == b""
+
     def test_rates_must_be_positive(self) -> None:
         with pytest.raises(ValueError):
             PcmResampler(0, 16000)

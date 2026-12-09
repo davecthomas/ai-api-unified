@@ -753,6 +753,11 @@ class AISpeechToSpeechSession(ABC):
                 "end_user_turn needs turn_detection='manual'; this session "
                 f"uses {self.provider_config.turn_detection!r}."
             )
+        # The converter holds the last ~1.5 ms for look-ahead: send it, so
+        # the turn the model answers ends where the user stopped.
+        bytes_tail: bytes = self._resampler_input.flush()
+        if bytes_tail:
+            await self._send_audio_provider(bytes_tail)
         await self._end_user_turn_provider()
         self._float_last_user_activity_monotonic = time.monotonic()
 
@@ -904,9 +909,17 @@ class AISpeechToSpeechSession(ABC):
         bool_cancelled: bool = False
         try:
             async for event in self._events_provider():
-                event_applied: AISpeechEvent | None = self._apply_event(event)
-                if event_applied is not None:
-                    self._queue_events.put_nowait(event_applied)
+                # Loop over the event and any reply audio its conversion
+                # releases.
+                for event_converted in self._convert_output(event):
+                    self._queue_events.put_nowait(self._apply_event(event_converted))
+            # The stream ended normally: deliver the reply audio the
+            # converter still holds.
+            bytes_tail: bytes = self._resampler_output.flush()
+            if bytes_tail:
+                self._queue_events.put_nowait(
+                    self._apply_event(self._caller_audio_event(bytes_tail))
+                )
         except asyncio.CancelledError:
             bool_cancelled = True
             raise
@@ -950,25 +963,45 @@ class AISpeechToSpeechSession(ABC):
                 "speech_to_speech abort failed: %s", exception.__class__.__name__
             )
 
-    def _apply_event(self, event: AISpeechEvent) -> AISpeechEvent | None:
+    def _convert_output(self, event: AISpeechEvent) -> list[AISpeechEvent]:
         """
-        Folds one event into the session's usage and counters, and converts
-        reply audio to the caller's rate. Returns None for an audio chunk
-        too short to convert on its own; its samples carry to the next.
+        Converts reply audio to the caller's rate. The converter holds the
+        last ~1.5 ms of audio for look-ahead: a turn end releases it ahead
+        of the turn_end event, and an interruption drops it with the rest
+        of the reply the caller discards.
+
+        Returns:
+            The events to deliver: none while a short chunk waits for more
+            samples, two when a turn end releases held audio.
         """
-        if isinstance(event, AISpeechAudioOutputEvent) and not (
-            self._resampler_output.is_identity
-        ):
-            bytes_audio: bytes = self._resampler_output.convert(event.audio)
-            if not bytes_audio:
-                # Early return: nothing to deliver yet.
-                return None
-            event = event.model_copy(
-                update={
-                    "audio": bytes_audio,
-                    "sample_rate_hertz": self.config.output_format.sample_rate_hertz,
-                }
-            )
+        resampler: PcmResampler = self._resampler_output
+        if resampler.is_identity:
+            # Early return: the provider speaks at the caller's rate.
+            return [event]
+        if isinstance(event, AISpeechAudioOutputEvent):
+            bytes_audio: bytes = resampler.convert(event.audio)
+            # Early return with the converted chunk, if any yet.
+            return [self._caller_audio_event(bytes_audio)] if bytes_audio else []
+        if isinstance(event, AISpeechInterruptedEvent):
+            resampler.reset()
+        elif isinstance(event, AISpeechTurnEndEvent):
+            bytes_tail: bytes = resampler.flush()
+            if bytes_tail:
+                # Early return with the reply's last audio, then the turn end.
+                return [self._caller_audio_event(bytes_tail), event]
+        # Normal return with the event unchanged.
+        return [event]
+
+    def _caller_audio_event(self, bytes_audio: bytes) -> AISpeechAudioOutputEvent:
+        """A reply audio event at the caller's output rate."""
+        # Normal return with the event.
+        return AISpeechAudioOutputEvent(
+            audio=bytes_audio,
+            sample_rate_hertz=self.config.output_format.sample_rate_hertz,
+        )
+
+    def _apply_event(self, event: AISpeechEvent) -> AISpeechEvent:
+        """Folds one event into the session's usage and counters."""
         if isinstance(event, AISpeechUsageEvent):
             self._usage = event.usage.model_copy(
                 update={

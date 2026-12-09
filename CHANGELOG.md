@@ -18,7 +18,10 @@ version lives in `pyproject.toml` (see the README release section).
   windowed-sinc converter. Its filter removes what the lower rate cannot
   carry and passes speech flat to about 3 kHz at 8 kHz. It costs about 1%
   of a core per direction.
-  `session.provider_config` shows the rates the model gets.
+  `session.provider_config` shows the rates the model gets. The converter
+  holds about 1.5 ms for look-ahead: `end_user_turn()` and a reply's
+  `turn_end` deliver that tail, and an interruption drops it with the rest
+  of the reply.
 - `AISpeechSessionConfig.turn_detection` (`server`, `semantic`, `manual`),
   defaulting to the model's preferred mode, and
   `session.end_user_turn()` for push to talk in `manual` mode.
