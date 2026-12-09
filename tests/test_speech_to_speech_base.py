@@ -21,6 +21,9 @@ from ai_api_unified.ai_credentials import credential_provider_for_engine
 from ai_api_unified.ai_models_config import AIModelsConfig
 from ai_api_unified.pricing.pricing_registry import PROVIDER_BEDROCK, get_model_pricing
 from ai_api_unified.speech_to_speech import (
+    ai_speech_to_speech_base as speech_base_module,
+)
+from ai_api_unified.speech_to_speech import (
     AIBaseSpeechToSpeech,
     AISpeechAudioFormat,
     AISpeechAudioOutputEvent,
@@ -321,20 +324,50 @@ class TestSession:
 
         return scenario()
 
-    def test_close_inside_the_reader_returns_and_the_loop_finishes(self) -> None:
+    @pytest.mark.parametrize("bool_in_own_task", [False, True])
+    def test_close_inside_the_reader_returns_and_the_loop_finishes(
+        self, bool_in_own_task: bool
+    ) -> None:
+        # In its own task: what asyncio.wait_for does on Python 3.11, and
+        # what a loop body that awaits a helper task does on any version.
         async def scenario() -> tuple[list[str], FakeSession]:
             session = await self._held_session(FakeSpeechClient())
             list_seen: list[str] = []
             async for event in session.events():
                 list_seen.append(event.type)
                 if event.type == "transcript":
-                    await asyncio.wait_for(session.close(), timeout=1)
+                    awaitable: Any = (
+                        asyncio.ensure_future(session.close())
+                        if bool_in_own_task
+                        else session.close()
+                    )
+                    await asyncio.wait_for(awaitable, timeout=1)
                     assert not session._bool_recorded
             return list_seen, session
 
         list_seen, session = _run(scenario())
         assert list_seen == ["transcript", "usage"]
         assert session._bool_recorded and session.usage.output_speech_tokens == 3
+
+    def test_close_while_the_loop_is_paused_reports_after_the_drain_time(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(speech_base_module, "CLOSE_DRAIN_SECONDS", 0.05)
+
+        async def scenario() -> FakeSession:
+            session = await self._held_session(FakeSpeechClient())
+            events = session.events()
+            await events.__anext__()
+            await session.close()
+            assert not session._bool_recorded
+            # The caller never resumes the loop; the timer still reports it.
+            await asyncio.sleep(0.3)
+            assert session._bool_recorded
+            await events.aclose()
+            return session
+
+        session = _run(scenario())
+        assert session.closed and session._bool_recorded
 
     def test_close_inside_the_reader_then_leaving_the_loop(self) -> None:
         async def scenario() -> FakeSession:

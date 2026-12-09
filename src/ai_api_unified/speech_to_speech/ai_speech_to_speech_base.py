@@ -447,12 +447,15 @@ class AISpeechToSpeechSession(ABC):
         self._int_interruptions: int = 0
         self._bool_reading: bool = False
         self._event_reader_done: asyncio.Event = asyncio.Event()
-        self._task_reader: asyncio.Task[Any] | None = None
-        # Set when close() runs inside the events() reader: the reader then
+        # True while events() is parked at a yield, so the caller's loop body
+        # holds control and may itself be what calls (or awaits) close().
+        self._bool_reader_at_yield: bool = False
+        # Set when close() runs while the reader is parked: the reader then
         # takes the closing events and reports the session when it ends.
         self._bool_close_deferred: bool = False
-        self._handle_abort: asyncio.TimerHandle | None = None
-        self._set_tasks_abort: set[asyncio.Task[Any]] = set()
+        self._bool_deferred_finish_started: bool = False
+        self._handle_deferred_finish: asyncio.TimerHandle | None = None
+        self._set_tasks_deferred_finish: set[asyncio.Task[Any]] = set()
 
     # ─── provider hooks ───
 
@@ -597,10 +600,13 @@ class AISpeechToSpeechSession(ABC):
         if self._bool_reading:
             raise RuntimeError("events() is already being read for this session.")
         self._bool_reading = True
-        self._task_reader = asyncio.current_task()
         try:
             async for event in self._events_provider():
-                yield self._apply_event(event)
+                self._bool_reader_at_yield = True
+                try:
+                    yield self._apply_event(event)
+                finally:
+                    self._bool_reader_at_yield = False
         except Exception:
             # The stream failed: stop waiting on this reader, then close.
             self._event_reader_done.set()
@@ -622,22 +628,27 @@ class AISpeechToSpeechSession(ABC):
 
         It waits briefly for the provider's closing events so the final
         usage is counted: through the running `events()` reader if there is
-        one, or by reading them itself. Called from inside the `events()`
-        loop, it returns at once; the loop then yields the closing events,
-        ends, and the session is reported.
+        one, or by reading them itself. Called while the `events()` loop
+        body is running (from inside the loop, or from anything the loop is
+        awaiting), it returns at once; the loop then yields the closing
+        events, ends, and the session is reported. If the loop does not
+        resume, the session is cut off and reported after
+        CLOSE_DRAIN_SECONDS.
         """
         async with self._lock_close:
             if self._bool_closed:
                 # Early return: already closed.
                 return None
             self._bool_closed = True
-            if self._is_inside_reader():
+            if self._is_reader_parked():
                 self._bool_close_deferred = True
                 try:
                     await self._close_provider()
                 finally:
-                    self._handle_abort = asyncio.get_running_loop().call_later(
-                        CLOSE_DRAIN_SECONDS, self._schedule_abort
+                    self._handle_deferred_finish = (
+                        asyncio.get_running_loop().call_later(
+                            CLOSE_DRAIN_SECONDS, self._schedule_deferred_finish
+                        )
                     )
                 # Early return: the reader finishes the close when it ends.
                 return None
@@ -672,14 +683,17 @@ class AISpeechToSpeechSession(ABC):
                 f"Speech-to-speech session {self.session_id} is closed."
             )
 
-    def _is_inside_reader(self) -> bool:
-        """True when called from the task running the `events()` loop."""
-        # Normal return with the task comparison.
+    def _is_reader_parked(self) -> bool:
+        """
+        True while `events()` is parked at a yield. The caller's loop body
+        then holds control; waiting on the reader from here could wait on
+        the very code that is calling close().
+        """
+        # Normal return with the reader state.
         return (
             self._bool_reading
             and not self._event_reader_done.is_set()
-            and self._task_reader is not None
-            and asyncio.current_task() is self._task_reader
+            and self._bool_reader_at_yield
         )
 
     async def _end_after_reader(self) -> None:
@@ -693,23 +707,27 @@ class AISpeechToSpeechSession(ABC):
         return None
 
     async def _finish_deferred_close(self) -> None:
-        """Completes a close() that ran inside the reader, once."""
-        if self._bool_recorded:
-            # Early return: already finished.
+        """
+        Completes a deferred close once: when the reader ends, or when the
+        timer fires because the caller stopped iterating.
+        """
+        if self._bool_deferred_finish_started:
+            # Early return: already finishing or finished.
             return None
-        if self._handle_abort is not None:
-            self._handle_abort.cancel()
+        self._bool_deferred_finish_started = True
+        if self._handle_deferred_finish is not None:
+            self._handle_deferred_finish.cancel()
         await self._abort_quietly()
         self._float_closed_monotonic = time.monotonic()
         await self._record_once()
         # Normal return after finishing.
         return None
 
-    def _schedule_abort(self) -> None:
-        """Timer callback: cut the connection a deferred close still holds."""
-        task: asyncio.Task[Any] = asyncio.ensure_future(self._abort_quietly())
-        self._set_tasks_abort.add(task)
-        task.add_done_callback(self._set_tasks_abort.discard)
+    def _schedule_deferred_finish(self) -> None:
+        """Timer callback: cut off and report a deferred close still open."""
+        task: asyncio.Task[Any] = asyncio.ensure_future(self._finish_deferred_close())
+        self._set_tasks_deferred_finish.add(task)
+        task.add_done_callback(self._set_tasks_deferred_finish.discard)
 
     async def _abort_quietly(self) -> None:
         """Runs _abort_provider, never raising."""
