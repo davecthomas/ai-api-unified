@@ -233,6 +233,8 @@ def map_nova_sonic_error(exception: BaseException) -> AiProviderRequestError:
 NOVA_SONIC_TIME_LIMIT_MARGIN_SECONDS: float = 30.0
 NOVA_SONIC_IDLE_SECONDS: int = 295
 NOVA_SONIC_IDLE_MIN_SECONDS: float = 240.0
+# The CRT coroutine that writes a stream's request body in its own task.
+CRT_BODY_WRITER_QUALNAME: str = "AIOHttp2ClientStream._set_request_body_generator"
 TUPLE_NOVA_SONIC_IDLE_MESSAGES: tuple[str, ...] = (
     "invalid input request",
     "timed out waiting for audio bytes or interactive content",
@@ -629,12 +631,64 @@ class NovaSonicEventMapper:
         return [AISpeechInterruptedEvent()]
 
 
+def _log_task_error(task: asyncio.Task[Any]) -> None:
+    """Reads a finished task's error so asyncio does not print it."""
+    if task.cancelled():
+        # Early return: a canceled task has no error to read.
+        return None
+    exception: BaseException | None = task.exception()
+    if exception is not None:
+        _LOGGER.debug("nova sonic body writer ended: %s", exception.__class__.__name__)
+    # Normal return after reading the error.
+    return None
+
+
+def _consume_body_writer_error(stream: Any) -> None:
+    """
+    The CRT writes the request body in its own task, and its last write
+    fails when Nova already ended the stream (an idle or time limit).
+    Nothing in the SDK reads that error, so asyncio would print "Task
+    exception was never retrieved" for every such session. This reads it.
+
+    The task is matched by the request body it writes, so only this
+    session's task is touched. Call it before the stream closes, while the
+    body generator is still suspended. If the SDK's internals change, no
+    task matches and this does nothing.
+    """
+    try:
+        body: Any = stream.input_stream._writer
+        # Loop over the running tasks to find this stream's body writer.
+        for task in asyncio.all_tasks():
+            coroutine: Any = task.get_coro()
+            if getattr(coroutine, "__qualname__", "") != CRT_BODY_WRITER_QUALNAME:
+                continue
+            frame_writer: Any = getattr(coroutine, "cr_frame", None)
+            if frame_writer is None:
+                continue
+            generator: Any = getattr(
+                frame_writer.f_locals.get("self"), "_request_body_generator", None
+            )
+            frame_generator: Any = getattr(generator, "ag_frame", None)
+            if (
+                frame_generator is None
+                or frame_generator.f_locals.get("body") is not body
+            ):
+                continue
+            task.add_done_callback(_log_task_error)
+    except Exception as exception:
+        _LOGGER.debug(
+            "nova sonic body writer lookup failed: %s", exception.__class__.__name__
+        )
+
+
 async def _close_stream_and_client(stream: Any, sdk_client: Any) -> None:
     """
     Closes the event stream, then the SDK client, each bounded by
     CLOSE_DRAIN_SECONDS and neither raising: the stream's close first waits
     for the initial response, which a broken stream may never send.
     """
+    if stream is not None:
+        _consume_body_writer_error(stream)
     for str_label, object_closable in (("stream", stream), ("client", sdk_client)):
         if object_closable is None:
             continue
@@ -1004,8 +1058,11 @@ class AINovaSonicSpeechToSpeech(AIBedrockBase, AIBaseSpeechToSpeech):
                 ),
                 timeout=NOVA_SONIC_OPEN_TIMEOUT_SECONDS,
             )
-        except Exception as exception:
+        except BaseException as exception:
             await _close_stream_and_client(None, sdk_client)
+            if not isinstance(exception, Exception):
+                # Cancellation or an interrupt: cleaned up, raised unchanged.
+                raise
             if isinstance(exception, asyncio.TimeoutError):
                 raise AiProviderRequestError(
                     "Nova Sonic did not open a stream within "
@@ -1020,8 +1077,13 @@ class AINovaSonicSpeechToSpeech(AIBedrockBase, AIBaseSpeechToSpeech):
         )
         try:
             await session._start(DEFAULT_NOVA_SONIC_VOICE)
-        except Exception as exception:
+        except BaseException as exception:
+            # The stream is open but no session reaches the caller, so close
+            # it here, on cancellation too.
             await _close_stream_and_client(stream, sdk_client)
+            if not isinstance(exception, Exception):
+                # Cancellation or an interrupt: cleaned up, raised unchanged.
+                raise
             raise map_nova_sonic_error(exception) from exception
         # Normal return with the open session.
         return session

@@ -362,6 +362,17 @@ class TestEngine:
         assert client.PROVIDER_ENGINE_TOKEN == "nova-sonic"
         assert client.model == SONIC
 
+    def test_a_per_call_config_is_not_overridden_by_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SPEECH_TO_SPEECH_ENGINE", "nope")
+        monkeypatch.setenv("SPEECH_TO_SPEECH_MODEL_NAME", "nope-model")
+        client = AIFactory.get_ai_speech_to_speech_client(
+            config={"speech_to_speech": {"engine": "nova-sonic", "model": SONIC}}
+        )
+        assert isinstance(client, AINovaSonicSpeechToSpeech)
+        assert client.model == SONIC
+
     def test_default_model(self) -> None:
         assert AINovaSonicSpeechToSpeech().model == SONIC
 
@@ -647,6 +658,29 @@ class TestSessionOverFakeStream:
         session = asyncio.run(scenario())
         assert session.closed and session._bool_recorded
         assert session.end_reason == str_reason
+
+    def test_a_canceled_open_closes_the_stream(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stream = FakeStream([])
+        self._patch(monkeypatch, stream)
+
+        async def hang_start(self: Any, str_voice: str) -> None:
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(sonic_module.AINovaSonicSession, "_start", hang_start)
+
+        async def scenario() -> None:
+            task = asyncio.ensure_future(
+                AINovaSonicSpeechToSpeech(region="us-east-1").open_session()
+            )
+            await asyncio.sleep(0.05)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(scenario())
+        assert stream.bool_closed and stream.bool_client_closed
 
     def test_a_client_close_reports_client(
         self, monkeypatch: pytest.MonkeyPatch

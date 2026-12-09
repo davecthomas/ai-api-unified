@@ -476,6 +476,15 @@ class AISpeechToSpeechSession(ABC):
         self._task_reader: asyncio.Task[None] | None = None
         self._event_reader_done: asyncio.Event = asyncio.Event()
         self._set_tasks_background: set[asyncio.Task[Any]] = set()
+        # The session is reported as one observed call that starts at open
+        # and finishes when close() sets this, so the report's duration and
+        # outcome are the conversation's own.
+        self._task_record: asyncio.Task[None] | None = None
+        self._event_ended: asyncio.Event = asyncio.Event()
+        # The provider error that ended the session, and its traceback as
+        # the reader caught it.
+        self._exception_ended: Exception | None = None
+        self._traceback_ended: TracebackType | None = None
 
     # ─── provider hooks ───
 
@@ -683,8 +692,18 @@ class AISpeechToSpeechSession(ABC):
             try:
                 # Engines send their closing events only while the stream is
                 # healthy, so this is safe after the provider ended it.
-                await self._close_provider()
+                # Bounded: a stalled send must not hold close() forever.
+                await asyncio.wait_for(
+                    self._close_provider(), timeout=CLOSE_DRAIN_SECONDS
+                )
                 await self._wait_for_reader(CLOSE_DRAIN_SECONDS)
+            except (asyncio.TimeoutError, Exception) as exception:
+                # Fail open: the abort below releases the connection and the
+                # session is still reported with the usage it has.
+                _LOGGER.debug(
+                    "speech_to_speech close_provider failed: %s",
+                    exception.__class__.__name__,
+                )
             finally:
                 await self._abort_quietly()
                 # The abort ends a read still pending; let the reader finish
@@ -747,6 +766,8 @@ class AISpeechToSpeechSession(ABC):
             raise
         except Exception as exception:
             self._set_end_reason(SESSION_END_ERROR)
+            self._exception_ended = exception
+            self._traceback_ended = exception.__traceback__
             self._queue_events.put_nowait(exception)
         finally:
             self._set_end_reason(SESSION_END_PROVIDER_CLOSED)
@@ -808,22 +829,70 @@ class AISpeechToSpeechSession(ABC):
         # Normal return with the event unchanged.
         return event
 
+    def _start_record(self) -> None:
+        """
+        Starts the observed call that spans the session, once. It runs in a
+        task made in the opener's context, so it reports to the opener's
+        request-cost scope, and it finishes when close() ends the session.
+        """
+        if self._task_record is None:
+            self._task_record = asyncio.ensure_future(self._run_record())
+
+    async def _run_record(self) -> None:
+        """Runs the session's observed call, never raising."""
+        try:
+            await self._client._record_session(self)
+        except Exception as exception:
+            if self._exception_ended is not None:
+                # The session's own error, raised so the report records the
+                # failure; the caller gets it from events(). Give it back
+                # the traceback it had.
+                self._exception_ended.__traceback__ = self._traceback_ended
+            else:
+                # Fail open: reporting never breaks the caller's close.
+                _LOGGER.warning(
+                    "speech_to_speech session report failed: %s",
+                    exception.__class__.__name__,
+                )
+        # Normal return after reporting.
+        return None
+
     async def _record_once(self) -> None:
-        """Reports the session to observability and request cost, once."""
+        """Ends the session's observed call and waits for its report, once."""
         if self._bool_recorded:
             # Early return: already reported.
             return None
         self._bool_recorded = True
-        try:
-            await self._client._record_session(self)
-        except Exception as exception:
-            # Fail open: reporting never breaks the caller's close.
-            _LOGGER.warning(
-                "speech_to_speech session report failed: %s",
-                exception.__class__.__name__,
-            )
+        self._event_ended.set()
+        # A session built without open_session reports here.
+        self._start_record()
+        if self._task_record is not None:
+            # Shielded: a canceled close still lets the report finish.
+            await asyncio.shield(self._task_record)
         # Normal return after reporting.
         return None
+
+    def _attach_usage_to(self, exception: BaseException) -> None:
+        """
+        Sets the session's usage and cost on the error that ended it, the
+        fields a billed failure carries, so its cost line keeps the spend.
+        """
+        usd_cost: Decimal | None = self._usage.usd_cost
+        # Loop over the billed-failure fields.
+        for str_name, value in (
+            ("usage", self._usage),
+            ("reported_usd_cost", usd_cost),
+            (
+                "reported_cost_source",
+                COST_SOURCE_SPEECH_TOKENS if usd_cost is not None else None,
+            ),
+        ):
+            try:
+                setattr(exception, str_name, value)
+            except (AttributeError, TypeError):
+                # An exception type with slots keeps its own fields; the
+                # failure is still reported, without the spend.
+                pass
 
     def _input_metadata(self) -> dict[str, ObservabilityMetadataValue]:
         """Metadata-only request fields for the session's observability event."""
@@ -935,6 +1004,7 @@ class AIBaseSpeechToSpeech(AIBase):
             resolved_config
         )
         session._start_reader()
+        session._start_record()
         # Normal return with the open session, already reading the provider.
         return session
 
@@ -1000,13 +1070,21 @@ class AIBaseSpeechToSpeech(AIBase):
 
     async def _record_session(self, session: AISpeechToSpeechSession) -> None:
         """
-        Reports one closed session as one observed provider call, so its
-        usage and cost reach the observability events and the request cost
-        report like any other call.
+        Reports one session as one observed provider call, so its usage and
+        cost reach the observability events and the request cost report like
+        any other call. The call starts when the session opens and finishes
+        when it closes, so its duration is the conversation's. A session a
+        provider error ended is reported as a failed call that still carries
+        its usage.
         """
 
         async def _session_result() -> AISpeechUsage:
-            # Normal return with the final usage; the session already ran.
+            await session._event_ended.wait()
+            exception_ended: Exception | None = session._exception_ended
+            if exception_ended is not None:
+                session._attach_usage_to(exception_ended)
+                raise exception_ended
+            # Normal return with the final usage.
             return session.usage
 
         # The request-cost scope marks the session as the served call, so a

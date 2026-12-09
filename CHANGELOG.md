@@ -13,11 +13,17 @@ version lives in `pyproject.toml` (see the README release section).
   `AIBaseSpeechToSpeech`; `open_session(AISpeechSessionConfig)` starts a
   conversation that takes microphone PCM (`send_audio`), typed input
   (`send_text`), and tool results, and yields audio, transcripts, barge-in,
-  tool calls, turn ends, and usage from `events()`. Closing it reports one
-  observability event and one cost line for the session.
+  tool calls, turn ends, and usage from `events()`. A session is reported
+  as one observed call from open to close: one observability event, one
+  OTel span, and one cost line timed over the whole conversation, in the
+  request-cost scope that was active when it opened. `close()` returns
+  after the report, from any task. A session a provider error ended is
+  reported as a failed call; the error carries the session's `usage` and
+  `reported_usd_cost`, so its spend still counts.
   `session.end_reason` says why it ended (`client`, `time_limit`, `idle`,
   `provider_closed`, `error`). A provider's own session limits end
-  `events()` normally rather than raising.
+  `events()` normally rather than raising. After the provider ends a
+  session, sends raise `AISpeechToSpeechSessionClosedError`.
 - The `nova-sonic` engine: Amazon Nova 2.5 Sonic (`amazon.nova-2-5-sonic`,
   default) and Nova 2 Sonic (`amazon.nova-2-sonic-v1:0`) on Bedrock, through
   the new `bedrock_speech` extra (AWS's async Bedrock SDK, Python 3.12+).

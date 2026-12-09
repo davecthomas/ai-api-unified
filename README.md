@@ -1699,7 +1699,13 @@ async def talk(microphone, speaker):
   long a pause ends the user's turn.
 - Closing the session (or leaving its `async with`) reports one observability
   event and one cost line for the whole session: speech and text tokens, each
-  at its own rate. It is safe to call from inside the `events()` loop.
+  at its own rate, timed from open to close. The line goes to the
+  request-cost scope that was active when the session opened. `close()` is
+  safe from any task, including inside the `events()` loop, and returns after
+  the report.
+- A session a provider error ended is reported as a failed call. The error
+  carries the session's `usage` and `reported_usd_cost`, so its spend still
+  counts.
 - A provider refusal (throttling, access denied, a bad voice) arrives from
   `events()` as `AiProviderRequestError`, not from `open_session`: Bedrock
   accepts the connection first.

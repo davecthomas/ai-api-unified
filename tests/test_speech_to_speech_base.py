@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import pickle
+import traceback
 from collections.abc import AsyncIterator
 from decimal import Decimal
 from typing import Any, ClassVar
@@ -17,12 +18,16 @@ from typing import Any, ClassVar
 import pytest
 
 from ai_api_unified import AIFactory, AiModelDeniedError, request_cost_scope
+from ai_api_unified.ai_provider_exceptions import AiProviderRequestError
 from ai_api_unified.ai_provider_loader import _build_dependency_message
 from ai_api_unified.ai_provider_registry import DICT_TUPLE_AI_PROVIDER_REGISTRY
 from ai_api_unified.ai_base import AITool
 from ai_api_unified.ai_credentials import credential_provider_for_engine
 from ai_api_unified.ai_models_config import AIModelsConfig
 from ai_api_unified.pricing.pricing_registry import PROVIDER_BEDROCK, get_model_pricing
+from ai_api_unified.speech_to_speech import (
+    ai_speech_to_speech_base as speech_base_module,
+)
 from ai_api_unified.speech_to_speech import (
     AIBaseSpeechToSpeech,
     AISpeechAudioFormat,
@@ -417,6 +422,25 @@ class TestSession:
         session = _run(scenario())
         assert session._bool_recorded and session.usage.output_speech_tokens == 3
 
+    def test_a_stalled_close_provider_does_not_hold_close(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(speech_base_module, "CLOSE_DRAIN_SECONDS", 0.1)
+
+        async def stalled_close_provider() -> None:
+            await asyncio.Event().wait()
+
+        async def scenario() -> FakeSession:
+            session = await FakeSpeechClient().open_session()
+            assert isinstance(session, FakeSession)
+            session.event_hold_open = asyncio.Event()
+            session._close_provider = stalled_close_provider  # type: ignore[method-assign]
+            await asyncio.wait_for(session.close(), timeout=2)
+            return session
+
+        session = _run(scenario())
+        assert session.closed and session._bool_recorded
+
     def test_close_inside_the_reader_then_leaving_the_loop(self) -> None:
         async def scenario() -> FakeSession:
             session = await self._held_session(FakeSpeechClient())
@@ -498,6 +522,55 @@ class TestSession:
         assert report.served_by_model == SONIC
         assert report.served_by_engine is not None
 
+    def test_the_cost_line_times_the_whole_conversation(self) -> None:
+        async def scenario() -> Any:
+            with request_cost_scope("talk") as scope:
+                session = await FakeSpeechClient().open_session()
+                assert isinstance(session, FakeSession)
+                # The provider stays connected until close().
+                session.event_hold_open = asyncio.Event()
+                await asyncio.sleep(0.2)
+                await session.close()
+            return scope.report
+
+        report = _run(scenario())
+        assert len(report.calls) == 1 and report.calls[0].elapsed_ms >= 150
+
+    def test_a_provider_error_is_a_failed_call_that_keeps_its_usage(self) -> None:
+        exception_provider = AiProviderRequestError(
+            "slow down", status_code=429, provider_engine="fake"
+        )
+
+        async def scenario() -> Any:
+            with request_cost_scope("talk") as scope:
+                session = await FakeSpeechClient().open_session()
+                assert isinstance(session, FakeSession)
+                session.list_events = [
+                    AISpeechUsageEvent(
+                        usage=AISpeechUsage(
+                            input_speech_tokens=100_000, output_speech_tokens=100_000
+                        )
+                    )
+                ]
+                session.exception_after = exception_provider
+                with pytest.raises(AiProviderRequestError) as info:
+                    await _collect(session)
+            return scope.report, info.value
+
+        report, error = _run(scenario())
+        assert error is exception_provider
+        assert len(report.calls) == 1
+        assert report.calls[0].outcome == "error"
+        assert report.calls[0].error_type == "AiProviderRequestError"
+        assert report.total_usd == Decimal("1.5")
+        assert error.usage.output_speech_tokens == 100_000
+        # Reporting the failure does not add its own frames to the
+        # caller's traceback.
+        list_frames = [
+            frame.name for frame in traceback.extract_tb(error.__traceback__)
+        ]
+        assert "_session_result" not in list_frames
+
     def test_a_session_with_no_caller_scope_stores_its_own_report(self) -> None:
         async def scenario() -> Any:
             client = FakeSpeechClient()
@@ -546,6 +619,13 @@ class TestFactory:
 
     def test_nova_sonic_takes_aws_credentials(self) -> None:
         assert credential_provider_for_engine("nova-sonic") == "aws"
+
+    def test_an_empty_per_call_config_ignores_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SPEECH_TO_SPEECH_ENGINE", "nova-sonic")
+        with pytest.raises(ValueError, match="speech_to_speech.engine"):
+            AIFactory.get_ai_speech_to_speech_client(config={})
 
     def test_engine_must_be_configured(self) -> None:
         with pytest.raises(ValueError, match="speech_to_speech.engine"):
