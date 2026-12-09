@@ -9,10 +9,11 @@ streaming, token counting, image content assembly, pricing registry entries,
 and model lifecycle enforcement, all against a mocked SDK client.
 """
 
+import asyncio
 import os
 from decimal import Decimal
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
@@ -373,3 +374,65 @@ class TestPricingAndLifecycle:
         assert "retired" in message
         assert "withdrawn on 2026-08-05" in message
         assert "claude-opus-5" in message
+
+
+class TestLongOutputStreams:
+    """A response budget above NONSTREAMING_MAX_TOKENS_THRESHOLD streams: the SDK refuses a
+    request without streaming whose output could take longer than 10 minutes. A gateway that
+    sent 64,000 tokens failed every Claude call this way."""
+
+    def test_a_budget_at_the_threshold_calls_create(self) -> None:
+        client = _build_client()
+        client.client.messages.create.return_value = "done"
+        dict_kwargs: dict[str, Any] = {
+            "max_tokens": client.NONSTREAMING_MAX_TOKENS_THRESHOLD
+        }
+        assert client._create_message(client.client, dict_kwargs) == "done"
+        client.client.messages.stream.assert_not_called()
+
+    def test_a_budget_over_the_threshold_streams_and_returns_the_final_message(
+        self,
+    ) -> None:
+        client = _build_client()
+        final: Mock = _text_response("long")
+        stream = MagicMock()
+        stream.__enter__.return_value.get_final_message.return_value = final
+        client.client.messages.stream.return_value = stream
+        assert (
+            client._create_message(client.client, {"max_tokens": 64_000, "model": "m"})
+            is final
+        )
+        client.client.messages.create.assert_not_called()
+        client.client.messages.stream.assert_called_once_with(
+            max_tokens=64_000, model="m"
+        )
+
+    def test_the_async_form_streams_over_the_threshold(self) -> None:
+        client = _build_client()
+        final: Mock = _text_response("long")
+        manager = MagicMock()
+        manager.__aenter__ = AsyncMock(
+            return_value=Mock(get_final_message=AsyncMock(return_value=final))
+        )
+        manager.__aexit__ = AsyncMock(return_value=False)
+        call_client = Mock()
+        call_client.messages.stream.return_value = manager
+        call_client.messages.create = AsyncMock()
+        result = asyncio.run(
+            client._acreate_message(call_client, {"max_tokens": 64_000})
+        )
+        assert result is final
+        call_client.messages.create.assert_not_called()
+
+    def test_send_prompt_with_a_long_budget_streams(self) -> None:
+        client = _build_client()
+        stream = MagicMock()
+        stream.__enter__.return_value.get_final_message.return_value = _text_response(
+            "Hello there"
+        )
+        client.client.messages.stream.return_value = stream
+        assert (
+            client.send_prompt("Greet me", max_response_tokens=64_000) == "Hello there"
+        )
+        client.client.messages.create.assert_not_called()
+        assert client.client.messages.stream.call_args.kwargs["max_tokens"] == 64_000

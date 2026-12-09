@@ -806,6 +806,35 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # Normal return with a per-call options view of the shared async client.
         return self.async_client.with_options(**dict_options)
 
+    def _create_message(
+        self, call_client: Any, dict_request_kwargs: dict[str, Any]
+    ) -> Any:
+        """Sends one Messages request and returns its Message, as messages.create does.
+
+        Above NONSTREAMING_MAX_TOKENS_THRESHOLD the request streams and returns the final
+        message: the SDK refuses a request without streaming whose output budget could take
+        longer than 10 minutes, and the caller still sees one blocking call.
+        """
+        int_max_tokens: int = int(dict_request_kwargs.get("max_tokens") or 0)
+        if int_max_tokens > self.NONSTREAMING_MAX_TOKENS_THRESHOLD:
+            with call_client.messages.stream(**dict_request_kwargs) as stream:
+                # Normal return with the streamed response's final message.
+                return stream.get_final_message()
+        # Normal return with the response of a request that needs no streaming.
+        return call_client.messages.create(**dict_request_kwargs)
+
+    async def _acreate_message(
+        self, call_client: Any, dict_request_kwargs: dict[str, Any]
+    ) -> Any:
+        """The async form of _create_message, for an AsyncAnthropic client."""
+        int_max_tokens: int = int(dict_request_kwargs.get("max_tokens") or 0)
+        if int_max_tokens > self.NONSTREAMING_MAX_TOKENS_THRESHOLD:
+            async with call_client.messages.stream(**dict_request_kwargs) as stream:
+                # Normal return with the streamed response's final message.
+                return await stream.get_final_message()
+        # Normal return with the response of a request that needs no streaming.
+        return await call_client.messages.create(**dict_request_kwargs)
+
     def _raise_request_error(self, exception: Exception) -> None:
         """
         Re-raises one Anthropic SDK transport error as the typed request error.
@@ -1099,16 +1128,19 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
         def _execute_text_prompt() -> AiApiObservedCompletionsResultModel[str]:
             try:
-                response = call_client.messages.create(
-                    model=self.completions_model,
-                    max_tokens=int_max_tokens,
-                    system=self._build_system_param(
-                        str_system_prompt,
-                        self._resolve_prompt_cache_hint(other_params),
-                    ),
-                    messages=[{"role": "user", "content": user_content}],
-                    **self._thinking_request_kwargs(
-                        other_params, max_tokens=int_max_tokens
+                response = self._create_message(
+                    call_client,
+                    dict(
+                        model=self.completions_model,
+                        max_tokens=int_max_tokens,
+                        system=self._build_system_param(
+                            str_system_prompt,
+                            self._resolve_prompt_cache_hint(other_params),
+                        ),
+                        messages=[{"role": "user", "content": user_content}],
+                        **self._thinking_request_kwargs(
+                            other_params, max_tokens=int_max_tokens
+                        ),
                     ),
                 )
             except Exception as exception:
@@ -1229,16 +1261,19 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         def _generate_structured() -> (
             AiApiObservedCompletionsResultModel[AIStructuredPrompt]
         ):
-            response = self.client.messages.create(
-                model=self.completions_model,
-                max_tokens=max_response_tokens,
-                system=self._build_system_param(
-                    system_prompt,
-                    self._resolve_prompt_cache_hint(other_params),
+            response = self._create_message(
+                self.client,
+                dict(
+                    model=self.completions_model,
+                    max_tokens=max_response_tokens,
+                    system=self._build_system_param(
+                        system_prompt,
+                        self._resolve_prompt_cache_hint(other_params),
+                    ),
+                    messages=[{"role": "user", "content": user_content}],
+                    output_config=dict_output_config,
+                    **dict_thinking_kwargs,
                 ),
-                messages=[{"role": "user", "content": user_content}],
-                output_config=dict_output_config,
-                **dict_thinking_kwargs,
             )
             str_finish_reason: str = str(getattr(response, "stop_reason", "") or "")
             if str_finish_reason == self.STOP_REASON_REFUSAL:
@@ -1580,7 +1615,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
         def _execute_turn() -> AiApiObservedCompletionsResultModel[AITurnResult]:
             try:
-                response = call_client.messages.create(**dict_request_kwargs)
+                response = self._create_message(call_client, dict_request_kwargs)
             except Exception as exception:
                 self._raise_request_error(exception)
                 raise
@@ -1648,7 +1683,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
         async def _execute_turn() -> AiApiObservedCompletionsResultModel[AITurnResult]:
             try:
-                response = await call_client.messages.create(**dict_request_kwargs)
+                response = await self._acreate_message(call_client, dict_request_kwargs)
             except Exception as exception:
                 self._raise_request_error(exception)
                 raise
@@ -1949,7 +1984,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         """
         if not bool_stream:
             try:
-                response = call_client.messages.create(**dict_request_kwargs)
+                response = self._create_message(call_client, dict_request_kwargs)
             except Exception as exception:
                 self._raise_request_error(exception)
                 raise
@@ -2032,7 +2067,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         """
         if not bool_stream:
             try:
-                response = await call_client.messages.create(**dict_request_kwargs)
+                response = await self._acreate_message(call_client, dict_request_kwargs)
             except Exception as exception:
                 self._raise_request_error(exception)
                 raise
@@ -2358,16 +2393,19 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
         async def _execute_text_prompt() -> AiApiObservedCompletionsResultModel[str]:
             try:
-                response = await call_client.messages.create(
-                    model=self.completions_model,
-                    max_tokens=int_max_tokens,
-                    system=self._build_system_param(
-                        str_system_prompt,
-                        self._resolve_prompt_cache_hint(other_params),
-                    ),
-                    messages=[{"role": "user", "content": user_content}],
-                    **self._thinking_request_kwargs(
-                        other_params, max_tokens=int_max_tokens
+                response = await self._acreate_message(
+                    call_client,
+                    dict(
+                        model=self.completions_model,
+                        max_tokens=int_max_tokens,
+                        system=self._build_system_param(
+                            str_system_prompt,
+                            self._resolve_prompt_cache_hint(other_params),
+                        ),
+                        messages=[{"role": "user", "content": user_content}],
+                        **self._thinking_request_kwargs(
+                            other_params, max_tokens=int_max_tokens
+                        ),
                     ),
                 )
             except Exception as exception:
