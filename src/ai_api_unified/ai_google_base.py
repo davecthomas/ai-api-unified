@@ -24,8 +24,9 @@ from google.genai import pagers
 
 from ai_api_unified.ai_provider_exceptions import (
     AiFallbackReason,
-    AiProviderConfigurationError,
     AiProviderConfigurationValueError,
+    AiProviderError,
+    AiProviderRequestError,
     AiProviderRuntimeError,
     classify_fallback_reason_by_status,
 )
@@ -423,10 +424,15 @@ class AIGoogleBase:
                         f"{describe_exception(model_error)}"
                     ) from model_error
                 if int_code == 404:
-                    # An unknown or unserved model is configuration too.
-                    raise AiProviderConfigurationValueError(
+                    # Gemini does not serve this model: the same request error
+                    # a 404 raises once the client is built. Whoever named
+                    # the model owns the fix, and only the caller knows who
+                    # that was, so the status travels with the error.
+                    raise AiProviderRequestError(
                         f"Gemini has no model {model!r} (404)."
-                        f"{self._vertex_location_hint(int_code)}"
+                        f"{self._vertex_location_hint(int_code)}",
+                        status_code=int_code,
+                        provider_engine=getattr(self, "PROVIDER_ENGINE_TOKEN", None),
                     ) from model_error
                 if gemini_init_failure_is_transient(model_error):
                     # The provider is down, not misconfigured: return the
@@ -446,8 +452,8 @@ class AIGoogleBase:
                 )
                 raise
 
-        except AiProviderConfigurationError:
-            # A configuration problem raised above keeps its type.
+        except AiProviderError:
+            # An error this library raised above keeps its type and status.
             raise
         except DefaultCredentialsError as cred_error:
             raise AiProviderConfigurationValueError(
