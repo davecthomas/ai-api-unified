@@ -770,7 +770,9 @@ class AINovaSonicSession(AISpeechToSpeechSession):
         self._str_audio_content_name: str = str(uuid.uuid4())
         self._lock_send: asyncio.Lock = asyncio.Lock()
         self._mapper: NovaSonicEventMapper = NovaSonicEventMapper(
-            int_output_sample_rate_hertz=config.output_format.sample_rate_hertz
+            int_output_sample_rate_hertz=(
+                self.provider_config.output_format.sample_rate_hertz
+            )
         )
         self._bool_stream_failed: bool = False
 
@@ -778,7 +780,7 @@ class AINovaSonicSession(AISpeechToSpeechSession):
         """Sends the opening events."""
         async with self._lock_send:
             for dict_event in build_nova_sonic_setup_events(
-                self.config,
+                self.provider_config,
                 str_prompt_name=self._str_prompt_name,
                 str_audio_content_name=self._str_audio_content_name,
                 str_default_voice_id=str_default_voice_id,
@@ -1014,6 +1016,7 @@ class AINovaSonicSpeechToSpeech(AIBedrockBase, AIBaseSpeechToSpeech):
             supports_sampling_parameters=True,
             supports_history=True,
             max_session_seconds=NOVA_SONIC_MAX_SESSION_SECONDS,
+            idle_timeout_seconds=NOVA_SONIC_IDLE_SECONDS,
             max_concurrent_sessions=NOVA_SONIC_MAX_CONCURRENT_SESSIONS,
             regions=list(NOVA_SONIC_REGIONS),
             pricing=pricing,

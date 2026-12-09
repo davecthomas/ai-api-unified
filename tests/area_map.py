@@ -213,6 +213,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "middleware",
     ),
     "test_speech_to_speech_nova_sonic.py": ("speech_to_speech", "engine_bedrock"),
+    "test_pcm_resampler.py": ("speech_to_speech",),
     "test_speech_to_speech_nonmock.py": ("speech_to_speech", "engine_bedrock"),
     "test_bedrock_claude_strict_schema.py": ("completions", "engine_bedrock"),
     "test_openai_compatible_completions.py": ("completions", "engine_openai"),

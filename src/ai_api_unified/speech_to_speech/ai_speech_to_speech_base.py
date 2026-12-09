@@ -51,6 +51,7 @@ from ..middleware.observability_runtime import (
     push_observability_tags,
 )
 from ..pricing.model_pricing import AIModelPricing, AITokenRates
+from .pcm_resampler import PcmResampler, native_sample_rate
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -77,6 +78,13 @@ SESSION_END_ERROR: str = "error"  # events() raised
 
 TypeSpeechRole = Literal["user", "assistant"]
 TypeTurnDetectionSensitivity = Literal["high", "medium", "low"]
+# How a session decides the user has finished speaking: `server` ends the
+# turn after a pause, `semantic` also judges whether the words sound
+# finished, and `manual` waits for `end_user_turn()` (push to talk).
+TypeTurnDetectionMode = Literal["server", "semantic", "manual"]
+TURN_DETECTION_SERVER: TypeTurnDetectionMode = "server"
+TURN_DETECTION_SEMANTIC: TypeTurnDetectionMode = "semantic"
+TURN_DETECTION_MANUAL: TypeTurnDetectionMode = "manual"
 TypeSessionEndReason = Literal[
     "client", "time_limit", "idle", "provider_closed", "error"
 ]
@@ -147,7 +155,10 @@ class AISpeechSessionConfig(BaseModel):
         system_prompt: Instructions for the whole session.
         voice_id: The voice to answer in; None takes the model's default.
         input_format: The sample rate of the audio `send_audio` receives.
-        output_format: The sample rate of the audio the session returns.
+            Any rate in the model's `input_sample_rates` works; the session
+            converts to a rate the model takes when needed.
+        output_format: The sample rate of the audio the session returns,
+            converted from the model's own rate when needed.
         tools: Tools the model may call mid-conversation.
         tool_choice: None lets the model decide; AI_TOOL_CHOICE_ANY ("*")
             requires some tool; a tool name requires that tool.
@@ -158,6 +169,9 @@ class AISpeechSessionConfig(BaseModel):
         turn_detection_sensitivity: How quickly a pause ends the user's
             turn: `high` answers after short pauses, `low` waits longer.
             None takes the model's default.
+        turn_detection: How the user's turn ends: `server`, `semantic`,
+            or `manual` (call `end_user_turn()`). None takes the model's
+            preferred mode, the first in its `turn_detection_modes`.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -177,6 +191,7 @@ class AISpeechSessionConfig(BaseModel):
     temperature: float | None = Field(default=None, ge=0.0, le=1.0)
     top_p: float | None = Field(default=None, gt=0.0, le=1.0)
     turn_detection_sensitivity: TypeTurnDetectionSensitivity | None = None
+    turn_detection: TypeTurnDetectionMode | None = None
 
 
 class AISpeechUsage(BaseModel):
@@ -328,7 +343,15 @@ class AISpeechToSpeechCapabilities(BaseModel):
         context_window_length: Tokens of conversation the model keeps.
         max_output_tokens: Most tokens one response can generate.
         input_sample_rates: Sample rates `send_audio` accepts.
-        output_sample_rates: Sample rates the model can speak at.
+        output_sample_rates: Sample rates a session can return audio at.
+        native_input_sample_rates: Rates the model takes without the
+            session converting; empty means every `input_sample_rates` rate.
+        native_output_sample_rates: Rates the model speaks without the
+            session converting; empty means every `output_sample_rates` rate.
+        turn_detection_modes: How a session can end the user's turn, the
+            model's preferred mode first (the default when a config names
+            none).
+        supports_image_input: `send_image` works mid-session.
         voices: The voices the model answers in.
         default_voice_id: The voice used when a session names none.
         languages: Locales the model understands and speaks.
@@ -345,6 +368,9 @@ class AISpeechToSpeechCapabilities(BaseModel):
         max_session_seconds: Longest one session's connection stays open,
             or None for no stated limit. At this limit the provider ends the
             session and `end_reason` is `time_limit`.
+        idle_timeout_seconds: How long the provider keeps a session with no
+            user speech or typed input (silence does not count), or None
+            for no stated limit. At this limit `end_reason` is `idle`.
         max_concurrent_sessions: Sessions one account may hold open at once
             per region, or None when not stated.
         regions: Regions that serve the model, when the provider limits them.
@@ -359,6 +385,12 @@ class AISpeechToSpeechCapabilities(BaseModel):
     max_output_tokens: int | None = None
     input_sample_rates: list[int]
     output_sample_rates: list[int]
+    native_input_sample_rates: list[int] = Field(default_factory=list)
+    native_output_sample_rates: list[int] = Field(default_factory=list)
+    turn_detection_modes: list[TypeTurnDetectionMode] = Field(
+        default_factory=lambda: [TURN_DETECTION_SERVER]
+    )
+    supports_image_input: bool = False
     voices: list[AISpeechVoice] = Field(default_factory=list)
     default_voice_id: str | None = None
     languages: list[str] = Field(default_factory=list)
@@ -371,6 +403,7 @@ class AISpeechToSpeechCapabilities(BaseModel):
     supports_sampling_parameters: bool = False
     supports_history: bool = False
     max_session_seconds: int | None = None
+    idle_timeout_seconds: int | None = None
     max_concurrent_sessions: int | None = None
     regions: list[str] = Field(default_factory=list)
     pricing: AIModelPricing | None = None
@@ -380,6 +413,37 @@ class AISpeechToSpeechCapabilities(BaseModel):
         """The voice identifiers, in catalog order."""
         # Normal return with the ids.
         return [voice.voice_id for voice in self.voices]
+
+    def provider_config(self, config: AISpeechSessionConfig) -> AISpeechSessionConfig:
+        """
+        The config an engine puts on the wire for a caller's config: audio
+        rates moved to rates the model takes natively, and the turn
+        detection mode filled in with the model's preferred one.
+
+        Args:
+            config: The caller's session config.
+
+        Returns:
+            A copy with the provider-side audio formats and turn detection.
+        """
+        int_input_rate: int = native_sample_rate(
+            config.input_format.sample_rate_hertz, self.native_input_sample_rates
+        )
+        int_output_rate: int = native_sample_rate(
+            config.output_format.sample_rate_hertz, self.native_output_sample_rates
+        )
+        # Normal return with the provider-side copy.
+        return config.model_copy(
+            update={
+                "input_format": config.input_format.model_copy(
+                    update={"sample_rate_hertz": int_input_rate}
+                ),
+                "output_format": config.output_format.model_copy(
+                    update={"sample_rate_hertz": int_output_rate}
+                ),
+                "turn_detection": config.turn_detection or self.turn_detection_modes[0],
+            }
+        )
 
 
 def compute_speech_to_speech_cost(
@@ -451,7 +515,27 @@ class AISpeechToSpeechSession(ABC):
         config: AISpeechSessionConfig,
     ) -> None:
         self._client: AIBaseSpeechToSpeech = client
+        # The caller's config: its audio rates are what send_audio takes
+        # and events() returns.
         self.config: AISpeechSessionConfig = config
+        # What the engine puts on the wire: the model's own audio rates and
+        # the resolved turn detection mode. Engines build their setup from
+        # this, never from `config`.
+        self.provider_config: AISpeechSessionConfig = (
+            client.capabilities.provider_config(config)
+        )
+        self._resampler_input: PcmResampler = PcmResampler(
+            config.input_format.sample_rate_hertz,
+            self.provider_config.input_format.sample_rate_hertz,
+        )
+        self._resampler_output: PcmResampler = PcmResampler(
+            self.provider_config.output_format.sample_rate_hertz,
+            config.output_format.sample_rate_hertz,
+        )
+        # Serializes the input converter with its sends and with a manual
+        # turn's commit, so concurrent calls never split a chunk across
+        # turns or reorder converted audio.
+        self._lock_input_audio: asyncio.Lock = asyncio.Lock()
         self.session_id: str = str(uuid.uuid4())
         self._usage: AISpeechUsage = AISpeechUsage()
         self._float_started_monotonic: float = time.monotonic()
@@ -504,6 +588,20 @@ class AISpeechToSpeechSession(ABC):
         self, tool_call_id: str, str_content: str
     ) -> None:
         """Sends one tool result, already serialized, to the provider."""
+
+    async def _send_image_provider(self, image: bytes, mime_type: str) -> None:
+        """
+        Sends one image into the conversation. Engines whose models declare
+        `supports_image_input` override this.
+        """
+        raise NotImplementedError(f"{self._client.model} does not take images.")
+
+    async def _end_user_turn_provider(self) -> None:
+        """
+        Ends the user's turn in manual turn detection. Engines whose models
+        list `manual` in `turn_detection_modes` override this.
+        """
+        raise NotImplementedError(f"{self._client.model} has no manual turn detection.")
 
     @abstractmethod
     def _events_provider(self) -> AsyncIterator[AISpeechEvent]:
@@ -593,8 +691,13 @@ class AISpeechToSpeechSession(ABC):
         if not pcm:
             # Early return: nothing to send.
             return None
-        await self._send_audio_provider(pcm)
-        self._int_audio_bytes_sent += len(pcm)
+        async with self._lock_input_audio:
+            # The session may have closed while this call waited its turn.
+            self._require_open()
+            bytes_provider: bytes = self._resampler_input.convert(pcm)
+            if bytes_provider:
+                await self._send_audio_provider(bytes_provider)
+            self._int_audio_bytes_sent += len(pcm)
         # Normal return after the send.
         return None
 
@@ -613,6 +716,60 @@ class AISpeechToSpeechSession(ABC):
                 f"{self._client.model} does not accept text input in a session."
             )
         await self._send_text_provider(text)
+        self._float_last_user_activity_monotonic = time.monotonic()
+
+    async def send_image(self, image: bytes, mime_type: str) -> None:
+        """
+        Shows the model an image mid-conversation, for example a photo or a
+        screenshot the user is talking about.
+
+        Args:
+            image: The encoded image.
+            mime_type: Its type, such as `image/jpeg` or `image/png`.
+
+        Raises:
+            AISpeechToSpeechSessionClosedError: The session has closed, or
+                the provider ended it.
+            NotImplementedError: The model takes no images
+                (`supports_image_input` is False).
+            ValueError: The image is empty or `mime_type` is not an image.
+        """
+        self._require_open()
+        if not self._client.capabilities.supports_image_input:
+            raise NotImplementedError(
+                f"{self._client.model} does not accept images in a session."
+            )
+        if not image or not mime_type.startswith("image/"):
+            raise ValueError("send_image needs image bytes and an image/* type.")
+        await self._send_image_provider(image, mime_type)
+        self._float_last_user_activity_monotonic = time.monotonic()
+
+    async def end_user_turn(self) -> None:
+        """
+        In manual turn detection (push to talk), ends the user's turn so the
+        model answers what it heard since the last turn.
+
+        Raises:
+            AISpeechToSpeechSessionClosedError: The session has closed, or
+                the provider ended it.
+            ValueError: The session's turn detection is not `manual`.
+        """
+        self._require_open()
+        if self.provider_config.turn_detection != TURN_DETECTION_MANUAL:
+            raise ValueError(
+                "end_user_turn needs turn_detection='manual'; this session "
+                f"uses {self.provider_config.turn_detection!r}."
+            )
+        async with self._lock_input_audio:
+            # The session may have closed while this call waited its turn.
+            self._require_open()
+            # The converter holds the last ~1.5 ms for look-ahead: send it,
+            # so the turn the model answers ends where the user stopped. A
+            # send_audio() made meanwhile waits and goes to the next turn.
+            bytes_tail: bytes = self._resampler_input.flush()
+            if bytes_tail:
+                await self._send_audio_provider(bytes_tail)
+            await self._end_user_turn_provider()
         self._float_last_user_activity_monotonic = time.monotonic()
 
     async def send_tool_result(
@@ -763,7 +920,17 @@ class AISpeechToSpeechSession(ABC):
         bool_cancelled: bool = False
         try:
             async for event in self._events_provider():
-                self._queue_events.put_nowait(self._apply_event(event))
+                # Loop over the event and any reply audio its conversion
+                # releases.
+                for event_converted in self._convert_output(event):
+                    self._queue_events.put_nowait(self._apply_event(event_converted))
+            # The stream ended normally: deliver the reply audio the
+            # converter still holds.
+            bytes_tail: bytes = self._resampler_output.flush()
+            if bytes_tail:
+                self._queue_events.put_nowait(
+                    self._apply_event(self._caller_audio_event(bytes_tail))
+                )
         except asyncio.CancelledError:
             bool_cancelled = True
             raise
@@ -806,6 +973,43 @@ class AISpeechToSpeechSession(ABC):
             _LOGGER.debug(
                 "speech_to_speech abort failed: %s", exception.__class__.__name__
             )
+
+    def _convert_output(self, event: AISpeechEvent) -> list[AISpeechEvent]:
+        """
+        Converts reply audio to the caller's rate. The converter holds the
+        last ~1.5 ms of audio for look-ahead: a turn end releases it ahead
+        of the turn_end event, and an interruption drops it with the rest
+        of the reply the caller discards.
+
+        Returns:
+            The events to deliver: none while a short chunk waits for more
+            samples, two when a turn end releases held audio.
+        """
+        resampler: PcmResampler = self._resampler_output
+        if resampler.is_identity:
+            # Early return: the provider speaks at the caller's rate.
+            return [event]
+        if isinstance(event, AISpeechAudioOutputEvent):
+            bytes_audio: bytes = resampler.convert(event.audio)
+            # Early return with the converted chunk, if any yet.
+            return [self._caller_audio_event(bytes_audio)] if bytes_audio else []
+        if isinstance(event, AISpeechInterruptedEvent):
+            resampler.reset()
+        elif isinstance(event, AISpeechTurnEndEvent):
+            bytes_tail: bytes = resampler.flush()
+            if bytes_tail:
+                # Early return with the reply's last audio, then the turn end.
+                return [self._caller_audio_event(bytes_tail), event]
+        # Normal return with the event unchanged.
+        return [event]
+
+    def _caller_audio_event(self, bytes_audio: bytes) -> AISpeechAudioOutputEvent:
+        """A reply audio event at the caller's output rate."""
+        # Normal return with the event.
+        return AISpeechAudioOutputEvent(
+            audio=bytes_audio,
+            sample_rate_hertz=self.config.output_format.sample_rate_hertz,
+        )
 
     def _apply_event(self, event: AISpeechEvent) -> AISpeechEvent:
         """Folds one event into the session's usage and counters."""
@@ -1054,6 +1258,14 @@ class AIBaseSpeechToSpeech(AIBase):
                 f"{self.model} does not accept turn_detection_sensitivity."
             )
         if (
+            config.turn_detection is not None
+            and config.turn_detection not in caps.turn_detection_modes
+        ):
+            raise ValueError(
+                f"{self.model} has no {config.turn_detection!r} turn detection; "
+                f"choose one of {caps.turn_detection_modes}."
+            )
+        if (
             config.temperature is not None or config.top_p is not None
         ) and not caps.supports_sampling_parameters:
             raise ValueError(f"{self.model} does not accept temperature or top_p.")
@@ -1137,6 +1349,10 @@ __all__ = [
     "SESSION_END_PROVIDER_CLOSED",
     "SESSION_END_TIME_LIMIT",
     "TAG_SPEECH_SESSION_ID",
+    "TURN_DETECTION_MANUAL",
+    "TURN_DETECTION_SEMANTIC",
+    "TURN_DETECTION_SERVER",
     "TypeSessionEndReason",
+    "TypeTurnDetectionMode",
     "compute_speech_to_speech_cost",
 ]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from array import array
 import pickle
 import traceback
 from collections.abc import AsyncIterator
@@ -41,6 +42,7 @@ from ai_api_unified.speech_to_speech import (
     AISpeechToSpeechSession,
     AISpeechToSpeechSessionClosedError,
     AISpeechTranscriptEvent,
+    AISpeechTurnEndEvent,
     AISpeechUsage,
     AISpeechUsageEvent,
     AISpeechUserSpeechStartedEvent,
@@ -66,6 +68,8 @@ class FakeSession(AISpeechToSpeechSession):
         self.event_hold_open: asyncio.Event | None = None
 
     async def _send_audio_provider(self, pcm: bytes) -> None:
+        # Yield like a network send, so concurrent callers interleave.
+        await asyncio.sleep(0)
         self.list_sent.append(("audio", pcm))
 
     async def _send_text_provider(self, text: str) -> None:
@@ -75,6 +79,13 @@ class FakeSession(AISpeechToSpeechSession):
         self, tool_call_id: str, str_content: str
     ) -> None:
         self.list_sent.append(("tool_result", (tool_call_id, str_content)))
+
+    async def _send_image_provider(self, image: bytes, mime_type: str) -> None:
+        self.list_sent.append(("image", (image, mime_type)))
+
+    async def _end_user_turn_provider(self) -> None:
+        await asyncio.sleep(0)
+        self.list_sent.append(("end_turn", None))
 
     async def _events_provider(self) -> AsyncIterator[AISpeechEvent]:
         for event in self.list_events:
@@ -99,6 +110,12 @@ class FakeSpeechClient(AIBaseSpeechToSpeech):
         super().__init__(model=model, **kwargs)
         self.session: FakeSession | None = None
         self.bool_tools: bool = True
+        self.list_input_rates: list[int] = [16000]
+        self.list_output_rates: list[int] = [24000]
+        self.list_native_input_rates: list[int] = []
+        self.list_native_output_rates: list[int] = []
+        self.list_turn_modes: list[str] = ["server"]
+        self.bool_images: bool = False
 
     def list_model_names(self) -> list[str]:
         return [SONIC]
@@ -108,8 +125,12 @@ class FakeSpeechClient(AIBaseSpeechToSpeech):
         return AISpeechToSpeechCapabilities(
             model=self.model or SONIC,
             context_window_length=1000,
-            input_sample_rates=[16000],
-            output_sample_rates=[24000],
+            input_sample_rates=self.list_input_rates,
+            output_sample_rates=self.list_output_rates,
+            native_input_sample_rates=self.list_native_input_rates,
+            native_output_sample_rates=self.list_native_output_rates,
+            turn_detection_modes=self.list_turn_modes,
+            supports_image_input=self.bool_images,
             voices=[AISpeechVoice(voice_id="v1", locale="en-US")],
             default_voice_id="v1",
             supports_text_input=True,
@@ -584,6 +605,261 @@ class TestSession:
         # The report carries the session id, which the caller only learns
         # after open_session returns, too late to tag the report itself.
         assert report.tags[TAG_SPEECH_SESSION_ID] == str_session_id
+
+
+# ── Capability-driven behavior ──────────────────────────────────────────────
+
+
+def _resampling_client() -> FakeSpeechClient:
+    """A model that takes and speaks only 24 kHz, like most realtime APIs."""
+    client = FakeSpeechClient()
+    client.list_input_rates = [8000, 16000, 24000]
+    client.list_output_rates = [8000, 16000, 24000]
+    client.list_native_input_rates = [24000]
+    client.list_native_output_rates = [24000]
+    return client
+
+
+class TestCapabilityDriven:
+    def test_audio_is_converted_to_the_models_rate_and_back(self) -> None:
+        async def scenario() -> tuple[FakeSession, list[AISpeechEvent]]:
+            session = await _resampling_client().open_session(
+                AISpeechSessionConfig(
+                    input_format=AISpeechAudioFormat(sample_rate_hertz=16000),
+                    output_format=AISpeechAudioFormat(sample_rate_hertz=16000),
+                )
+            )
+            assert isinstance(session, FakeSession)
+            session.list_events = [
+                AISpeechAudioOutputEvent(
+                    audio=b"\x01\x00" * 2400, sample_rate_hertz=24000
+                )
+            ]
+            # 100 ms at 16 kHz.
+            await session.send_audio(b"\x02\x00" * 1600)
+            return session, await _collect(session)
+
+        session, list_events = _run(scenario())
+        assert session.provider_config.input_format.sample_rate_hertz == 24000
+        assert session.provider_config.output_format.sample_rate_hertz == 24000
+        # The provider got 24 kHz: about 2400 samples for 100 ms, less the
+        # ~1.5 ms the converter holds until the next chunk or end of turn.
+        int_sent = sum(len(pcm) for kind, pcm in session.list_sent if kind == "audio")
+        assert 2360 * 2 <= int_sent <= 2400 * 2
+        # The caller got all 100 ms back at 16 kHz, labeled so: the stream's
+        # end released the converter's tail.
+        list_audio = [e for e in list_events if isinstance(e, AISpeechAudioOutputEvent)]
+        assert {e.sample_rate_hertz for e in list_audio} == {16000}
+        assert sum(len(e.audio) for e in list_audio) == 1600 * 2
+        # Usage counts the caller's audio, at the caller's rate.
+        assert session._int_audio_bytes_sent == 1600 * 2
+
+    def test_rates_the_model_takes_pass_through(self) -> None:
+        async def scenario() -> FakeSession:
+            session = await FakeSpeechClient().open_session()
+            assert isinstance(session, FakeSession)
+            await session.send_audio(b"\x02\x00" * 10)
+            return session
+
+        session = _run(scenario())
+        assert session.list_sent == [("audio", b"\x02\x00" * 10)]
+        assert session.provider_config.input_format == session.config.input_format
+
+    def test_turn_detection_defaults_to_the_preferred_mode(self) -> None:
+        client = FakeSpeechClient()
+        client.list_turn_modes = ["semantic", "server", "manual"]
+        config = client.capabilities.provider_config(AISpeechSessionConfig())
+        assert config.turn_detection == "semantic"
+
+    def test_an_unsupported_turn_detection_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="no 'semantic' turn detection"):
+            FakeSpeechClient().validate_session_config(
+                AISpeechSessionConfig(turn_detection="semantic")
+            )
+
+    def test_end_user_turn_needs_manual_turn_detection(self) -> None:
+        async def scenario() -> FakeSession:
+            client = FakeSpeechClient()
+            session = await client.open_session()
+            with pytest.raises(ValueError, match="turn_detection='manual'"):
+                await session.end_user_turn()
+            client.list_turn_modes = ["server", "manual"]
+            session_manual = await client.open_session(
+                AISpeechSessionConfig(turn_detection="manual")
+            )
+            await session_manual.end_user_turn()
+            await session.close()
+            await session_manual.close()
+            assert isinstance(session_manual, FakeSession)
+            return session_manual
+
+        assert ("end_turn", None) in _run(scenario()).list_sent
+
+    def test_end_user_turn_sends_the_whole_turn(self) -> None:
+        async def scenario() -> FakeSession:
+            client = _resampling_client()
+            client.list_turn_modes = ["manual"]
+            session = await client.open_session(
+                AISpeechSessionConfig(
+                    turn_detection="manual",
+                    input_format=AISpeechAudioFormat(sample_rate_hertz=16000),
+                )
+            )
+            assert isinstance(session, FakeSession)
+            session.event_hold_open = asyncio.Event()
+            await session.send_audio(b"\x02\x00" * 1600)
+            await session.end_user_turn()
+            await session.close()
+            return session
+
+        session = _run(scenario())
+        list_kinds = [kind for kind, _ in session.list_sent]
+        assert list_kinds[-1] == "end_turn"
+        # All 100 ms reached the model before the turn ended.
+        int_sent = sum(len(pcm) for kind, pcm in session.list_sent if kind == "audio")
+        assert int_sent == 2400 * 2
+
+    def test_end_user_turn_never_splits_a_concurrent_chunk(self) -> None:
+        async def scenario() -> FakeSession:
+            client = _resampling_client()
+            client.list_turn_modes = ["manual"]
+            session = await client.open_session(
+                AISpeechSessionConfig(
+                    turn_detection="manual",
+                    input_format=AISpeechAudioFormat(sample_rate_hertz=16000),
+                )
+            )
+            assert isinstance(session, FakeSession)
+            session.event_hold_open = asyncio.Event()
+            await asyncio.gather(
+                session.send_audio(b"\x02\x00" * 1600),
+                session.end_user_turn(),
+                session.send_audio(b"\x02\x00" * 1600),
+            )
+            await session.close()
+            return session
+
+        session = _run(scenario())
+        int_end_turn = session.list_sent.index(("end_turn", None))
+        # The turn holds exactly the first 100 ms; the second chunk waits
+        # for the next turn.
+        int_before = sum(
+            len(pcm)
+            for kind, pcm in session.list_sent[:int_end_turn]
+            if kind == "audio"
+        )
+        assert int_before == 2400 * 2
+
+    def test_calls_waiting_for_the_audio_lock_see_a_close(self) -> None:
+        async def scenario() -> FakeSession:
+            client = _resampling_client()
+            client.list_turn_modes = ["manual"]
+            session = await client.open_session(
+                AISpeechSessionConfig(turn_detection="manual")
+            )
+            assert isinstance(session, FakeSession)
+            session.event_hold_open = asyncio.Event()
+            await session._lock_input_audio.acquire()
+            task_audio = asyncio.create_task(session.send_audio(b"\x02\x00" * 4))
+            task_turn = asyncio.create_task(session.end_user_turn())
+            await asyncio.sleep(0)
+            await session.close()
+            session._lock_input_audio.release()
+            for task in (task_audio, task_turn):
+                with pytest.raises(AISpeechToSpeechSessionClosedError):
+                    await task
+            return session
+
+        session = _run(scenario())
+        assert session.list_sent == []
+        assert session._int_audio_bytes_sent == 0
+
+    def test_a_turn_end_releases_the_replys_last_audio(self) -> None:
+        async def scenario() -> list[AISpeechEvent]:
+            session = await _resampling_client().open_session(
+                AISpeechSessionConfig(
+                    output_format=AISpeechAudioFormat(sample_rate_hertz=16000)
+                )
+            )
+            assert isinstance(session, FakeSession)
+            session.list_events = [
+                AISpeechAudioOutputEvent(
+                    audio=b"\x01\x00" * 2400, sample_rate_hertz=24000
+                ),
+                AISpeechTurnEndEvent(),
+            ]
+            session.event_hold_open = asyncio.Event()
+            task = asyncio.create_task(_collect(session))
+            await asyncio.sleep(0.01)
+            await session.close()
+            return await task
+
+        list_events = _run(scenario())
+        int_turn_end = next(
+            index
+            for index, event in enumerate(list_events)
+            if isinstance(event, AISpeechTurnEndEvent)
+        )
+        list_audio = [
+            e
+            for e in list_events[:int_turn_end]
+            if isinstance(e, AISpeechAudioOutputEvent)
+        ]
+        # The whole reply arrives before turn_end.
+        assert sum(len(e.audio) for e in list_audio) == 1600 * 2
+
+    def test_an_interruption_drops_the_held_reply_audio(self) -> None:
+        async def scenario() -> list[AISpeechEvent]:
+            session = await _resampling_client().open_session(
+                AISpeechSessionConfig(
+                    output_format=AISpeechAudioFormat(sample_rate_hertz=16000)
+                )
+            )
+            assert isinstance(session, FakeSession)
+            session.list_events = [
+                AISpeechAudioOutputEvent(
+                    audio=b"\x00\x40" * 2400, sample_rate_hertz=24000
+                ),
+                AISpeechInterruptedEvent(),
+                AISpeechAudioOutputEvent(
+                    audio=b"\x01\x00" * 2400, sample_rate_hertz=24000
+                ),
+                AISpeechTurnEndEvent(),
+            ]
+            return await _collect(session)
+
+        list_events = _run(scenario())
+        int_interrupted = next(
+            index
+            for index, event in enumerate(list_events)
+            if isinstance(event, AISpeechInterruptedEvent)
+        )
+        list_after = [
+            e
+            for e in list_events[int_interrupted:]
+            if isinstance(e, AISpeechAudioOutputEvent)
+        ]
+        # Only the new reply's 100 ms; none of the interrupted one's tail.
+        assert sum(len(e.audio) for e in list_after) == 1600 * 2
+        assert max(abs(v) for v in array("h", list_after[0].audio)) < 0x100
+
+    def test_send_image_needs_a_model_that_takes_images(self) -> None:
+        async def scenario() -> FakeSession:
+            client = FakeSpeechClient()
+            session = await client.open_session()
+            with pytest.raises(NotImplementedError, match="does not accept images"):
+                await session.send_image(b"\x89PNG", "image/png")
+            await session.close()
+            client.bool_images = True
+            session_images = await client.open_session()
+            with pytest.raises(ValueError, match="image/"):
+                await session_images.send_image(b"\x89PNG", "text/plain")
+            await session_images.send_image(b"\x89PNG", "image/png")
+            await session_images.close()
+            assert isinstance(session_images, FakeSession)
+            return session_images
+
+        assert ("image", (b"\x89PNG", "image/png")) in _run(scenario()).list_sent
 
 
 # ── Cost ────────────────────────────────────────────────────────────────────
