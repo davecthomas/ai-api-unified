@@ -48,6 +48,8 @@ _EFFECTIVE_NOV: date = date(2026, 11, 15)
 _EFFECTIVE_ERGO: date = date(2026, 12, 1)
 # Nova Sonic rates read from the AWS Price List API on 2026-12-09.
 _EFFECTIVE_NOVA_SONIC: date = date(2026, 12, 9)
+# Gemini Decisions API launch (Google's announcement, 2026-11-11).
+_EFFECTIVE_GEMINI_DECISIONS: date = date(2026, 11, 11)
 # OpenAI Realtime speech-to-speech rates, read from each model's page.
 _EFFECTIVE_OPENAI_REALTIME: date = date(2026, 12, 9)
 _SRC_OPENAI_MODELS: str = "https://developers.openai.com/api/docs/models/"
@@ -69,6 +71,7 @@ _SRC_VOYAGE: str = "https://docs.voyageai.com/docs/pricing"
 _SRC_TYPESAFE: str = "https://docs.typesafe.ai/models"
 _SRC_OPENAI_DEP: str = "https://developers.openai.com/api/docs/deprecations"
 _SRC_OPENAI_DECISIONS: str = "https://developers.openai.com/api/docs/guides/decisions"
+_SRC_GEMINI_DECISIONS: str = "https://aistudio.google.com/docs/models/gemini-decision-1"
 _SRC_ANTHROPIC_PRICING: str = "https://platform.claude.com/docs/en/about-claude/pricing"
 
 # Cache-write rate for providers that charge nothing to populate a cache.
@@ -1158,6 +1161,22 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 _SRC_GOOGLE,
                 notes="Text rate; multimodal input priced separately "
                 "(image $0.45/1M, audio $6.50/1M, video $12.00/1M).",
+            ),
+        ),
+        # ── Google classification (the Decisions API) ───────────────────────
+        _info(
+            PROVIDER_GOOGLE,
+            "gemini-decision-1",
+            _tok(
+                "0.10",
+                "0",
+                "0",
+                _SRC_GEMINI_DECISIONS,
+                effective=_EFFECTIVE_GEMINI_DECISIONS,
+                write_5m_r=_FREE_WRITES,
+                write_1h_r=_FREE_WRITES,
+                notes="Decisions API: one input rate for text, image, audio, "
+                "video, and PDF; no output charges; no context caching.",
             ),
         ),
         # ── Google images (Imagen 4 retired 2026-08-17 and hard 404, probed

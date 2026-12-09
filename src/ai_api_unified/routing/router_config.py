@@ -55,7 +55,7 @@ DEFAULT_ROUTER_CLASSIFIER_TIMEOUT_SECONDS: float = 5.0
 # Classification engines with a default model of their own; every other
 # engine classifies through a completions model and needs one named.
 FROZENSET_NATIVE_CLASSIFIER_ENGINES: frozenset[str] = frozenset(
-    {"openai-decisions", "jev"}
+    {"openai-decisions", "google-gemini-decisions", "jev"}
 )
 
 
@@ -156,8 +156,8 @@ class AIRouterClassifierFallback(BaseModel):
     One classifier the router tries when the one before it gives no tier.
 
     Attributes:
-        engine: Classification engine token (openai-decisions, claude,
-            google-gemini, ...).
+        engine: Classification engine token (openai-decisions,
+            google-gemini-decisions, jev, claude, google-gemini, ...).
         model: Classification model; None means the engine's default.
         base_url: Optional API base-URL override.
         timeout_seconds: Per-call timeout; None means the main classifier's.

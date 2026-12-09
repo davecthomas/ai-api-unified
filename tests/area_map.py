@@ -358,6 +358,12 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "pricing",
         "middleware",
     ),
+    "test_google_gemini_decisions_classifier.py": (
+        "classification",
+        "engine_gemini",
+        "pricing",
+        "middleware",
+    ),
     # Embeddings
     "test_embeddings_capabilities.py": ("embeddings",),
     "test_voyage_embeddings.py": ("embeddings",),

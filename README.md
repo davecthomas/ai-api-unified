@@ -1,4 +1,4 @@
-# ai-api-unified 4.9.0
+# ai-api-unified 4.10.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -35,8 +35,9 @@ The current package architecture is registry-backed and lazy-loaded:
 
 ## Supported models
 
-More than 100 models from 10 model makers (OpenAI, Anthropic, Google,
-Amazon, DeepSeek, Alibaba Qwen, Z.ai, Voyage AI, ElevenLabs, and Microsoft)
+More than 100 models from 11 model makers (OpenAI, Anthropic, Google,
+Amazon, DeepSeek, Alibaba Qwen, Z.ai, Voyage AI, ElevenLabs, Microsoft, and
+TypeSafe)
 behind one interface, plus any server that speaks the OpenAI API. Switching
 models is a configuration change: set the capability's engine and model in
 `models.json` (for example `completions.engine` and `completions.model`).
@@ -59,6 +60,10 @@ models is a configuration change: set the capability's engine and model in
 | Embeddings | Google | `google-gemini` | `gemini-embedding-001` (default), `gemini-embedding-2` (multimodal) |
 | Embeddings | Voyage AI | `voyage` | `voyage-4-large`, `voyage-4`, `voyage-4-lite`, `voyage-code-4`, `voyage-3.5`, `voyage-3.5-lite`, `voyage-3-lite`, `voyage-3` (default), `voyage-3-large`, `voyage-code-3`, `voyage-finance-2`, `voyage-law-2` |
 | Embeddings | Amazon Bedrock: Titan | `titan` | `amazon.titan-embed-text-v2:0` (default), `amazon.titan-embed-text-v1` |
+| Classification | OpenAI Decisions API | `openai-decisions` | `gpt-6-luna` (default, public beta) |
+| Classification | Google Gemini Decisions API | `google-gemini-decisions` | `gemini-decision-1` (default) |
+| Classification | TypeSafe Jev | `jev` | `jev-latest` (default), `jev-1.14.0`, `jev-1.13.0` |
+| Classification | Any completions engine with structured output | `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` | the engine's completions models above, except Nova |
 | Images | OpenAI | `openai` | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst` (default), `gpt-image-2.5-flare`, `gpt-image-2` ⚠ until 2027-02-10, `gpt-image-1.5` ⚠ until 2026-12-01, `gpt-image-1-mini` ⚠ until 2026-12-01 |
 | Images | Google | `google-gemini` | `gemini-nano-banana-2.1` (default), `gemini-3.1-flash-image` ⚠, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-2.5-flash-image` ⚠ until 2026-10-02 |
 | Images | Amazon Bedrock: Nova Canvas | `nova-canvas`, `bedrock`, `nova` | `amazon.nova-canvas-v1:0` (default) |
@@ -115,7 +120,7 @@ The public entry points are the stable base interfaces and factories:
 | ----------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | Completions | `AIBaseCompletions` | `openai`, `openai-responses`, `openai-compatible`, `azure-openai`, `claude`, `google-gemini`, Bedrock-routed aliases such as `nova`, `anthropic`, `llama`, `mistral`, `cohere`, `ai21`, `rerank` | `openai`, `anthropic`, `google_gemini`, `bedrock`    |
 | Embeddings  | `AIBaseEmbeddings`  | `openai`, `titan`, `google-gemini`, `voyage`                                                                                  | `openai`, `bedrock`, `google_gemini`, `voyage`       |
-| Classification | `AIBaseClassifier` | `openai-decisions`, and `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` through structured output | `openai`, `anthropic`, `google_gemini`, `bedrock` |
+| Classification | `AIBaseClassifier` | `openai-decisions`, `google-gemini-decisions`, `jev`, and `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` through structured output | `openai`, `anthropic`, `google_gemini`, `bedrock`, `typesafe` |
 | Images      | `AIBaseImages`      | `openai`, `google-gemini`, `nova-canvas` and Bedrock image aliases                                                            | `openai`, `google_gemini`, `bedrock`                 |
 | Videos      | `AIBaseVideos`      | `openai`, `google-gemini`, `nova-reel` and Bedrock video aliases                                                              | `openai`, `google_gemini`, `bedrock`                 |
 | Voice TTS   | `AIVoiceBase`       | `openai`, `google`, `azure`, `elevenlabs`                                                                                     | `openai`, `google_gemini`, `azure_tts`, `elevenlabs` |
@@ -1837,7 +1842,7 @@ Three question types share one result model, `AIClassificationResult`:
 | `classify_predicate(text, instructions=...)` | Does the condition hold? | `probability` |
 | `classify_score(text, levels)` | Where on the scale, lowest level first? | `score` in [0, 1], `choice` (the level label) |
 
-Every result also carries `refused` (the model declined), `usage`,
+Every result also has `refused` (the model declined), `usage`,
 `token_source`, `provider_engine`, `model_name`, and `latency_ms`. Async
 twins (`aclassify_choice` and so on) exist where `capabilities.supports_async`
 is True. `capabilities` reports which question types the engine answers,
@@ -1853,6 +1858,7 @@ bills every input token.
 | Engine | How it classifies | Models |
 | ------ | ----------------- | ------ |
 | `openai-decisions` | OpenAI's Decisions API (`POST /v1/decisions`). Native choice, predicate, and score answers with probabilities. About ten times faster than a chat completion. Bills input tokens only, at $0.10 per 1M. | `gpt-6-luna` (public beta) |
+| `google-gemini-decisions` | Google's Gemini Decisions API (`POST /v1beta/decisions`). Native choice, predicate, and score answers with calibrated probabilities, up to 255 options. Bills input tokens only, at $0.10 per 1M; the Gemini API's free tier covers it too. Needs google-genai 3.2.0 or later, and `GOOGLE_GEMINI_API_KEY` even when `GOOGLE_AUTH_METHOD=service_account`, because Vertex AI does not serve it. | `gemini-decision-1` |
 | `jev` | TypeSafe's Jev model through its System One API (`POST https://api.typesafe.ai/v1/systemone`). Choice answers with confidence and probabilities; writes no text. Bills input tokens only, at $0.042 per 1M. Needs `TYPESAFE_API_KEY`; `TYPESAFE_BASE_URL_OVERRIDE` points it elsewhere. Predicate and score questions are not offered yet. | `jev-latest` (default; moves to new versions), `jev-1.14.0`, `jev-1.13.0`. Pin a version where thresholds must stay stable. |
 | `openai`, `openai-responses`, `openai-compatible` | Structured output (a one-field enum schema) | Every model the engine lists |
 | `claude` | Structured output | Every model the engine lists |
@@ -1870,12 +1876,13 @@ Picking an engine without structured output fails at build with
 Every classification call runs inside the same observability lifecycle as
 completions, so with observability on it emits the usual input, output,
 error, and cost events, with `operation` set to `classify_choice`,
-`classify_predicate`, or `classify_score`. The Decisions engine prices
-under the registry key `decisions/gpt-6-luna`, since its rates differ from
-the model's chat rates; when a response carries no `usage` block the engine
-estimates input tokens from the request text and reports
-`token_source="estimated"`. The completions engine a
-structured-output classifier wraps meters the call, and that call carries
+`classify_predicate`, or `classify_score`. The OpenAI Decisions engine
+prices under the registry key `decisions/gpt-6-luna`, since its rates differ
+from the model's chat rates; the Gemini Decisions engine prices under
+`gemini-decision-1`. When a Decisions response has no `usage` block the
+engine estimates input tokens from the request text and reports
+`token_source="estimated"`. For a structured-output classifier, the
+completions engine it wraps meters the call, and that call has
 the tag `classifier_role` (`choice`, `predicate`, or `score`) so a dashboard can
 split classifier spend from the engine's other traffic. `token_source` on
 the result says where the counts came from: `provider`, `estimated`, or
@@ -1887,8 +1894,8 @@ logger; it is never a silent zero.
 
 | Setting | Meaning |
 | ------- | ------- |
-| `classifier.engine` (`models.json`) | Engine token. When unset, `openai-decisions` is used if `OPENAI_API_KEY` is set; otherwise the factory raises. |
-| `classifier.model` | Model override; blank falls back to `completions.model` for structured-output engines, then the engine's default (`gpt-6-luna` for `openai-decisions`). |
+| `classifier.engine` (`models.json`) | Engine token. When unset, the factory uses `openai-decisions` if `OPENAI_API_KEY` is set, and raises otherwise. |
+| `classifier.model` | Model override; blank falls back to `completions.model` for structured-output engines, then the engine's default (`gpt-6-luna` for `openai-decisions`, `gemini-decision-1` for `google-gemini-decisions`). |
 | `AIFactory.get_ai_classifier_client(classifier_engine=, model_name=, base_url=)` | Arguments override the settings. |
 
 Exports: `AIBaseClassifier`, `AIClassifierCapabilitiesBase`,
@@ -2325,7 +2332,8 @@ a pick whose confidence is below it goes one tier up (method
 toward the weaker tier costs a worse answer, so an unsure call takes the
 stronger tier. A classifier that reports no confidence (the
 structured-output classifier) keeps its pick, and a pick already on the
-top tier stays there. `openai-decisions` reports one.
+top tier stays there. `openai-decisions`, `google-gemini-decisions`, and
+`jev` report one.
 
 The classifier's input and time are capped (`max_input_chars`,
 `timeout_seconds`), and its cost lands on the request ledger as
@@ -2360,8 +2368,9 @@ outage:
 - **Settings per fallback:** `engine` (required), `model`, `base_url`,
   `timeout_seconds` and `min_confidence`. An unset timeout or threshold
   takes the main classifier's. `model` is required except on
-  `openai-decisions` and `jev`, which have defaults of their own: the other
-  engines classify through a completions model.
+  `openai-decisions`, `google-gemini-decisions`, and `jev`, which have
+  defaults of their own: the other engines classify through a completions
+  model.
 - **Turned off with the classifier:** `engine: "none"` (or
   `COMPLETIONS_ROUTER_CLASSIFIER=none`) builds no fallbacks either.
 - **One provider each.** A fallback on the same provider as the main
@@ -2658,8 +2667,9 @@ at startup, not in the middle of a failover.
   `models.retrieve`, Anthropic `models.retrieve`, Gemini `models.get` on
   the raw id, Bedrock `get_foundation_model` (or `get_inference_profile`
   for `us.`, `eu.`, `apac.`, and `global.` ids) in the configured AWS region, an
-  OpenAI-compatible server's `/models` list, and the Decisions API's fixed
-  model set. Calls run in parallel, so startup pays one round trip.
+  OpenAI-compatible server's `/models` list, and each Decisions API's fixed
+  model set (OpenAI and Gemini). Calls run in parallel, so startup pays one
+  round trip.
 - Each model gets one status:
 
 | Status | Meaning | Effect |
@@ -3258,7 +3268,7 @@ engines that take a per-call key are listed below.
 | Capability | Engines with per-call keys |
 | --- | --- |
 | Completions | `openai`, `openai-responses`, `openai-compatible`, `azure-openai`, `claude`, `google-gemini`, and the Bedrock tokens (`bedrock`, `nova`, `anthropic`, `llama`, `mistral`, `cohere`, `ai21`) |
-| Classification | the completions engines above, `openai-decisions`, `jev` |
+| Classification | the completions engines above, `openai-decisions`, `google-gemini-decisions`, `jev` |
 | Embeddings | `openai`, `google-gemini`, `voyage`, `titan` |
 | Images | `openai`, `google-gemini`, `nova-canvas` |
 | Videos | `openai`, `google-gemini`, `nova-reel` |

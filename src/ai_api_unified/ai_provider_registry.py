@@ -298,6 +298,23 @@ DICT_TUPLE_AI_PROVIDER_REGISTRY: dict[TypeAiProviderRegistryKey, AiProviderSpec]
         str_local_install_command='poetry install --extras "openai"',
         set_str_dependency_roots={"openai"},
     ),
+    # Google's native Decisions API (gemini-decision-1), on the Gemini
+    # Developer API only.
+    (
+        AI_PROVIDER_CAPABILITY_CLASSIFICATION,
+        "google-gemini-decisions",
+    ): AiProviderSpec(
+        str_capability=AI_PROVIDER_CAPABILITY_CLASSIFICATION,
+        str_engine="google-gemini-decisions",
+        str_module_path=(
+            "ai_api_unified.classification.ai_google_gemini_decisions_classifier"
+        ),
+        str_class_name="AiGoogleGeminiDecisionsClassifier",
+        str_required_extra="google_gemini",
+        str_consumer_install_command=("poetry add 'ai-api-unified[google_gemini]'"),
+        str_local_install_command='poetry install --extras "google_gemini"',
+        set_str_dependency_roots={"google", "google.genai", "google.api_core"},
+    ),
     # TypeSafe's Jev System One model, over plain HTTPS (httpx is a core
     # dependency; the `typesafe` extra names it for a clear install hint).
     (

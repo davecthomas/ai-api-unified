@@ -58,6 +58,7 @@ DICT_PROVIDER_BY_TOKEN: dict[str, str] = {
     "jev": "typesafe",
     "claude": "anthropic",
     "google-gemini": "google",
+    "google-gemini-decisions": "google",
     "anthropic": "aws-bedrock",
     "bedrock": "aws-bedrock",
     "nova": "aws-bedrock",

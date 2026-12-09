@@ -948,7 +948,7 @@
       "type": "object"
     },
     "AIRouterClassifierFallback": {
-      "description": "One classifier the router tries when the one before it gives no tier.\n\nAttributes:\n    engine: Classification engine token (openai-decisions, claude,\n        google-gemini, ...).\n    model: Classification model; None means the engine's default.\n    base_url: Optional API base-URL override.\n    timeout_seconds: Per-call timeout; None means the main classifier's.\n    min_confidence: The unsure threshold for this classifier's answers;\n        None means the main classifier's.",
+      "description": "One classifier the router tries when the one before it gives no tier.\n\nAttributes:\n    engine: Classification engine token (openai-decisions,\n        google-gemini-decisions, jev, claude, google-gemini, ...).\n    model: Classification model; None means the engine's default.\n    base_url: Optional API base-URL override.\n    timeout_seconds: Per-call timeout; None means the main classifier's.\n    min_confidence: The unsure threshold for this classifier's answers;\n        None means the main classifier's.",
       "properties": {
         "engine": {
           "title": "Engine",
