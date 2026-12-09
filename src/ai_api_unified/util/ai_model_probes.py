@@ -484,10 +484,14 @@ def probe_google_gemini_decisions(
     The Decisions API serves a fixed set on the Gemini Developer API only, so
     the engine always uses an API key, whatever GOOGLE_AUTH_METHOD says.
     """
-    from ..classification.ai_google_gemini_decisions_classifier import (
-        FROZENSET_GEMINI_DECISIONS_MODELS,
-        GEMINI_DECISIONS_DEFAULT_MODEL,
-    )
+    try:
+        from ..classification.ai_google_gemini_decisions_classifier import (
+            FROZENSET_GEMINI_DECISIONS_MODELS,
+            GEMINI_DECISIONS_DEFAULT_MODEL,
+        )
+    except ImportError:
+        # Early return: the extra is not installed, so no call can succeed.
+        return _unreachable("google_gemini extra not installed")
 
     # A blank id means the classifier's own default.
     str_id: str = str_model or GEMINI_DECISIONS_DEFAULT_MODEL

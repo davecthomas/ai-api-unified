@@ -444,6 +444,23 @@ class TestProbe:
             status, str_detail = ai_model_probes.probe_google_gemini_decisions("", None)
         assert status.value == "unreachable" and "API key" in str_detail
 
+    def test_a_missing_extra_is_unreachable(self) -> None:
+        # Without google-genai the classifier module cannot import; the probe
+        # must still answer, or the check records an error and strict mode
+        # keeps the model.
+        import builtins
+
+        real_import = builtins.__import__
+
+        def _no_classifier(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name.endswith("ai_google_gemini_decisions_classifier"):
+                raise ImportError("No module named 'google.genai'")
+            return real_import(name, *args, **kwargs)
+
+        with patch.object(builtins, "__import__", _no_classifier):
+            status, str_detail = ai_model_probes.probe_google_gemini_decisions("", None)
+        assert status.value == "unreachable" and "google_gemini" in str_detail
+
     def test_checks_the_catalog_with_the_api_key(self) -> None:
         with (
             _settings(GOOGLE_AUTH_METHOD="service_account"),
