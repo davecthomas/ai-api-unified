@@ -22,6 +22,18 @@ version lives in `pyproject.toml` (see the README release section).
 - The README "Supported models" table lists the classification engines and
   their models, and its test checks the Decisions and Jev catalogs.
 
+### Fixed
+
+- A Google engine whose client cannot be built raises a provider error
+  instead of a bare `RuntimeError`. A missing or refused Gemini key, a
+  refused service account, or a model Gemini does not have (404) raises
+  `AiProviderConfigurationValueError`, which the factory reports with the
+  engine's name. Any other build failure raises `AiProviderRuntimeError`.
+  The router can now skip such a classifier and use its default route;
+  before, building the router crashed. Both types are still
+  `RuntimeError` subclasses, so existing handlers keep working. The
+  original error stays attached as the cause.
+
 ## 4.9.0
 
 ### Added
