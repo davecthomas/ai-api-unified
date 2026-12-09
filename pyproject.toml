@@ -174,7 +174,7 @@ bedrock_speech = [
 ]
 # OpenAI Realtime speech-to-speech (openai-realtime engine): the Realtime API
 # runs over a WebSocket, which the OpenAI SDK opens with websockets.
-openai_speech = ["openai>=2.0.0,<4.0.0", "websockets>=13.0,<18.0"]
+openai_speech = ["openai>=2.32.0,<4.0.0", "websockets>=13.0,<18.0"]
 
 [tool.pytest.ini_options]
 minversion = "6.0"

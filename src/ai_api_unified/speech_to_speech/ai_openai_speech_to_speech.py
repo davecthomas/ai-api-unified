@@ -27,7 +27,8 @@ import base64
 import json
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from ..ai_base import AI_TOOL_CHOICE_ANY, AIToolCall
@@ -131,6 +132,7 @@ DICT_FATAL_ERROR_BY_CODE: dict[str, tuple[int, AiFallbackReason]] = {
 ERROR_TYPE_SERVER: str = "server_error"
 # response.done reasons for a response the client cancelled.
 RESPONSE_STATUS_CANCELLED: str = "cancelled"
+RESPONSE_STATUS_FAILED: str = "failed"
 RESPONSE_REASON_CLIENT_CANCELLED: str = "client_cancelled"
 MILLISECONDS_PER_SECOND: int = 1000
 
@@ -366,6 +368,48 @@ def build_openai_realtime_history_items(
     return list_events
 
 
+@dataclass
+class _ReplyPlayback:
+    """
+    One reply item's audio on the caller's playback timeline: the spans,
+    in monotonic seconds, during which its chunks play. A gap between
+    chunks is a separate span, so it never counts as heard.
+    """
+
+    str_item_id: str
+    list_spans: list[tuple[float, float]] = field(default_factory=list)
+
+    def add(self, float_start: float, float_end: float) -> None:
+        """Adds one chunk's span, joining it to the last when they touch."""
+        if self.list_spans and self.list_spans[-1][1] == float_start:
+            self.list_spans[-1] = (self.list_spans[-1][0], float_end)
+            # Early return: the chunk continues the last span.
+            return
+        self.list_spans.append((float_start, float_end))
+
+    @property
+    def float_starts(self) -> float:
+        """When the item's first chunk starts playing."""
+        # Normal return with the first span's start.
+        return self.list_spans[0][0]
+
+    @property
+    def float_ends(self) -> float:
+        """When the item's last received chunk finishes playing."""
+        # Normal return with the last span's end.
+        return self.list_spans[-1][1]
+
+    def heard_ms(self, float_now: float) -> int:
+        """Milliseconds of the item played by float_now."""
+        float_heard: float = sum(
+            max(0.0, min(float_now, float_end) - float_start)
+            for float_start, float_end in self.list_spans
+        )
+        # Normal return, rounded down so it never exceeds the audio sent; the
+        # microsecond absorbs float error in the clock arithmetic.
+        return int(float_heard * MILLISECONDS_PER_SECOND + 1e-3)
+
+
 class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
     """One OpenAI Realtime conversation over one WebSocket."""
 
@@ -384,12 +428,23 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
         # error, so a wanted response waits for response.done.
         self._bool_response_active: bool = False
         self._bool_response_wanted: bool = False
+        self._str_response_id_active: str | None = None
+        # The reader sends a wanted response.create only after delivering
+        # the finished response's events, so a failed send keeps its usage.
+        self._bool_response_create_due: bool = False
+        # A failed response ends the session after its usage is delivered.
+        self._exception_after_events: AiProviderRequestError | None = None
         # Real-time playback clock for the reply audio, to tell the model
-        # how much the user heard when they interrupt.
+        # how much the user heard when they interrupt. Replies play in
+        # arrival order; each item keeps the spans it played.
+        self._func_clock: Callable[[], float] = time.monotonic
         self._float_playback_ends_monotonic: float = 0.0
-        self._str_audio_item_id: str | None = None
-        self._float_item_play_start_monotonic: float = 0.0
-        self._int_item_audio_ms: int = 0
+        self._list_playback: list[_ReplyPlayback] = []
+        # Audio still arriving from a response the user interrupted is
+        # dropped: the cancel is on its way.
+        self._set_response_ids_muted: set[str] = set()
+        # Events a caller's send produced, delivered by the reader.
+        self._list_events_pending: list[AISpeechEvent] = []
         # Running usage totals; each update is reported in full.
         self._dict_usage: dict[str, int] = {}
         self._float_transcription_seconds: float = 0.0
@@ -418,16 +473,46 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
                 ) from exception
             raise map_openai_realtime_exception(exception) from exception
 
-    async def _start(self, str_default_voice_id: str) -> None:
-        """Configures the session and replays the history."""
+    async def _start(
+        self, str_default_voice_id: str, float_timeout_seconds: float
+    ) -> None:
+        """
+        Configures the session, waits for the provider to accept the
+        settings, and replays the history.
+
+        Raises:
+            AiProviderRequestError: The provider refused the settings.
+            asyncio.TimeoutError: No acknowledgment within the timeout.
+        """
         await self._send(
             build_openai_realtime_session_update(
                 self.provider_config, str_default_voice_id
             )
         )
+        await asyncio.wait_for(
+            self._wait_for_session_updated(), timeout=float_timeout_seconds
+        )
         # Loop over the history items in order.
         for dict_event in build_openai_realtime_history_items(self.provider_config):
             await self._send(dict_event)
+
+    async def _wait_for_session_updated(self) -> None:
+        """Reads until session.updated, raising the provider's refusal."""
+        while True:
+            event: Any = await self._connection.recv()
+            str_type: str = str(_get(event, "type", ""))
+            if str_type == "session.updated":
+                # Early return: the settings took effect.
+                return
+            if str_type == "error":
+                object_error: Any = _get(event, "error")
+                raise map_openai_realtime_error(
+                    _get(object_error, "code"),
+                    _get(object_error, "type"),
+                    str(_get(object_error, "message", "")),
+                )
+            # No input has been sent yet, so nothing here is the caller's.
+            _LOGGER.debug("openai realtime event before session.updated: %s", str_type)
 
     async def _request_response(self, *, bool_interrupt: bool = False) -> None:
         """
@@ -453,6 +538,10 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
         )
 
     async def _send_text_provider(self, text: str) -> None:
+        # Typing over the reply stops it, whether or not the model is still
+        # generating it.
+        if await self._interrupt_playback():
+            self._list_events_pending.append(AISpeechInterruptedEvent())
         await self._send_caller_event(
             {
                 "type": "conversation.item.create",
@@ -500,49 +589,70 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
         await self._request_response()
 
     def _track_reply_audio(self, str_item_id: str | None, int_byte_count: int) -> None:
-        """Advances the real-time playback clock by one reply audio chunk."""
-        float_now: float = time.monotonic()
-        float_chunk_seconds: float = int_byte_count / 2 / OPENAI_REALTIME_SAMPLE_RATE
+        """Puts one reply audio chunk on the real-time playback timeline."""
+        float_now: float = self._func_clock()
         float_start: float = max(float_now, self._float_playback_ends_monotonic)
-        if str_item_id != self._str_audio_item_id:
-            self._str_audio_item_id = str_item_id
-            self._float_item_play_start_monotonic = float_start
-            self._int_item_audio_ms = 0
-        self._int_item_audio_ms += int(float_chunk_seconds * MILLISECONDS_PER_SECOND)
-        self._float_playback_ends_monotonic = float_start + float_chunk_seconds
+        float_end: float = (
+            float_start + int_byte_count / 2 / OPENAI_REALTIME_SAMPLE_RATE
+        )
+        str_item: str = str_item_id or ""
+        # Items that finished playing need nothing at an interruption; the
+        # chunk's own item keeps its spans so far.
+        self._list_playback = [
+            playback
+            for playback in self._list_playback
+            if playback.float_ends > float_now or playback.str_item_id == str_item
+        ]
+        playback_item: _ReplyPlayback | None = next(
+            (p for p in self._list_playback if p.str_item_id == str_item), None
+        )
+        if playback_item is None:
+            playback_item = _ReplyPlayback(str_item_id=str_item)
+            self._list_playback.append(playback_item)
+        playback_item.add(float_start, float_end)
+        self._float_playback_ends_monotonic = float_end
 
     async def _interrupt_playback(self) -> bool:
         """
-        When reply audio is still playing, tells the model how much of the
-        reply the user heard and stops the clock. Returns True when audio was
-        playing, so the caller emits `interrupted`.
+        When reply audio is still playing, tells the model what the user
+        heard: the playing item is truncated where playback stopped, and
+        items queued behind it are deleted. Audio still arriving from the
+        running response is dropped. Returns True when audio was playing,
+        so the caller emits `interrupted`.
         """
-        float_now: float = time.monotonic()
-        if float_now >= self._float_playback_ends_monotonic or (
-            self._str_audio_item_id is None
-        ):
+        float_now: float = self._func_clock()
+        if float_now >= self._float_playback_ends_monotonic:
             # Early return: nothing was playing.
             return False
-        int_heard_ms: int = max(
-            0,
-            min(
-                self._int_item_audio_ms,
-                int(
-                    (float_now - self._float_item_play_start_monotonic)
-                    * MILLISECONDS_PER_SECOND
-                ),
-            ),
-        )
+        list_events: list[dict[str, Any]] = []
+        # Loop over the items whose audio had not finished playing.
+        for playback in self._list_playback:
+            if playback.float_ends <= float_now or not playback.str_item_id:
+                continue
+            if playback.float_starts >= float_now:
+                list_events.append(
+                    {
+                        "type": "conversation.item.delete",
+                        "item_id": playback.str_item_id,
+                    }
+                )
+            else:
+                list_events.append(
+                    {
+                        "type": "conversation.item.truncate",
+                        "item_id": playback.str_item_id,
+                        "content_index": 0,
+                        "audio_end_ms": playback.heard_ms(float_now),
+                    }
+                )
+        self._list_playback = []
         self._float_playback_ends_monotonic = float_now
+        if self._str_response_id_active is not None:
+            self._set_response_ids_muted.add(self._str_response_id_active)
         try:
-            await self._send(
-                {
-                    "type": "conversation.item.truncate",
-                    "item_id": self._str_audio_item_id,
-                    "content_index": 0,
-                    "audio_end_ms": int_heard_ms,
-                }
-            )
+            # Loop over the truncations and deletions in playback order.
+            for dict_event in list_events:
+                await self._send(dict_event)
         except Exception as exception:
             # Fail open: the interruption still reaches the caller.
             _LOGGER.debug(
@@ -594,8 +704,11 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
         str_type: str = str(_get(event, "type", ""))
         if str_type == "response.output_audio.delta":
             bytes_audio: bytes = base64.b64decode(_get(event, "delta", "") or "")
-            if not bytes_audio:
-                # Early return: an empty chunk.
+            if not bytes_audio or (
+                _get(event, "response_id") in self._set_response_ids_muted
+            ):
+                # Early return: an empty chunk, or audio from an
+                # interrupted response.
                 return []
             self._track_reply_audio(_get(event, "item_id"), len(bytes_audio))
             # Early return with the reply audio.
@@ -656,6 +769,7 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
             ]
         if str_type == "response.created":
             self._bool_response_active = True
+            self._str_response_id_active = _get(_get(event, "response"), "id")
             # Early return: bookkeeping only.
             return []
         if str_type == "response.function_call_arguments.done":
@@ -682,12 +796,19 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
         return []
 
     async def _on_response_done(self, object_response: Any) -> list[AISpeechEvent]:
-        """Usage, turn end, and any response the caller asked for meanwhile."""
+        """
+        Usage and turn end. A response the caller asked for meanwhile is
+        due once these events are delivered; a failed response ends the
+        session after its usage.
+        """
         list_events: list[AISpeechEvent] = []
         self._bool_response_active = False
+        self._set_response_ids_muted.discard(str(_get(object_response, "id", "")))
+        self._str_response_id_active = None
+        str_status: str | None = _get(object_response, "status")
         object_details: Any = _get(object_response, "status_details")
         if (
-            _get(object_response, "status") == RESPONSE_STATUS_CANCELLED
+            str_status == RESPONSE_STATUS_CANCELLED
             and _get(object_details, "reason") == RESPONSE_REASON_CLIENT_CANCELLED
             and await self._interrupt_playback()
         ):
@@ -696,11 +817,21 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
         if object_usage is not None:
             self._add_response_usage(object_usage)
             list_events.append(self._usage_event())
+        if str_status == RESPONSE_STATUS_FAILED:
+            object_error: Any = _get(object_details, "error")
+            self._bool_response_wanted = False
+            self._exception_after_events = map_openai_realtime_error(
+                _get(object_error, "code"),
+                _get(object_error, "type"),
+                "the response failed.",
+            )
+            # Early return with the failed response's usage.
+            return list_events
         list_events.append(AISpeechTurnEndEvent())
         if self._bool_response_wanted:
             self._bool_response_wanted = False
             self._bool_response_active = True
-            await self._send({"type": "response.create"})
+            self._bool_response_create_due = True
         # Normal return with the end-of-response events.
         return list_events
 
@@ -735,8 +866,23 @@ class AIOpenAIRealtimeSession(AISpeechToSpeechSession):
                         str_message,
                     )
                     continue
+                list_pending: list[AISpeechEvent] = self._list_events_pending
+                self._list_events_pending = []
+                # Loop over the events the caller's sends produced.
+                for event_pending in list_pending:
+                    yield event_pending
                 for event_neutral in await self._map_event(event):
                     yield event_neutral
+                if self._exception_after_events is not None:
+                    exception_failed: AiProviderRequestError = (
+                        self._exception_after_events
+                    )
+                    self._exception_after_events = None
+                    self._bool_connection_failed = True
+                    raise exception_failed
+                if self._bool_response_create_due:
+                    self._bool_response_create_due = False
+                    await self._send({"type": "response.create"})
         except AiProviderRequestError:
             raise
         except Exception as exception:
@@ -869,7 +1015,9 @@ class AIOpenAIRealtimeSpeechToSpeech(AIOpenAIBase, AIBaseSpeechToSpeech):
             session: AIOpenAIRealtimeSession = AIOpenAIRealtimeSession(
                 client=self, config=config, connection=connection
             )
-            await session._start(DEFAULT_OPENAI_REALTIME_VOICE)
+            await session._start(
+                DEFAULT_OPENAI_REALTIME_VOICE, OPENAI_REALTIME_OPEN_TIMEOUT_SECONDS
+            )
         except BaseException as exception:
             # No session reaches the caller, so close the socket here, on
             # cancellation too.

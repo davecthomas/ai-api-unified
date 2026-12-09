@@ -1704,7 +1704,8 @@ async def talk(microphone, speaker):
   mid-conversation, on models with `supports_image_input`.
 - `context_overflow` picks what happens when the conversation outgrows the
   context window: `truncate` drops the oldest turns, and `error` fails the
-  reply. Unset, it takes the first of the model's `context_overflow_modes`;
+  reply and ends the session: `events()` raises the provider's error.
+  Unset, it takes the first of the model's `context_overflow_modes`;
   a model with none manages its context itself.
 - `events()` yields `audio`, `transcript` (`role`, `text`, `final`),
   `user_speech_started`, `user_speech_ended`, `interrupted`, `tool_call`,
@@ -1802,7 +1803,6 @@ poetry run python scripts/try_speech_to_speech.py --mic --engine openai-realtime
 poetry run python scripts/try_speech_to_speech.py --wav question.wav --play
 poetry run python scripts/try_speech_to_speech.py --list-voices
 ```
-
 ## Classification
 
 A classifier answers one narrow question about a piece of text: which of

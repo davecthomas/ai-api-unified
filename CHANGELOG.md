@@ -13,7 +13,12 @@ version lives in `pyproject.toml` (see the README release section).
   `gpt-realtime-2.1` (default), `gpt-realtime-2.1-mini`, `gpt-realtime-1.5`,
   and the deprecated `gpt-realtime-2` and `gpt-realtime`. It offers
   `semantic`, `server`, and `manual` turn detection, images, tools, typed
-  input, and history, and takes per-call OpenAI keys.
+  input, and history, and takes per-call OpenAI keys. Opening waits for
+  the provider to accept the settings. An interruption, spoken or typed,
+  truncates the reply item at the point playback reached and deletes
+  replies queued behind it. A failed response ends the session with the
+  provider's error once its usage is counted. The `openai_speech` extra
+  needs `openai` 2.32.0 or later.
 - `AISpeechSessionConfig.context_overflow` (`truncate` or `error`) and the
   `context_overflow_modes` capability field.
 - Speech usage counts image tokens, cached input tokens per modality, and

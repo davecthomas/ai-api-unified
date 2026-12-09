@@ -61,13 +61,24 @@ class FakeConnection:
         for dict_event in list_events:
             self.queue.put_nowait(dict_event)
         self.bool_closed: bool = False
+        # What the provider answers to session.update, ahead of the queue.
+        self.dict_session_update_reply: dict[str, Any] = {"type": "session.updated"}
+        self.list_replies: list[dict[str, Any]] = []
+        # Event types whose send fails, as a dropped socket would.
+        self.set_failing_types: set[str] = set()
 
     async def send(self, dict_event: dict[str, Any]) -> None:
         if self.bool_closed:
             raise ConnectionClosedOK("closed")
+        if dict_event["type"] in self.set_failing_types:
+            raise OSError("socket write failed")
         self.list_sent.append(dict_event)
+        if dict_event["type"] == "session.update":
+            self.list_replies.append(self.dict_session_update_reply)
 
     async def recv(self) -> dict[str, Any]:
+        if self.list_replies:
+            return self.list_replies.pop(0)
         item = await self.queue.get()
         if isinstance(item, BaseException):
             raise item
@@ -486,6 +497,154 @@ class TestConversation:
 
         assert _run(scenario()).sent_types()[-1] == "response.create"
 
+    def test_typing_stops_a_reply_that_finished_generating(self) -> None:
+        async def scenario() -> tuple[FakeConnection, list[AISpeechEvent]]:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session()
+            for dict_event in [
+                {"type": "response.created", "response": {"id": "r1"}},
+                {
+                    "type": "response.output_audio.delta",
+                    "response_id": "r1",
+                    "item_id": "a1",
+                    "delta": _b64(_pcm(24000, 2.0)),
+                },
+                {
+                    "type": "response.done",
+                    "response": {"id": "r1", "status": "completed"},
+                },
+            ]:
+                connection.push(dict_event)
+            task = asyncio.create_task(_collect(session))
+            await asyncio.sleep(0.2)
+            await session.send_text("Stop, a different question.")
+            connection.push({"type": "conversation.item.added"})
+            await asyncio.sleep(0.05)
+            await session.close()
+            return connection, await task
+
+        connection, list_events = _run(scenario())
+        # The reply was cut where playback stood, before the new message.
+        list_sent = connection.sent_types()
+        int_truncate = list_sent.index("conversation.item.truncate")
+        assert int_truncate < list_sent.index("conversation.item.create")
+        assert 100 <= connection.list_sent[int_truncate]["audio_end_ms"] <= 1000
+        # No response was running, so the text is answered at once.
+        assert list_sent[-1] == "response.create"
+        list_types = [type(e).__name__ for e in list_events]
+        assert list_types.index("AISpeechTurnEndEvent") < list_types.index(
+            "AISpeechInterruptedEvent"
+        )
+
+    def test_an_interruption_cuts_the_playing_reply_and_deletes_queued_ones(
+        self,
+    ) -> None:
+        async def scenario() -> FakeConnection:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session()
+            assert isinstance(session, AIOpenAIRealtimeSession)
+            list_now = [100.0]
+            session._func_clock = lambda: list_now[0]
+            # Reply A: 4 s of audio. Reply B arrives while A still plays.
+            await session._map_event(
+                {
+                    "type": "response.output_audio.delta",
+                    "item_id": "a1",
+                    "delta": _b64(_pcm(24000, 4.0)),
+                }
+            )
+            list_now[0] = 100.1
+            await session._map_event(
+                {
+                    "type": "response.output_audio.delta",
+                    "item_id": "b1",
+                    "delta": _b64(_pcm(24000, 1.0)),
+                }
+            )
+            list_now[0] = 100.2
+            list_events = await session._map_event(
+                {"type": "input_audio_buffer.speech_started"}
+            )
+            assert isinstance(list_events[0], AISpeechInterruptedEvent)
+            await session.close()
+            return connection
+
+        connection = _run(scenario())
+        assert [
+            e
+            for e in connection.list_sent
+            if e["type"] in ("conversation.item.truncate", "conversation.item.delete")
+        ] == [
+            {
+                "type": "conversation.item.truncate",
+                "item_id": "a1",
+                "content_index": 0,
+                "audio_end_ms": 200,
+            },
+            {"type": "conversation.item.delete", "item_id": "b1"},
+        ]
+
+    def test_a_gap_in_the_reply_audio_does_not_count_as_heard(self) -> None:
+        async def scenario() -> FakeConnection:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session()
+            assert isinstance(session, AIOpenAIRealtimeSession)
+            list_now = [100.0]
+            session._func_clock = lambda: list_now[0]
+            # One second plays, nothing for a second, then another second.
+            for float_now in (100.0, 102.0):
+                list_now[0] = float_now
+                await session._map_event(
+                    {
+                        "type": "response.output_audio.delta",
+                        "item_id": "a1",
+                        "delta": _b64(_pcm(24000, 1.0)),
+                    }
+                )
+            list_now[0] = 102.1
+            await session._map_event({"type": "input_audio_buffer.speech_started"})
+            await session.close()
+            return connection
+
+        connection = _run(scenario())
+        list_truncates = [
+            e for e in connection.list_sent if e["type"] == "conversation.item.truncate"
+        ]
+        assert [e["audio_end_ms"] for e in list_truncates] == [1100]
+
+    def test_audio_from_an_interrupted_response_is_dropped(self) -> None:
+        async def scenario() -> list[AISpeechEvent]:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session()
+            connection.push({"type": "response.created", "response": {"id": "r1"}})
+            connection.push(
+                {
+                    "type": "response.output_audio.delta",
+                    "response_id": "r1",
+                    "item_id": "a1",
+                    "delta": _b64(_pcm(24000, 2.0)),
+                }
+            )
+            task = asyncio.create_task(_collect(session))
+            await asyncio.sleep(0.1)
+            await session.send_text("Wait.")
+            # Audio the provider sent before it saw the cancel.
+            connection.push(
+                {
+                    "type": "response.output_audio.delta",
+                    "response_id": "r1",
+                    "item_id": "a1",
+                    "delta": _b64(_pcm(24000, 0.5)),
+                }
+            )
+            await asyncio.sleep(0.05)
+            await session.close()
+            return await task
+
+        list_types = [type(e).__name__ for e in _run(scenario())]
+        int_interrupted = list_types.index("AISpeechInterruptedEvent")
+        assert "AISpeechAudioOutputEvent" not in list_types[int_interrupted:]
+
     def test_images_and_manual_turns(self) -> None:
         async def scenario() -> FakeConnection:
             connection = FakeConnection([SESSION_CREATED])
@@ -578,6 +737,94 @@ class TestEndings:
             return connection
 
         assert _run(scenario()).bool_closed
+
+    def test_refused_settings_fail_the_open(self) -> None:
+        async def scenario() -> FakeConnection:
+            connection = FakeConnection([SESSION_CREATED])
+            connection.dict_session_update_reply = {
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "invalid_value",
+                    "message": "Invalid voice.",
+                },
+            }
+            with pytest.raises(AiProviderRequestError) as caught:
+                await _client(connection).open_session()
+            assert caught.value.status_code == 400
+            assert "Invalid voice." in str(caught.value)
+            return connection
+
+        assert _run(scenario()).bool_closed
+
+    def test_a_failed_response_ends_the_session_with_its_usage(self) -> None:
+        async def scenario() -> tuple[Any, list[AISpeechEvent]]:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session()
+            connection.push(
+                {
+                    "type": "response.done",
+                    "response": {
+                        "status": "failed",
+                        "status_details": {
+                            "type": "failed",
+                            "error": {"type": "server_error", "code": None},
+                        },
+                        "usage": RESPONSE_USAGE,
+                    },
+                }
+            )
+            list_events: list[AISpeechEvent] = []
+            with pytest.raises(AiProviderRequestError) as caught:
+                async for event in session.events():
+                    list_events.append(event)
+            assert caught.value.fallback_reason is AiFallbackReason.UNAVAILABLE
+            await session.close()
+            return session, list_events
+
+        session, list_events = _run(scenario())
+        assert session.end_reason == "error"
+        assert session.usage.output_speech_tokens == 51
+        assert not any(isinstance(e, AISpeechTurnEndEvent) for e in list_events)
+
+    def test_a_failed_follow_up_send_keeps_the_finished_responses_usage(
+        self,
+    ) -> None:
+        async def scenario() -> Any:
+            connection = FakeConnection([SESSION_CREATED])
+            session = await _client(connection).open_session(
+                AISpeechSessionConfig(
+                    tools=[
+                        AITool(
+                            name="get_time",
+                            description="Current time.",
+                            input_schema={"type": "object"},
+                        )
+                    ]
+                )
+            )
+            connection.push({"type": "response.created", "response": {"id": "r1"}})
+            await asyncio.sleep(0.05)
+            await session.send_tool_result("c1", {"time": "3:15 PM"})
+            connection.set_failing_types.add("response.create")
+            connection.push(
+                {
+                    "type": "response.done",
+                    "response": {
+                        "id": "r1",
+                        "status": "completed",
+                        "usage": RESPONSE_USAGE,
+                    },
+                }
+            )
+            with pytest.raises(AiProviderRequestError):
+                await _collect(session)
+            await session.close()
+            return session
+
+        session = _run(scenario())
+        assert session.usage.output_speech_tokens == 51
+        assert session.end_reason == "error"
 
     def test_a_dropped_connection_is_an_error(self) -> None:
         async def scenario() -> Any:
