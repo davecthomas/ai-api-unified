@@ -33,6 +33,15 @@ def _catalogs() -> dict[str, list[str]]:
     pytest.importorskip("google.cloud.texttospeech")
     pytest.importorskip("google.cloud.speech_v1p1beta1")
     pytest.importorskip("voyageai")
+    from ai_api_unified.classification.ai_google_gemini_decisions_classifier import (
+        FROZENSET_GEMINI_DECISIONS_MODELS,
+    )
+    from ai_api_unified.classification.ai_openai_decisions_classifier import (
+        FROZENSET_DECISIONS_MODELS,
+    )
+    from ai_api_unified.classification.ai_typesafe_jev_classifier import (
+        TUPLE_JEV_MODELS,
+    )
     from ai_api_unified.completions.ai_anthropic_completions import (
         AiAnthropicCompletions,
     )
@@ -87,6 +96,9 @@ def _catalogs() -> dict[str, list[str]]:
         "gemini embeddings": _property(GoogleGeminiEmbeddings, "list_model_names"),
         "titan embeddings": _property(AiTitanEmbeddings, "list_model_names"),
         "voyage embeddings": list(AIEmbeddingsCapabilitiesVoyage.DICT_MODEL_DIMENSIONS),
+        "openai decisions classification": sorted(FROZENSET_DECISIONS_MODELS),
+        "gemini decisions classification": sorted(FROZENSET_GEMINI_DECISIONS_MODELS),
+        "jev classification": list(TUPLE_JEV_MODELS),
         "openai images": list(AIOpenAIImages.SUPPORTED_IMAGE_MODELS),
         "gemini images": list(AIGoogleGeminiImages.SUPPORTED_IMAGE_MODELS),
         "gemini video": list(AIGoogleGeminiVideos.SUPPORTED_VIDEO_MODELS),

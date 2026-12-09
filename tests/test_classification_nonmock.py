@@ -167,3 +167,36 @@ def test_decisions_classification_emits_a_cost_event(
     assert fields["model"] == "decisions/gpt-6-luna"
     assert fields["operation"] == "classify_choice"
     assert fields["input_tokens"] and float(fields["usd_cost"]) > 0
+
+
+def test_gemini_decisions_classifier_answers_every_question_type() -> None:
+    _skip_without("GOOGLE_GEMINI_API_KEY", "generativelanguage.googleapis.com")
+    # The model is named so a classifier model configured for another engine
+    # is not picked up.
+    classifier = AIFactory.get_ai_classifier_client(
+        classifier_engine="google-gemini-decisions", model_name="gemini-decision-1"
+    )
+    classifier._observability_middleware = LoggerBackedObservabilityMiddleware(
+        ObservabilitySettingsModel(emit_cost=True)
+    )
+    try:
+        easy = classifier.classify_choice(
+            STR_EASY, CHOICES, instructions="Rate the difficulty."
+        )
+        hard = classifier.classify_choice(
+            STR_HARD, CHOICES, instructions="Rate the difficulty."
+        )
+        predicate = classifier.classify_predicate(
+            STR_EASY, instructions="Is this a question about geography?"
+        )
+        scored = classifier.classify_score(STR_HARD, LEVELS)
+    except AiProviderRequestError as exception:
+        _skip_on_quota(exception)
+    assert easy.choice == "easy" and hard.choice == "hard"
+    assert easy.confidence is not None and easy.probabilities
+    assert easy.token_source == "provider" and easy.usage.input_tokens
+    assert easy.usage.output_tokens == 0
+    assert predicate.probability is not None and predicate.probability > 0.5
+    assert scored.score is not None and scored.score >= 0.5
+    assert scored.choice in ("mid", "high")
+    assert set(scored.probabilities or {}) == {"low", "mid", "high"}

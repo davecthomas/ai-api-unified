@@ -183,6 +183,7 @@ DICT_PRICING_PROVIDER_BY_TOKEN: dict[str, str] = {
     "openai-decisions": "openai",
     "claude": "anthropic",
     "google-gemini": "google",
+    "google-gemini-decisions": "google",
     "anthropic": "bedrock",
     "bedrock": "bedrock",
     "nova": "bedrock",

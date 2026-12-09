@@ -358,6 +358,12 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "pricing",
         "middleware",
     ),
+    "test_google_gemini_decisions_classifier.py": (
+        "classification",
+        "engine_gemini",
+        "pricing",
+        "middleware",
+    ),
     # Embeddings
     "test_embeddings_capabilities.py": ("embeddings",),
     "test_voyage_embeddings.py": ("embeddings",),
@@ -368,7 +374,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_ai_base_videos.py": ("videos",),
     "test_frame_helpers.py": ("videos",),
     "test_google_gemini_videos.py": ("videos", "engine_gemini"),
-    "test_gemini_init_outage.py": ("engine_gemini", "completions"),
+    "test_gemini_init_outage.py": ("engine_gemini", "completions", "classification"),
     "test_fallback_cooldown_nonmock.py": ("completions", "engine_gemini"),
     "test_router_options_nonmock.py": ("completions", "engine_anthropic"),
     "test_config_checks.py": ("completions",),

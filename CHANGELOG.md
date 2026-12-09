@@ -4,6 +4,36 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.10.0
+
+### Added
+
+- Classification engine `google-gemini-decisions`, on Google's Gemini
+  Decisions API and its model `gemini-decision-1`. It answers choice (up to
+  255 options), predicate, and score questions with calibrated
+  probabilities, sync and async, and bills input tokens only, at $0.10 per
+  1M. Only the Gemini Developer API serves it, so the engine authenticates
+  with `GOOGLE_GEMINI_API_KEY` even when `GOOGLE_AUTH_METHOD` is
+  `service_account`, and it needs `google-genai` 3.2.0 or later. An older
+  SDK fails at construction with the upgrade command. The `google_gemini`
+  extra still allows 2.25.0, so other Gemini engines do not have to move
+  to google-genai 3.x. The engine takes a per-call key, has a startup model
+  probe, and works as a router classifier or fallback with no model named.
+- The README "Supported models" table lists the classification engines and
+  their models, and its test checks the Decisions and Jev catalogs.
+
+### Fixed
+
+- A Google engine whose client cannot be built raises a provider error
+  instead of a bare `RuntimeError`. A missing or refused Gemini key, a
+  refused service account, or a model Gemini does not have (404) raises
+  `AiProviderConfigurationValueError`, which the factory reports with the
+  engine's name. Any other build failure raises `AiProviderRuntimeError`.
+  The router can now skip such a classifier and use its default route;
+  before, building the router crashed. Both types are still
+  `RuntimeError` subclasses, so existing handlers keep working. The
+  original error stays attached as the cause.
+
 ## 4.9.0
 
 ### Added

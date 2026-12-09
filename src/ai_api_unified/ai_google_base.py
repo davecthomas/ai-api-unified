@@ -24,7 +24,9 @@ from google.genai import pagers
 
 from ai_api_unified.ai_provider_exceptions import (
     AiFallbackReason,
+    AiProviderConfigurationError,
     AiProviderConfigurationValueError,
+    AiProviderRuntimeError,
     classify_fallback_reason_by_status,
 )
 from ai_api_unified.util.env_settings import EnvSettings
@@ -361,7 +363,7 @@ class AIGoogleBase:
                     "GOOGLE_GEMINI_API_KEY", None
                 )
                 if not api_key:
-                    raise RuntimeError(
+                    raise AiProviderConfigurationValueError(
                         "GOOGLE_GEMINI_API_KEY is not configured but API-key auth was selected."
                     )
                 client: genai.Client = genai.Client(
@@ -405,6 +407,27 @@ class AIGoogleBase:
                     f"Invalid model type for Google Gemini operations: {type_error}"
                 ) from type_error
             except Exception as model_error:
+                raw_code: Any = getattr(model_error, "code", None)
+                int_code: int | None = raw_code if isinstance(raw_code, int) else None
+                if (
+                    int_code is not None
+                    and classify_gemini_fallback_reason(int_code, str(model_error))
+                    is AiFallbackReason.AUTH_REJECTED
+                ):
+                    # A refused key or service account is configuration, not
+                    # an outage: typed, so the factory and callers report it
+                    # as a provider that is not configured.
+                    raise AiProviderConfigurationValueError(
+                        f"Google refused the Gemini credentials ({int_code}) "
+                        f"while checking model {model!r}: "
+                        f"{describe_exception(model_error)}"
+                    ) from model_error
+                if int_code == 404:
+                    # An unknown or unserved model is configuration too.
+                    raise AiProviderConfigurationValueError(
+                        f"Gemini has no model {model!r} (404)."
+                        f"{self._vertex_location_hint(int_code)}"
+                    ) from model_error
                 if gemini_init_failure_is_transient(model_error):
                     # The provider is down, not misconfigured: return the
                     # client so the factory can start; the first request
@@ -423,22 +446,28 @@ class AIGoogleBase:
                 )
                 raise
 
+        except AiProviderConfigurationError:
+            # A configuration problem raised above keeps its type.
+            raise
         except DefaultCredentialsError as cred_error:
-            raise RuntimeError(
+            raise AiProviderConfigurationValueError(
                 "Google authentication failed. Please ensure GOOGLE_APPLICATION_CREDENTIALS "
                 "environment variable points to a valid service account JSON file, or "
                 "set GOOGLE_AUTH_METHOD=api_key with GOOGLE_GEMINI_API_KEY. "
                 f"Error: {cred_error}"
             ) from cred_error
         except ValueError as value_error:
-            raise RuntimeError(
+            raise AiProviderConfigurationValueError(
                 "Invalid or missing configuration for Google Gemini client. "
                 "Provide GOOGLE_GEMINI_API_KEY when GOOGLE_AUTH_METHOD=api_key, or set "
                 "GOOGLE_APPLICATION_CREDENTIALS / GOOGLE_PROJECT_ID / GOOGLE_LOCATION "
                 "for service-account / Vertex AI mode."
             ) from value_error
         except Exception as init_error:
-            raise RuntimeError(
+            # In the provider hierarchy (still a RuntimeError), so callers
+            # that skip an unavailable provider, such as the router's
+            # classifier fallbacks, catch it.
+            raise AiProviderRuntimeError(
                 f"Failed to initialize Google Gemini client: {init_error}"
             ) from init_error
 

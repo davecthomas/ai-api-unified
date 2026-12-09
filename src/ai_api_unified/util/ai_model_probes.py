@@ -477,6 +477,46 @@ def probe_google_gemini(
     return _available("Gemini models.get")
 
 
+def probe_google_gemini_decisions(
+    str_model: str, base_url: str | None, *, api_key: str | None = None
+) -> TypeProbeAnswer:
+    """
+    The Decisions API serves a fixed set on the Gemini Developer API only, so
+    the engine always uses an API key, whatever GOOGLE_AUTH_METHOD says.
+    """
+    try:
+        from ..classification.ai_google_gemini_decisions_classifier import (
+            FROZENSET_GEMINI_DECISIONS_MODELS,
+            GEMINI_DECISIONS_DEFAULT_MODEL,
+        )
+    except ImportError:
+        # Early return: the extra is not installed, so no call can succeed.
+        return _unreachable("google_gemini extra not installed")
+
+    # A blank id means the classifier's own default.
+    str_id: str = str_model or GEMINI_DECISIONS_DEFAULT_MODEL
+    if str_id not in FROZENSET_GEMINI_DECISIONS_MODELS:
+        # Early return: not a Decisions model, whatever the catalog says.
+        return _missing(
+            f"{str_id!r} is not served by the Gemini Decisions API "
+            f"(supported: {', '.join(sorted(FROZENSET_GEMINI_DECISIONS_MODELS))})"
+        )
+    str_key: str = (
+        api_key.strip()
+        if api_key is not None
+        else str(EnvSettings().get_setting("GOOGLE_GEMINI_API_KEY", "") or "").strip()
+    )
+    if not str_key:
+        # Early return: Vertex credentials cannot call Decisions.
+        return _unreachable(
+            "the per-call Gemini key is blank"
+            if api_key is not None
+            else "GOOGLE_GEMINI_API_KEY not set (Gemini Decisions needs an API key)"
+        )
+    # Normal return with the catalog answer, checked with the API key.
+    return probe_google_gemini(str_id, base_url, api_key=str_key)
+
+
 # ── TypeSafe Jev ────────────────────────────────────────────────────────────
 
 
@@ -648,6 +688,11 @@ def register_default_probes() -> None:
     )
     AiModelChecker.register_probe(
         "google-gemini", probe_google_gemini, TUPLE_GEMINI_CREDENTIAL_SETTINGS
+    )
+    AiModelChecker.register_probe(
+        "google-gemini-decisions",
+        probe_google_gemini_decisions,
+        TUPLE_GEMINI_CREDENTIAL_SETTINGS,
     )
     AiModelChecker.register_probe("jev", probe_jev, TUPLE_JEV_CREDENTIAL_SETTINGS)
     # Loop over the Bedrock-routed tokens; they share one control plane.

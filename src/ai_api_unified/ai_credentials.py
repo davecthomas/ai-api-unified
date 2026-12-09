@@ -98,6 +98,7 @@ DICT_CREDENTIAL_PROVIDER_BY_ENGINE: dict[str, str] = {
     "openai-realtime": PROVIDER_OPENAI,
     "claude": PROVIDER_ANTHROPIC,
     "google-gemini": PROVIDER_GOOGLE,
+    "google-gemini-decisions": PROVIDER_GOOGLE,
     "openai-compatible": PROVIDER_OPENAI_COMPATIBLE,
     "azure-openai": PROVIDER_AZURE_OPENAI,
     # Engine tokens are shared across capabilities: `openai` and

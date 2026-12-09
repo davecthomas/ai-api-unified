@@ -77,3 +77,131 @@ def test_configuration_errors_still_stop_the_build(error: Exception) -> None:
     assert not gemini_init_failure_is_transient(error)
     with pytest.raises(RuntimeError):
         _get_client(error)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _api_error(gerr.ClientError, 400, "API key not valid"),
+        _api_error(gerr.ClientError, 401, "unauthenticated"),
+        _api_error(gerr.ClientError, 403, "permission denied"),
+    ],
+    ids=["bad-key", "401", "denied"],
+)
+def test_refused_credentials_are_a_typed_configuration_error(
+    error: Exception,
+) -> None:
+    # Typed, so the factory and callers report a provider that is not
+    # configured rather than an internal failure. Still a RuntimeError.
+    from ai_api_unified import AiProviderConfigurationValueError
+
+    with pytest.raises(AiProviderConfigurationValueError) as exc_info:
+        _get_client(error)
+    assert "refused the Gemini credentials" in str(exc_info.value)
+    assert exc_info.value.__cause__ is error
+    assert isinstance(exc_info.value, RuntimeError)
+
+
+def test_an_unknown_model_is_a_typed_configuration_error() -> None:
+    from ai_api_unified import AiProviderConfigurationValueError
+
+    with pytest.raises(AiProviderConfigurationValueError, match="no model") as info:
+        _get_client(_api_error(gerr.ClientError, 404, "model not found"))
+    assert info.value.__cause__ is not None
+
+
+def test_any_other_init_failure_is_in_the_provider_hierarchy() -> None:
+    # The router skips a classifier that raises ValueError or AiProviderError;
+    # a bare RuntimeError would crash its construction instead.
+    from ai_api_unified.ai_provider_exceptions import (
+        AiProviderConfigurationError,
+        AiProviderRuntimeError,
+    )
+
+    error = _api_error(gerr.ClientError, 429, "quota exceeded per day")
+    with pytest.raises(AiProviderRuntimeError) as info:
+        _get_client(error)
+    assert not isinstance(info.value, AiProviderConfigurationError)
+    assert info.value.__cause__ is error
+
+
+def test_a_missing_api_key_is_a_typed_configuration_error() -> None:
+    from ai_api_unified import AiProviderConfigurationValueError
+
+    with (
+        patch.dict(DICT_SETTINGS, {"GOOGLE_GEMINI_API_KEY": ""}),
+        pytest.raises(AiProviderConfigurationValueError, match="not configured"),
+    ):
+        _get_client(_api_error(gerr.ClientError, 404, "never reached"))
+
+
+def test_a_refused_key_through_the_factory_names_the_engine() -> None:
+    from ai_api_unified import AIFactory, AiProviderConfigurationValueError
+
+    pytest.importorskip("google.genai.decisions")
+    client = Mock()
+    client.models.get.side_effect = _api_error(
+        gerr.ClientError, 400, "API key not valid"
+    )
+    with (
+        patch.object(ai_google_base.genai, "Client", return_value=client),
+        patch(
+            "ai_api_unified.util.env_settings.EnvSettings.get_setting",
+            side_effect=lambda key, default=None: DICT_SETTINGS.get(key, default),
+        ),
+        patch.object(ai_google_base, "EnvSettings") as mock_env,
+        pytest.raises(AiProviderConfigurationValueError) as exc_info,
+    ):
+        mock_env.return_value.get_setting.side_effect = (
+            lambda key, default=None: DICT_SETTINGS.get(key, default)
+        )
+        AIFactory.get_ai_classifier_client(
+            classifier_engine="google-gemini-decisions",
+            model_name="gemini-decision-1",
+        )
+    assert "google-gemini-decisions" in str(exc_info.value)
+
+
+def test_the_router_skips_a_gemini_classifier_whose_key_is_refused() -> None:
+    # A refused key used to raise a bare RuntimeError, which the router's
+    # classifier resolution does not catch, so building the router crashed.
+    pytest.importorskip("google.genai.decisions")
+    from ai_api_unified import (
+        AIFactory,
+        AIRouterClassifierConfig,
+        AIRouterConfig,
+        AIRouterTier,
+    )
+    from ai_api_unified.util.env_settings import EnvSettings
+
+    client = Mock()
+    client.models.get.side_effect = _api_error(
+        gerr.ClientError, 400, "API key not valid"
+    )
+    router_config = AIRouterConfig(
+        tiers=[
+            AIRouterTier(name="easy", models=["claude:e"]),
+            AIRouterTier(name="hard", models=["claude:h"]),
+        ],
+        default_tier="easy",
+        classifier=AIRouterClassifierConfig(
+            engine="google-gemini-decisions", model="gemini-decision-1"
+        ),
+    )
+    with (
+        patch.object(ai_google_base.genai, "Client", return_value=client),
+        patch(
+            "ai_api_unified.util.env_settings.EnvSettings.get_setting",
+            side_effect=lambda key, default=None: DICT_SETTINGS.get(key, default),
+        ),
+        patch.object(ai_google_base, "EnvSettings") as mock_env,
+    ):
+        mock_env.return_value.get_setting.side_effect = (
+            lambda key, default=None: DICT_SETTINGS.get(key, default)
+        )
+        classifier, str_reason = AIFactory._resolve_router_classifier(
+            env_settings=EnvSettings(), router_config=router_config
+        )
+    assert classifier is None
+    assert str_reason is not None
+    assert "AiProviderConfigurationValueError" in str_reason
