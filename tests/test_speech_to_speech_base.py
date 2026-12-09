@@ -405,13 +405,25 @@ class TestSession:
                     )
                 ]
                 await _collect(session)
-                scope.mark_served()
             return scope.report
 
         report = _run(scenario())
         assert len(report.calls) == 1
         # 100k speech tokens in at $3.00/1M plus 100k out at $12.00/1M.
         assert report.total_usd == Decimal("1.5")
+        # The session is the served call, so the report names it.
+        assert report.served_by_model == SONIC
+        assert report.served_by_engine is not None
+
+    def test_a_session_with_no_caller_scope_stores_its_own_report(self) -> None:
+        async def scenario() -> Any:
+            client = FakeSpeechClient()
+            session = await client.open_session()
+            await _collect(session)
+            return client.last_request_cost
+
+        report = _run(scenario())
+        assert report is not None and report.served_by_model == SONIC
 
 
 # ── Cost ────────────────────────────────────────────────────────────────────

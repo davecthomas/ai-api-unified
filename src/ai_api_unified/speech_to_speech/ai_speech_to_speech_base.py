@@ -983,13 +983,18 @@ class AIBaseSpeechToSpeech(AIBase):
             # Normal return with the final usage; the session already ran.
             return session.usage
 
-        await self._execute_provider_acall_with_observability(
-            capability=CAPABILITY_SPEECH_TO_SPEECH,
-            operation=OPERATION_SPEECH_TO_SPEECH_SESSION,
-            dict_input_metadata=session._input_metadata(),
-            callable_execute=_session_result,
-            callable_build_result_summary=lambda _usage, _elapsed_ms: (
-                session._result_summary()
+        # The request-cost scope marks the session as the served call, so a
+        # caller's report names its engine and model.
+        await self._awith_request_cost_scope(
+            OPERATION_SPEECH_TO_SPEECH_SESSION,
+            lambda: self._execute_provider_acall_with_observability(
+                capability=CAPABILITY_SPEECH_TO_SPEECH,
+                operation=OPERATION_SPEECH_TO_SPEECH_SESSION,
+                dict_input_metadata=session._input_metadata(),
+                callable_execute=_session_result,
+                callable_build_result_summary=lambda _usage, _elapsed_ms: (
+                    session._result_summary()
+                ),
             ),
         )
 
