@@ -182,6 +182,47 @@ class AiProviderConfigurationValueError(AiProviderConfigurationError, ValueError
     """
 
 
+class AiModelUnreachableError(AiProviderConfigurationError):
+    """
+    The configured-model check found a model this deployment cannot call:
+    no credentials, credentials the provider rejected, no base URL, or the
+    engine's extra not installed. An AiProviderConfigurationError, the type
+    the factory raised for it before, so existing handlers keep working;
+    the type lets a caller tell a deployment that cannot reach the model
+    (a server problem) from a request that named a wrong one.
+
+    Attributes:
+        engine: The engine token.
+        model: The model id.
+        detail: What the check found, for example "no AWS credentials".
+    """
+
+    def __init__(self, message: str, *, engine: str, model: str, detail: str) -> None:
+        super().__init__(message)
+        self.engine: str = engine
+        self.model: str = model
+        self.detail: str = detail
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The keyword-only fields are not in args, so pickling needs its own
+        # rebuild. The state keeps what was attached later, such as the
+        # request's cost report.
+        # Normal return with the rebuild recipe and the instance state.
+        return (
+            _rebuild_model_unreachable_error,
+            (str(self), self.engine, self.model, self.detail),
+            self.__dict__.copy(),
+        )
+
+
+def _rebuild_model_unreachable_error(
+    message: str, engine: str, model: str, detail: str
+) -> AiModelUnreachableError:
+    """Unpickles an AiModelUnreachableError."""
+    # Normal return with the rebuilt error.
+    return AiModelUnreachableError(message, engine=engine, model=model, detail=detail)
+
+
 class AiModelDeniedError(ValueError):
     """
     The models.json allow/deny policy refuses a model the call needs. A
@@ -203,11 +244,13 @@ class AiModelDeniedError(ValueError):
 
     def __reduce__(self) -> tuple[Any, ...]:
         # The keyword-only fields are not in args, so pickling (a process
-        # pool, multiprocessing) needs its own rebuild.
-        # Normal return with the rebuild recipe.
+        # pool, multiprocessing) needs its own rebuild. The state keeps what
+        # was attached later, such as the request's cost report.
+        # Normal return with the rebuild recipe and the instance state.
         return (
             _rebuild_model_denied_error,
             (str(self), self.engine, self.model, self.reason),
+            self.__dict__.copy(),
         )
 
 

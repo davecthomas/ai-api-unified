@@ -15,7 +15,11 @@ import pytest
 
 from ai_api_unified import AIFactory
 from ai_api_unified.ai_base import AIBase
-from ai_api_unified.ai_provider_exceptions import AiProviderConfigurationError
+from ai_api_unified.ai_provider_exceptions import (
+    AiModelDeniedError,
+    AiModelUnreachableError,
+    AiProviderConfigurationError,
+)
 from ai_api_unified.util.ai_model_checker import AiModelChecker
 from ai_api_unified.util.ai_model_checker import AiModelCheckStatus as S
 from ai_api_unified.voice.ai_voice_base import AIVoiceBase
@@ -107,8 +111,52 @@ class TestModelCheck:
             _build(builder, _env(**{setting: "model-gone"}))
 
     def test_unreachable_model_raises_configuration_error(self) -> None:
-        with pytest.raises(AiProviderConfigurationError, match="cannot be reached"):
+        with pytest.raises(
+            AiProviderConfigurationError, match="cannot be reached"
+        ) as info:
             _build("get_ai_images_client", _env(IMAGE_MODEL_NAME="badkey-model"))
+        # The subclass tells a deployment that cannot reach the model from a
+        # request that named a wrong one.
+        assert isinstance(info.value, AiModelUnreachableError)
+        assert info.value.model == "badkey-model"
+        assert info.value.engine
+        assert info.value.detail
+
+    def test_the_unreachable_error_survives_pickling(self) -> None:
+        import pickle
+
+        error = AiModelUnreachableError(
+            "cannot be reached",
+            engine="nova-sonic",
+            model="m",
+            detail="no AWS credentials",
+        )
+        error.cost = "the request's cost report"
+        copy = pickle.loads(pickle.dumps(error))
+        assert isinstance(copy, AiModelUnreachableError)
+        assert (copy.engine, copy.model, copy.detail, str(copy)) == (
+            "nova-sonic",
+            "m",
+            "no AWS credentials",
+            "cannot be reached",
+        )
+        # A cost report the request scope attached survives the trip.
+        assert copy.cost == "the request's cost report"
+
+    def test_the_denied_error_keeps_its_cost_report_through_pickling(self) -> None:
+        import pickle
+
+        error = AiModelDeniedError(
+            "denied", engine="openai", model="m", reason="denied"
+        )
+        error.cost = "the request's cost report"
+        copy = pickle.loads(pickle.dumps(error))
+        assert (copy.engine, copy.model, copy.reason, copy.cost) == (
+            "openai",
+            "m",
+            "denied",
+            "the request's cost report",
+        )
 
     def test_available_model_builds(self, _fake_probes: list[tuple[str, str]]) -> None:
         client = _build("get_ai_embedding_client", _env())

@@ -16,7 +16,12 @@ from unittest.mock import patch
 
 import pytest
 
-from ai_api_unified import AIFactory, AiFallbackCompletions, AiRouterCompletions
+from ai_api_unified import (
+    AiModelUnreachableError,
+    AIFactory,
+    AiFallbackCompletions,
+    AiRouterCompletions,
+)
 from ai_api_unified.ai_provider_exceptions import AiProviderConfigurationError
 from ai_api_unified.util.ai_model_checker import AiModelChecker, AiModelCheckStatus as S
 
@@ -176,8 +181,12 @@ class TestFallbackChain:
         with _settings(
             AI_MODEL_CHECK="prune", COMPLETIONS_MODEL_NAME="claude-badkey-0"
         ):
-            with pytest.raises(AiProviderConfigurationError, match="cannot be reached"):
+            with pytest.raises(
+                AiProviderConfigurationError, match="cannot be reached"
+            ) as info:
                 AIFactory.get_ai_completions_client()
+        assert isinstance(info.value, AiModelUnreachableError)
+        assert info.value.model == "claude-badkey-0"
 
     def test_report_is_exposed(self) -> None:
         with _settings(

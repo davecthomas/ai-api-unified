@@ -35,6 +35,7 @@ from .ai_base import (
 from .speech_to_speech.ai_speech_to_speech_base import AIBaseSpeechToSpeech
 from .ai_provider_exceptions import (
     AiModelDeniedError,
+    AiModelUnreachableError,
     AiProviderError,
     AiFallbackReason,
     AiProviderCapabilityUnsupportedError,
@@ -676,7 +677,7 @@ class AIFactory:
             list_fallbacks,
             router_config,
             str_classifier_missing,
-            str_primary_unreachable,
+            error_primary_unreachable,
         ) = AIFactory._check_configured_models(
             env_settings=env_settings,
             primary_candidate=AIFallbackCandidate(
@@ -780,10 +781,10 @@ class AIFactory:
             return client
 
         primary: AIBaseCompletions = _build_leveled(primary_candidate)
-        if str_primary_unreachable is not None:
+        if error_primary_unreachable is not None:
             # The build raises its own typed error first (a missing extra or
             # key); this covers a primary that builds but cannot be called.
-            raise AiProviderConfigurationError(str_primary_unreachable)
+            raise error_primary_unreachable
         default_client: AIBaseCompletions = primary
         if not list_fallbacks:
             # A single configured model serves a per-call pin itself: the
@@ -1119,7 +1120,10 @@ class AIFactory:
         router_config: AIRouterConfig | None,
         str_classifier_missing: str | None = None,
     ) -> tuple[
-        list[AIFallbackCandidate], AIRouterConfig | None, str | None, str | None
+        list[AIFallbackCandidate],
+        AIRouterConfig | None,
+        str | None,
+        AiModelUnreachableError | None,
     ]:
         """
         Verifies every configured model and prunes the missing and the
@@ -1132,8 +1136,8 @@ class AIFactory:
         or unreachable fallback and tier models with a warning, "strict"
         raises on any of them, "off" skips the check. The primary cannot be
         pruned: when it is missing the factory raises ValueError, and when
-        it is unreachable the caller raises AiProviderConfigurationError
-        after the build, in every mode but "off".
+        it is unreachable the caller raises AiModelUnreachableError after
+        the build, in every mode but "off".
 
         Args:
             env_settings: Shared environment/settings accessor.
@@ -1147,7 +1151,7 @@ class AIFactory:
         Returns:
             (pruned chain, pruned router config or None when no tier
             survived, reason the router classifier is unusable or None,
-            reason the primary cannot be reached or None).
+            the error to raise when the primary cannot be reached or None).
 
         Raises:
             ValueError: The primary is missing, or strict mode found a
@@ -1216,15 +1220,18 @@ class AIFactory:
                 "available and cannot be pruned: it is the default route. Fix "
                 "completions.engine / completions.model in models.json."
             )
-        str_primary_unreachable: str | None = None
+        error_primary_unreachable: AiModelUnreachableError | None = None
         if (
             primary_result is not None
             and primary_result.status is AiModelCheckStatus.UNREACHABLE
         ):
-            str_primary_unreachable = (
+            error_primary_unreachable = AiModelUnreachableError(
                 f"The configured completions model {primary_candidate.label} cannot "
                 f"be reached ({primary_result.detail}) and cannot be pruned: it is "
-                "the default route. Fix its credentials or extra."
+                "the default route. Fix its credentials or extra.",
+                engine=primary_candidate.engine,
+                model=primary_candidate.model,
+                detail=primary_result.detail,
             )
         list_failed: list[AiModelCheckResult] = [
             result
@@ -1261,7 +1268,7 @@ class AIFactory:
             list_fallbacks,
             router_config,
             str_classifier_missing,
-            str_primary_unreachable,
+            error_primary_unreachable,
         )
 
     @staticmethod
@@ -2028,7 +2035,7 @@ class AIFactory:
 
         Raises:
             ValueError: The provider says the model does not exist.
-            AiProviderConfigurationError: The model cannot be reached (no
+            AiModelUnreachableError: The model cannot be reached (no
                 credentials, rejected credentials, extra not installed).
         """
         str_mode: str = resolve_model_check_mode(
@@ -2069,10 +2076,13 @@ class AIFactory:
                 f"available ({result.detail}). Fix {str_setting} in models.json."
             )
         if result.status is AiModelCheckStatus.UNREACHABLE:
-            raise AiProviderConfigurationError(
+            raise AiModelUnreachableError(
                 f"The configured {str_capability} model {str_label} cannot be "
                 f"reached ({result.detail}). Fix its credentials or extra, or "
-                f"{str_setting} in models.json."
+                f"{str_setting} in models.json.",
+                engine=str_engine,
+                model=str_model,
+                detail=result.detail,
             )
         # Normal return: the model is available or cannot be verified.
         return None
