@@ -2625,8 +2625,8 @@ at startup, not in the middle of a failover.
 ### When it runs
 
 - On every `AIFactory.get_ai_completions_client()` call, with or without
-  a chain or router. A lone primary is checked too.
-- Each model is probed at most once per process for a given engine,
+  a chain or router. The check covers a lone primary too.
+- The library probes each model at most once per process for a given engine,
   model id, base URL, and credentials. Later factory calls reuse the
   result and make no network call. A probe runs again only when one of
   those four changes: an edited `models.json` that names a new model or
@@ -2640,16 +2640,17 @@ at startup, not in the middle of a failover.
 - A probe that failed for a transient reason (timeout, 5xx, dropped
   connection) is not cached, so the next factory call probes that model
   again.
-- `models.json` itself is reloaded when its modification time changes.
-- On `get_ai_embedding_client()`, `get_ai_images_client()`, and
-  `get_ai_video_client()`, the configured model is checked the same way,
-  with the probe of the same provider (OpenAI, Gemini, or Bedrock, which
-  also serves Titan, Nova Canvas, and Nova Reel). That model is the only
-  one the client has, so a missing model raises `ValueError` naming the
-  setting (`embeddings.model`, `images.model`, `videos.model`) and an
-  unreachable one raises `AiProviderConfigurationError`, in every mode but
-  `off`. Voyage embeddings, an engine's default model (no model set), and
-  voice are not probed.
+- The library reloads `models.json` itself when its modification time changes.
+- On `get_ai_embedding_client()`, `get_ai_images_client()`,
+  `get_ai_video_client()`, and `get_ai_speech_to_speech_client()`, the
+  factory checks the configured model the same way, with the probe of the
+  same provider (OpenAI, Gemini, or Bedrock, which also serves Titan, Nova
+  Canvas, Nova Reel, and Nova Sonic). That model is the only one the
+  client has, so a missing model raises `ValueError` naming the setting
+  (`embeddings.model`, `images.model`, `videos.model`,
+  `speech_to_speech.model`) and an unreachable one raises
+  `AiModelUnreachableError`, in every mode but `off`. Voyage embeddings,
+  an engine's default model (no model set), and voice are not probed.
 
 ### What it does
 
@@ -2665,8 +2666,8 @@ at startup, not in the middle of a failover.
 | ------ | ------- | ------ |
 | `available` | The provider returned the model's metadata. | Kept. |
 | `missing` | The provider has no such model (404, or an id outside a fixed catalog). | Pruned, WARNING. |
-| `unreachable` | The engine cannot call the model: no key, a key rejected as invalid (401, Gemini `API_KEY_INVALID`, Bedrock `UnrecognizedClient` / `InvalidSignature` / `ExpiredToken`, no AWS credentials), no base URL for an OpenAI-compatible server, or the engine's extra not installed. | Pruned, WARNING. |
-| `unverifiable` | The probe cannot ask, but nothing says the call would fail: the engine default model (no id configured), a permission denial (403, Bedrock `AccessDenied`) that may cover only the catalog call, Vertex auth, or a server without a model catalog. | Kept, INFO. |
+| `unreachable` | The engine cannot call the model. It has no key, no AWS credentials, or no base URL for an OpenAI-compatible server, or its extra is not installed. Or the provider rejected the key as invalid: 401, Gemini `API_KEY_INVALID`, or Bedrock `UnrecognizedClient` / `InvalidSignature` / `ExpiredToken`. | Pruned, WARNING. |
+| `unverifiable` | The probe cannot ask, but nothing says the call would fail. This covers the engine default model (no id configured), Vertex auth, and a server without a model catalog. It also covers a permission denial (403, Bedrock `AccessDenied`) that may apply only to the catalog call. | Kept, INFO. |
 | `error` | The probe failed for another reason (timeout, 5xx, network). | Kept, WARNING; not cached. |
 
 - A pruned fallback leaves the chain: `configured model openai:gpt-nope
@@ -2679,8 +2680,12 @@ at startup, not in the middle of a failover.
   above. A dropped `default_tier` moves the same way.
 - The primary completions model cannot be pruned: it is the default
   route. A missing primary raises `ValueError`; an unreachable one raises
-  `AiProviderConfigurationError` (the engine's own error comes first when
+  `AiModelUnreachableError` (the engine's own error comes first when
   its constructor already refuses, for example a missing extra).
+- `AiModelUnreachableError` is an `AiProviderConfigurationError`. Its
+  `engine`, `model`, and `detail` name the model this deployment cannot
+  call and the reason. A server can answer it as its own failure (503),
+  apart from a request that named a wrong model.
 - A missing or unreachable classifier model logs `classifier_unavailable`,
   and the router degrades to its default route.
 
@@ -3384,6 +3389,7 @@ Typical factory failure modes:
 - provider load/runtime failure: `AiProviderRuntimeError`
 - input modality unsupported by the configured embedding model: `AiProviderCapabilityUnsupportedError`
 - retired model requested (or deprecated model under `"strict_deprecations": true`): `AiProviderConfigurationError`
+- configured model this deployment cannot call (no credentials, rejected credentials, extra not installed): `AiModelUnreachableError`
 
 ## Middleware
 
