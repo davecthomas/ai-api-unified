@@ -16,6 +16,7 @@ import pytest
 from ai_api_unified import AIFactory
 from ai_api_unified.ai_base import AIBase
 from ai_api_unified.ai_provider_exceptions import (
+    AiModelDeniedError,
     AiModelUnreachableError,
     AiProviderConfigurationError,
 )
@@ -130,6 +131,7 @@ class TestModelCheck:
             model="m",
             detail="no AWS credentials",
         )
+        error.cost = "the request's cost report"
         copy = pickle.loads(pickle.dumps(error))
         assert isinstance(copy, AiModelUnreachableError)
         assert (copy.engine, copy.model, copy.detail, str(copy)) == (
@@ -137,6 +139,23 @@ class TestModelCheck:
             "m",
             "no AWS credentials",
             "cannot be reached",
+        )
+        # A cost report the request scope attached survives the trip.
+        assert copy.cost == "the request's cost report"
+
+    def test_the_denied_error_keeps_its_cost_report_through_pickling(self) -> None:
+        import pickle
+
+        error = AiModelDeniedError(
+            "denied", engine="openai", model="m", reason="denied"
+        )
+        error.cost = "the request's cost report"
+        copy = pickle.loads(pickle.dumps(error))
+        assert (copy.engine, copy.model, copy.reason, copy.cost) == (
+            "openai",
+            "m",
+            "denied",
+            "the request's cost report",
         )
 
     def test_available_model_builds(self, _fake_probes: list[tuple[str, str]]) -> None:

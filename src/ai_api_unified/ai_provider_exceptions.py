@@ -205,11 +205,13 @@ class AiModelUnreachableError(AiProviderConfigurationError):
 
     def __reduce__(self) -> tuple[Any, ...]:
         # The keyword-only fields are not in args, so pickling needs its own
-        # rebuild.
-        # Normal return with the rebuild recipe.
+        # rebuild. The state keeps what was attached later, such as the
+        # request's cost report.
+        # Normal return with the rebuild recipe and the instance state.
         return (
             _rebuild_model_unreachable_error,
             (str(self), self.engine, self.model, self.detail),
+            self.__dict__.copy(),
         )
 
 
@@ -242,11 +244,13 @@ class AiModelDeniedError(ValueError):
 
     def __reduce__(self) -> tuple[Any, ...]:
         # The keyword-only fields are not in args, so pickling (a process
-        # pool, multiprocessing) needs its own rebuild.
-        # Normal return with the rebuild recipe.
+        # pool, multiprocessing) needs its own rebuild. The state keeps what
+        # was attached later, such as the request's cost report.
+        # Normal return with the rebuild recipe and the instance state.
         return (
             _rebuild_model_denied_error,
             (str(self), self.engine, self.model, self.reason),
+            self.__dict__.copy(),
         )
 
 

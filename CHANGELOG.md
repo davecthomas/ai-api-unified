@@ -18,6 +18,11 @@ version lives in `pyproject.toml` (see the README release section).
   existing handlers still catch it. A server can now answer it as its own
   failure (503).
 
+### Fixed
+
+- A pickled `AiModelDeniedError` keeps the cost report a request scope
+  attached to it; the copy had `cost` set to `None`.
+
 ## 4.7.0
 
 ### Added
