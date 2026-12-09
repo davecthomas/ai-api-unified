@@ -4,6 +4,17 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.5.1
+
+### Fixed
+
+- Every Anthropic request that waits for its whole response streams once its
+  output budget passes `NONSTREAMING_MAX_TOKENS_THRESHOLD` (16,000), and
+  returns the final message as `messages.create` does. Before, only structured
+  requests did, so a conversation turn or a prompt with a larger
+  `max_response_tokens` failed with the SDK's "Streaming is required for
+  operations that may take longer than 10 minutes".
+
 ## 4.5.0
 
 ### Added
