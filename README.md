@@ -1735,8 +1735,12 @@ To carry on past either, open a new session with `history`.
 $0.33 and $2.75 per 1M text tokens: about two cents a minute of conversation.
 The `bedrock_speech` extra needs Python 3.12 or later.
 
-Talk to it from the command line, through the microphone (headphones keep the
-model from hearing itself), or with a recorded question:
+Talk to it from the command line, through the microphone, or with a recorded
+question. Through laptop speakers the model hears its own reply, takes it for
+an interruption, and answers its own words in a loop. So by default the
+script's microphone sends silence while the model talks and for half a second
+after. With headphones, add `--allow-barge-in` to interrupt the model. An app
+that plays the reply through speakers needs the same guard.
 
 ```bash
 poetry run python scripts/try_speech_to_speech.py --mic
