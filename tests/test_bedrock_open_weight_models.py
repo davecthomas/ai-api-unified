@@ -2,7 +2,8 @@
 
 # test_bedrock_open_weight_models.py
 """
-Tests for the DeepSeek, Qwen, and GLM models served on Amazon Bedrock.
+Tests for the DeepSeek, Qwen, GLM, and Amazon Ergo models served on Amazon
+Bedrock.
 
 Covers the catalog and pricing entries, the per-family capability flags
 (tool use, structured output, text-only input, no CountTokens, reasoning),
@@ -11,6 +12,7 @@ model id, and the `bedrock` completions alias. All against a mocked
 bedrock-runtime client.
 """
 
+from datetime import date
 from decimal import Decimal
 from typing import Any
 from unittest.mock import Mock, patch
@@ -49,6 +51,8 @@ LIST_TOOL_CAPABLE_MODELS: list[str] = [
     "zai.glm-5",
     "zai.glm-4.7",
     "zai.glm-4.7-flash",
+    "us.amazon.ergo-1.0",
+    "global.amazon.ergo-1.0",
 ]
 LIST_ALL_MODELS: list[str] = [*LIST_TOOL_CAPABLE_MODELS, "us.deepseek.r1-v1:0"]
 
@@ -323,3 +327,106 @@ class TestStrictSchemaPrompt:
         assert kwargs["messages"][-1]["role"] == "user"
         assert "stopSequences" not in kwargs["inferenceConfig"]
         assert "outputConfig" not in kwargs
+
+
+class TestAmazonErgo:
+    @pytest.mark.parametrize(
+        ("str_model", "str_input", "str_cached", "str_write", "str_output"),
+        [
+            ("us.amazon.ergo-1.0", "1.10", "0.033", "1.375", "3.30"),
+            ("global.amazon.ergo-1.0", "1.00", "0.03", "1.25", "3.00"),
+        ],
+    )
+    def test_rates_per_inference_profile(
+        self,
+        str_model: str,
+        str_input: str,
+        str_cached: str,
+        str_write: str,
+        str_output: str,
+    ) -> None:
+        pricing = get_model_pricing(PROVIDER_BEDROCK, str_model)
+        assert pricing is not None
+        assert pricing.token_rates.input_per_1m == Decimal(str_input)
+        assert pricing.token_rates.cached_input_per_1m == Decimal(str_cached)
+        assert pricing.token_rates.cache_write_5m_per_1m == Decimal(str_write)
+        assert pricing.token_rates.output_per_1m == Decimal(str_output)
+
+    def test_capabilities(self) -> None:
+        client = _build_client("global.amazon.ergo-1.0")
+        capabilities = client.capabilities
+        assert client.max_context_tokens == 1_000_000
+        assert capabilities.reasoning is True
+        assert capabilities.accepts_conversation_images is False
+        assert capabilities.implicit_prompt_caching is True
+        assert capabilities.supports_prompt_cache_hint is True
+        assert capabilities.supports_prompt_cache_1h_ttl is False
+        assert capabilities.knowledge_cutoff_date == date(2026, 5, 1)
+        # Always reasons, with no thinking control on Converse.
+        assert capabilities.thinking is None
+
+    def test_other_models_have_no_knowledge_cutoff(self) -> None:
+        capabilities = _build_client("zai.glm-5").capabilities
+        assert capabilities.knowledge_cutoff_date is None
+
+    @pytest.mark.parametrize(
+        "str_model", ["us.amazon.ergo-1.0", "us.anthropic.claude-opus-5-5"]
+    )
+    def test_send_prompt_sends_no_sampling_parameters(self, str_model: str) -> None:
+        client = _build_client(str_model)
+        client.client.converse.return_value = _converse_response([{"text": "ok"}])
+        client.send_prompt("Reply with ok")
+        dict_inference = client.client.converse.call_args.kwargs["inferenceConfig"]
+        assert "temperature" not in dict_inference
+        assert "topP" not in dict_inference
+
+    def test_streaming_sends_no_sampling_parameters(self) -> None:
+        client = _build_client("us.amazon.ergo-1.0")
+        client.client.converse_stream.return_value = {
+            "stream": [
+                {"contentBlockDelta": {"delta": {"text": "ok"}}},
+                {"messageStop": {"stopReason": "end_turn"}},
+            ]
+        }
+        assert "".join(client.send_prompt_streaming("Reply with ok")) == "ok"
+        dict_kwargs = client.client.converse_stream.call_args.kwargs
+        assert "temperature" not in dict_kwargs["inferenceConfig"]
+        assert "topP" not in dict_kwargs["inferenceConfig"]
+        assert dict_kwargs["inferenceConfig"]["maxTokens"] == 8192
+
+    def test_other_models_keep_the_default_sampling_parameters(self) -> None:
+        client = _build_client("zai.glm-5")
+        client.client.converse.return_value = _converse_response([{"text": "ok"}])
+        client.send_prompt("Reply with ok")
+        dict_inference = client.client.converse.call_args.kwargs["inferenceConfig"]
+        assert dict_inference["temperature"] == 0.2
+        assert dict_inference["topP"] == 0.85
+
+    def test_send_prompt_without_a_cap_sends_the_model_floor(self) -> None:
+        client = _build_client("us.amazon.ergo-1.0")
+        client.client.converse.return_value = _converse_response([{"text": "ok"}])
+        assert client.send_prompt("Reply with ok") == "ok"
+        kwargs = client.client.converse.call_args.kwargs
+        assert kwargs["inferenceConfig"]["maxTokens"] == 8192
+
+    def test_send_prompt_keeps_a_caller_cap(self) -> None:
+        client = _build_client("us.amazon.ergo-1.0")
+        client.client.converse.return_value = _converse_response([{"text": "ok"}])
+        client.send_prompt("Reply with ok", max_response_tokens=300)
+        kwargs = client.client.converse.call_args.kwargs
+        assert kwargs["inferenceConfig"]["maxTokens"] == 300
+
+    def test_send_conversation_without_a_cap_sends_the_model_floor(self) -> None:
+        client = _build_client("us.amazon.ergo-1.0")
+        client.client.converse.return_value = _converse_response([{"text": "ok"}])
+        messages = [{"role": "user", "content": [{"text": "Hi"}]}]
+        client.send_conversation("sys", messages)
+        kwargs = client.client.converse.call_args.kwargs
+        assert kwargs["inferenceConfig"]["maxTokens"] == 8192
+
+    def test_other_models_keep_the_engine_default(self) -> None:
+        client = _build_client("zai.glm-5")
+        client.client.converse.return_value = _converse_response([{"text": "ok"}])
+        client.send_prompt("Reply with ok")
+        kwargs = client.client.converse.call_args.kwargs
+        assert kwargs["inferenceConfig"]["maxTokens"] == 256

@@ -4,6 +4,26 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.4.0
+
+### Added
+
+- Amazon Ergo on Bedrock (`engine: bedrock`): `us.amazon.ergo-1.0` (US
+  Regions) and `global.amazon.ergo-1.0` (any enabled Region). 1M-token
+  context, text only, with tool calls, structured output, streaming, and
+  prompt caching. Priced in the registry per profile, cache writes included.
+- A Bedrock call with no `max_response_tokens` sends at least 8192 tokens on
+  Ergo, the minimum its model card asks for because reasoning shares that
+  budget.
+- Ergo's capabilities report `reasoning=True` with `thinking=None` (Converse
+  ignores `reasoning_effort`) and a May 2026 `knowledge_cutoff_date`.
+
+### Fixed
+
+- Bedrock `send_prompt` and `send_prompt_streaming` no longer send their
+  default `temperature` and `topP` to models that reject sampling parameters
+  (Ergo, and the Claude 4.7+ and 5.x models already on that list).
+
 ## 4.3.0
 
 ### Added
