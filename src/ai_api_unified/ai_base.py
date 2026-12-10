@@ -83,6 +83,7 @@ from ai_api_unified.middleware.request_cost import (
     capture_request_calls,
     cost_on_late_errors,
     current_request_cost_scope,
+    note_call_tags,
     note_call_thinking,
     request_cost_scope,
 )
@@ -3838,9 +3839,10 @@ class AIBaseCompletions(AIBase):
         str_purpose: str = str(
             (provider_options or {}).get(cls.PROVIDER_OPTION_PURPOSE) or ""
         ).strip()
-        token: Any = (
-            push_observability_tags({"purpose": str_purpose}) if str_purpose else None
-        )
+        token: Any = None
+        if str_purpose:
+            token = push_observability_tags({"purpose": str_purpose})
+            note_call_tags({"purpose": str_purpose})
         try:
             yield
         finally:
@@ -3869,8 +3871,11 @@ class AIBaseCompletions(AIBase):
         if not str_purpose:
             # Early return: a blank purpose is no purpose.
             return dict_options or None, None
+        token: Any = push_observability_tags({"purpose": str_purpose})
+        # The call's own report shows this purpose, not the context's.
+        note_call_tags({"purpose": str_purpose})
         # Normal return with the stripped options and the tag's reset token.
-        return dict_options or None, push_observability_tags({"purpose": str_purpose})
+        return dict_options or None, token
 
     def _native_thinking_option(
         self, provider_options: dict[str, Any] | None

@@ -838,6 +838,25 @@ REQUEST_CALL_CAPTURES: ContextVar[tuple[RequestCallCapture, ...]] = ContextVar(
 )
 
 
+def note_call_tags(dict_tags: Mapping[str, str]) -> None:
+    """
+    Records tags the current public call sets after its capture opened,
+    such as its per-call purpose hint, so the call's own report carries the
+    value its events carry rather than the one the context held before.
+
+    Args:
+        dict_tags: The tags the call set.
+    """
+    tuple_captures: tuple[RequestCallCapture, ...] = REQUEST_CALL_CAPTURES.get()
+    if not tuple_captures:
+        # Early return: no public call is capturing.
+        return None
+    # The innermost capture belongs to the call that set the tags.
+    tuple_captures[-1]._tags.update(dict_tags)
+    # Normal return after updating the call's tags.
+    return None
+
+
 @contextmanager
 def capture_request_calls(operation: str) -> Iterator[RequestCallCapture]:
     """

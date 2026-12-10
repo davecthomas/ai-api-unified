@@ -32,6 +32,13 @@ version lives in `pyproject.toml` (see the README release section).
 - OpenTelemetry spans carry each allowed tag as `ai_api_unified.tag.<name>`.
   Tags never label metrics.
 
+### Fixed
+
+- A call's own result now reports its per-call purpose hint
+  (`provider_options={"purpose": ...}`) in `cost.purpose`. Before, a call
+  that joined a larger request reported the purpose the context held
+  instead.
+
 ## 4.10.1
 
 ### Fixed

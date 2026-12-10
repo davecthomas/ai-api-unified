@@ -12,6 +12,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -221,6 +222,8 @@ class TestValidation:
             ("   ", "blank"),
             ("v" * (MAX_OBSERVABILITY_TAG_VALUE_LENGTH + 1), "longer than 128"),
             ("line\nforged", "control character"),
+            # Past Python's int-to-text digit limit, str() itself refuses.
+            pytest.param(10**5000, "longer than 128", id="huge-int"),
         ],
     )
     def test_a_bad_value_is_named(self, value: Any, message: str) -> None:
@@ -340,6 +343,23 @@ class TestEvents:
         # The shared request report and the other call do not.
         assert scope.report.tags == {}
         assert untagged.cost.tags == {}
+
+    @pytest.mark.parametrize("bool_outer_request", [False, True])
+    def test_a_per_call_purpose_beats_the_context_purpose(
+        self, bool_outer_request: bool
+    ) -> None:
+        engine = _TemplateEngine("p")
+        token = set_observability_context(tags={"purpose": "default"})
+        try:
+            with request_cost_scope("step") if bool_outer_request else nullcontext():
+                turn = engine.send_conversation(
+                    "sys", MESSAGES, provider_options={"purpose": "summarize"}
+                )
+        finally:
+            reset_observability_context(token)
+        assert turn.cost.purpose == "summarize"
+        if not bool_outer_request:
+            assert engine.last_request_cost.purpose == "summarize"
 
     def test_the_next_call_is_not_tagged(self, capture: _CaptureHandler) -> None:
         engine = _logged_engine()

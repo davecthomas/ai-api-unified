@@ -105,7 +105,15 @@ def _tag_value_text(str_key: str, value: object) -> str:
     if isinstance(value, bool):
         str_value = "true" if value else "false"
     elif isinstance(value, int):
-        str_value = str(value)
+        try:
+            str_value = str(value)
+        except ValueError as error:
+            # Past Python's int-to-text digit limit: far over the length cap.
+            raise AiObservabilityTagError(
+                f"Tag {str_key!r} is longer than "
+                f"{MAX_OBSERVABILITY_TAG_VALUE_LENGTH} characters.",
+                key=str_key,
+            ) from error
     elif isinstance(value, float):
         if not math.isfinite(value):
             raise AiObservabilityTagError(
