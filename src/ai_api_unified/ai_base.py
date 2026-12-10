@@ -3568,7 +3568,12 @@ def enveloped_completions_call(func: Callable[..., Any]) -> Callable[..., Any]:
         try:
             # A refusal after a billed call (a cut-off tool call, an output
             # guardrail block) carries the call's cost (exception.cost).
+            # The purpose hint goes on first: input guardrails open the
+            # request and the result's ledger before the call body runs.
             with (
+                self._purpose_scope(
+                    kwargs.get("provider_options"), bool_note_call=False
+                ),
                 cost_on_late_errors(),
                 guard_input(func.__name__, dict_args, self) as list_flags,
             ):
@@ -3632,7 +3637,12 @@ def aenveloped_completions_call(func: Callable[..., Any]) -> Callable[..., Any]:
         try:
             # A refusal after a billed call (a cut-off tool call, an output
             # guardrail block) carries the call's cost (exception.cost).
+            # The purpose hint goes on first: input guardrails open the
+            # request and the result's ledger before the call body runs.
             with (
+                self._purpose_scope(
+                    kwargs.get("provider_options"), bool_note_call=False
+                ),
                 cost_on_late_errors(),
                 guard_input(func.__name__, dict_args, self) as list_flags,
             ):
@@ -3830,11 +3840,22 @@ class AIBaseCompletions(AIBase):
 
     @classmethod
     @contextmanager
-    def _purpose_scope(cls, provider_options: dict[str, Any] | None) -> Iterator[None]:
+    def _purpose_scope(
+        cls,
+        provider_options: dict[str, Any] | None,
+        *,
+        bool_note_call: bool = True,
+    ) -> Iterator[None]:
         """
         Tags everything inside with the call's purpose hint, for wrappers
-        (fallback chains, the router) that open the request before the
-        engine strips the key.
+        (fallback chains, the router, the result envelope) that open the
+        request before the engine strips the key.
+
+        Args:
+            provider_options: The call's options, which may hold the hint.
+            bool_note_call: Also write the purpose into the current call's
+                capture. False before the call has opened its capture, so
+                an enclosing call's capture is left alone.
         """
         str_purpose: str = str(
             (provider_options or {}).get(cls.PROVIDER_OPTION_PURPOSE) or ""
@@ -3842,7 +3863,8 @@ class AIBaseCompletions(AIBase):
         token: Any = None
         if str_purpose:
             token = push_observability_tags({"purpose": str_purpose})
-            note_call_tags({"purpose": str_purpose})
+            if bool_note_call:
+                note_call_tags({"purpose": str_purpose})
         try:
             yield
         finally:

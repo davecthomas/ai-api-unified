@@ -51,6 +51,7 @@ from ai_api_unified.middleware.structured_logging import (
 )
 from ai_api_unified.routing import config_checks
 from ai_api_unified.speech_to_speech import ai_speech_to_speech_base
+from tests.test_guardrails import RULES_ONLY, guardrails_on  # noqa: F401
 from tests.test_request_cost import _PricedEngine
 from tests.test_turn_result_envelope import MESSAGES, _TemplateEngine
 
@@ -360,6 +361,29 @@ class TestEvents:
         assert turn.cost.purpose == "summarize"
         if not bool_outer_request:
             assert engine.last_request_cost.purpose == "summarize"
+
+    @pytest.mark.parametrize("bool_async", [False, True])
+    def test_a_per_call_purpose_reaches_a_guarded_calls_reports(
+        self, guardrails_on: Any, bool_async: bool  # noqa: F811 (pytest fixture)
+    ) -> None:
+        # Input guardrails open the request and the result's ledger before
+        # the call body runs, so the purpose must be in place before them.
+        guardrails_on({**RULES_ONLY, "custom": [{"name": "no_zzz", "terms": ["zzz"]}]})
+        engine = _TemplateEngine("p")
+        token = set_observability_context(tags={"purpose": "default"})
+        try:
+            dict_kwargs: dict[str, Any] = {"provider_options": {"purpose": "summarize"}}
+            turn = (
+                asyncio.run(engine.asend_conversation("sys", MESSAGES, **dict_kwargs))
+                if bool_async
+                else engine.send_conversation("sys", MESSAGES, **dict_kwargs)
+            )
+        finally:
+            reset_observability_context(token)
+        assert turn.cost.purpose == "summarize"
+        assert engine.last_request_cost.purpose == "summarize"
+        # The hint never reaches the provider.
+        assert "purpose" not in (engine.last_kwargs.get("provider_options") or {})
 
     def test_the_next_call_is_not_tagged(self, capture: _CaptureHandler) -> None:
         engine = _logged_engine()

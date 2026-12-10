@@ -34,10 +34,10 @@ version lives in `pyproject.toml` (see the README release section).
 
 ### Fixed
 
-- A call's own result now reports its per-call purpose hint
-  (`provider_options={"purpose": ...}`) in `cost.purpose`. Before, a call
-  that joined a larger request reported the purpose the context held
-  instead.
+- A call's per-call purpose hint (`provider_options={"purpose": ...}`) now
+  reaches its own result's `cost.purpose`, and `last_request_cost.purpose`
+  when guardrails are on. Before, a call that joined a larger request, or
+  ran with guardrails on, reported the purpose the context held instead.
 
 ## 4.10.1
 
