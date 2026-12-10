@@ -3486,8 +3486,10 @@ with observability_tags({"customer_id": "cus_123", "project_id": "proj_7", "beta
     client.send_prompt(prompt)
 ```
 
-Every event the call emits has `tag_customer_id`, `tag_project_id`, and
-`tag_beta` (`"true"`), and so does `client.last_request_cost.tags`. Fallback
+Every event the call emits has the fields `tag_customer_id`,
+`tag_project_id`, and `tag_beta` (`"true"`). `client.last_request_cost.tags`
+holds the same tags under their plain names:
+`{"customer_id": "cus_123", "project_id": "proj_7", "beta": "true"}`. Fallback
 attempts and the router's classifier call inside the block get the tags too.
 Keep the block open until a streamed response is fully read. Tags never
 reach the provider and are not part of the response cache key.
