@@ -319,6 +319,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_observability_log_cleanup_phase_g.py": ("middleware",),
     "test_observability_middleware_phase_a.py": ("middleware",),
     "test_observability_shared_runtime.py": ("middleware",),
+    "test_observability_tags.py": ("middleware", "completions"),
     "test_pii_middleware_observability.py": ("middleware",),
     "test_pii_redactor_nonmock.py": ("middleware",),
     "test_presidio_log_control.py": ("middleware",),

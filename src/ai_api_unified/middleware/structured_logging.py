@@ -24,6 +24,9 @@ STRUCTURED_FIELD_PREFIX: str = "ai_api_unified."
 
 CALLER_ID_FIELD: str = "caller_id"
 ORIGINATING_CALLER_ID_FIELD: str = "originating_caller_id"
+# Caller tags are emitted as `tag_<name>`; this allowlist entry exports them all.
+TAG_FIELD_PREFIX: str = "tag_"
+ALL_TAGS_ALLOWLIST_ENTRY: str = "tag_*"
 # Correlation identifiers the router, response cache, and guardrails attach to
 # their own events. Structured mode drops them unless settings allow them.
 # config_id is among them because the cache and guardrails copy it from
@@ -143,10 +146,15 @@ def is_field_allowed(str_field: str, allowlist: Collection[str]) -> bool:
 
     Returns:
         True when the field is listed. `caller_id` also covers
-        `originating_caller_id`, its name on lifecycle events.
+        `originating_caller_id`, its name on lifecycle events, and `tag_*`
+        covers every `tag_<name>` field, since caller tag names are not
+        known in advance.
     """
     if str_field == ORIGINATING_CALLER_ID_FIELD and CALLER_ID_FIELD in allowlist:
         # Early return: one setting covers both names for the caller.
+        return True
+    if str_field.startswith(TAG_FIELD_PREFIX) and ALL_TAGS_ALLOWLIST_ENTRY in allowlist:
+        # Early return: the wildcard covers every caller tag.
         return True
     # Normal return with the plain membership check.
     return str_field in allowlist
