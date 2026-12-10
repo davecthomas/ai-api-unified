@@ -21,6 +21,9 @@ What is recorded, and what is not:
   `otel.event.name`, carrying the exception type only.
 - No prompt, response, or exception message. `gen_ai.conversation.id` is set
   only when `session_id` is in `structured_field_allowlist`.
+- Caller tags as `ai_api_unified.tag.<name>` span attributes, each only when
+  its `tag_<name>` field, or `tag_*`, is in `structured_field_allowlist`.
+  Tags never label metrics.
 """
 
 from __future__ import annotations
@@ -31,7 +34,11 @@ import time
 from collections.abc import Collection, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
-from .structured_logging import OTEL_EVENT_NAME_FIELD
+from .structured_logging import (
+    OTEL_EVENT_NAME_FIELD,
+    TAG_FIELD_PREFIX,
+    is_field_allowed,
+)
 
 if TYPE_CHECKING:
     from .observability_runtime import (
@@ -97,6 +104,8 @@ DURATION_BUCKETS: tuple[float, ...] = tuple(
 TOKEN_BUCKETS: tuple[int, ...] = tuple(4**exponent for exponent in range(14))
 TOKEN_MODALITY_UNKNOWN: str = "unknown"
 SESSION_ID_FIELD: str = "session_id"
+# A caller tag `<name>` labels a span as `ai_api_unified.tag.<name>`.
+SPAN_TAG_ATTRIBUTE_PREFIX: str = "ai_api_unified.tag."
 FINISH_REASON_INTERRUPTED: str = "interrupted"
 
 
@@ -379,6 +388,14 @@ class OtelInstrumentation:
         session_id: Any = metadata.get(SESSION_ID_FIELD)
         if session_id and SESSION_ID_FIELD in allowlist:
             dict_span_attributes["gen_ai.conversation.id"] = str(session_id)
+        # Loop over the caller tags so each allowed one labels the span. Tags
+        # go on spans only: on metrics, every distinct value would start a
+        # new time series.
+        for str_tag_name, str_tag_value in call_context.dict_tags.items():
+            if is_field_allowed(f"{TAG_FIELD_PREFIX}{str_tag_name}", allowlist):
+                dict_span_attributes[f"{SPAN_TAG_ATTRIBUTE_PREFIX}{str_tag_name}"] = (
+                    str_tag_value
+                )
         str_name: str = (
             f"{str_operation} {call_context.model_name}"
             if call_context.model_name

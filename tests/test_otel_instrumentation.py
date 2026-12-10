@@ -8,6 +8,7 @@ cancellation, streaming, and the off and not-installed cases.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -211,6 +212,50 @@ class TestInferenceSpan:
         first, second = telemetry.finished()
         assert "gen_ai.conversation.id" not in first.attributes
         assert second.attributes["gen_ai.conversation.id"] == "session-1"
+
+    @pytest.mark.parametrize(
+        ("list_allowlist", "dict_expected"),
+        [
+            ([], {}),
+            (["tag_feature"], {"ai_api_unified.tag.feature": "summaries"}),
+            (
+                ["tag_*"],
+                {
+                    "ai_api_unified.tag.feature": "summaries",
+                    "ai_api_unified.tag.ab_bucket": "b",
+                },
+            ),
+        ],
+    )
+    def test_caller_tags_label_spans_only_when_allowed(
+        self,
+        telemetry: _Telemetry,
+        list_allowlist: list[str],
+        dict_expected: dict[str, str],
+    ) -> None:
+        execute_observed_call(
+            observability_middleware=telemetry.middleware(
+                structured_field_allowlist=list_allowlist
+            ),
+            callable_build_call_context=lambda: dataclasses.replace(
+                _context(), dict_tags={"feature": "summaries", "ab_bucket": "b"}
+            ),
+            callable_execute=lambda: "x",
+            callable_build_result_summary=_summary,
+        )
+        (span,) = telemetry.finished()
+        assert {
+            key: value
+            for key, value in span.attributes.items()
+            if key.startswith("ai_api_unified.tag.")
+        } == dict_expected
+        # Tags never label metrics: each value would start a new series.
+        for list_points in telemetry.metrics().values():
+            for point in list_points:
+                assert not any(
+                    str(key).startswith("ai_api_unified.tag.")
+                    for key in point.attributes
+                )
 
 
 class TestOtherOperations:

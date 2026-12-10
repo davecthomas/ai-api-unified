@@ -812,13 +812,23 @@ class RequestCallCapture(RequestCostScope):
         self._bool_adopted: bool = False
 
     def adopt(self, scope: RequestCostScope) -> None:
-        """Takes the request's id and tags, once."""
+        """
+        Takes the request's id and tags, once, keeping the tags this call
+        opened with: a call tagged inside a larger request (with
+        `observability_tags`) reports its own tags, while the request's
+        shared report keeps only the request's.
+        """
         if self._bool_adopted:
             # Early return: already correlated with its request.
             return None
         self._bool_adopted = True
         self.request_id = scope.request_id
-        self._tags = dict(scope._tags)
+        dict_call_tags: dict[str, str] = {
+            str_key: str_value
+            for str_key, str_value in self._tags.items()
+            if str_key != TAG_REQUEST_ID
+        }
+        self._tags = {**dict(scope._tags), **dict_call_tags}
         # Normal return after adopting the request's identity.
         return None
 
@@ -826,6 +836,25 @@ class RequestCallCapture(RequestCostScope):
 REQUEST_CALL_CAPTURES: ContextVar[tuple[RequestCallCapture, ...]] = ContextVar(
     "ai_api_unified_request_call_captures", default=()
 )
+
+
+def note_call_tags(dict_tags: Mapping[str, str]) -> None:
+    """
+    Records tags the current public call sets after its capture opened,
+    such as its per-call purpose hint, so the call's own report carries the
+    value its events carry rather than the one the context held before.
+
+    Args:
+        dict_tags: The tags the call set.
+    """
+    tuple_captures: tuple[RequestCallCapture, ...] = REQUEST_CALL_CAPTURES.get()
+    if not tuple_captures:
+        # Early return: no public call is capturing.
+        return None
+    # The innermost capture belongs to the call that set the tags.
+    tuple_captures[-1]._tags.update(dict_tags)
+    # Normal return after updating the call's tags.
+    return None
 
 
 @contextmanager

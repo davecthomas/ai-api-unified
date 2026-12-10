@@ -33,6 +33,15 @@ from ai_api_unified.middleware.observability_runtime import (
     resolve_originating_caller,
     set_observability_context,
 )
+from ai_api_unified.middleware.observability_tags import (
+    MAX_OBSERVABILITY_TAG_KEY_LENGTH,
+    MAX_OBSERVABILITY_TAG_VALUE_LENGTH,
+    MAX_OBSERVABILITY_TAGS,
+    RESERVED_OBSERVABILITY_TAG_KEYS,
+    AiObservabilityTagError,
+    observability_tags,
+    validate_observability_tags,
+)
 from ai_api_unified.middleware.pii_redactor import AiApiPiiMiddleware
 from ai_api_unified.middleware.request_cost import (
     AIRequestCostLineItem,
@@ -50,8 +59,12 @@ __all__: list[str] = [
     "AiApiMiddleware",
     "AiApiObservabilityMiddleware",
     "AiApiPiiMiddleware",
+    "AiObservabilityTagError",
     "InstrumentedAiApiMiddleware",
     "LoggerBackedObservabilityMiddleware",
+    "MAX_OBSERVABILITY_TAGS",
+    "MAX_OBSERVABILITY_TAG_KEY_LENGTH",
+    "MAX_OBSERVABILITY_TAG_VALUE_LENGTH",
     "MiddlewareConfig",
     "MiddlewareExecutionTimingResult",
     "MiddlewareProcessingResult",
@@ -59,6 +72,7 @@ __all__: list[str] = [
     "ObservabilityContextModel",
     "ObservabilitySettingsModel",
     "PiiRedactionSettingsModel",
+    "RESERVED_OBSERVABILITY_TAG_KEYS",
     "RequestCostScope",
     "current_request_cost_scope",
     "execute_observed_call",
@@ -66,8 +80,10 @@ __all__: list[str] = [
     "get_observability_context",
     "get_observability_middleware",
     "log_middleware_observability_events",
+    "observability_tags",
     "request_cost_scope",
     "reset_observability_context",
     "resolve_originating_caller",
     "set_observability_context",
+    "validate_observability_tags",
 ]

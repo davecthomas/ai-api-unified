@@ -1,4 +1,4 @@
-# ai-api-unified 4.10.1
+# ai-api-unified 4.11.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -13,6 +13,12 @@ keep your application running when a provider cannot: configure a
 overloaded, rate limited, or out of quota is retried on the next model you
 listed, on the same provider or a different one, with no change to the
 calling code.
+
+Every log event the library emits can also carry your own data, such as a
+customer ID, user ID, or project ID. Set it once for a request or for a
+single call. Each provider call, its cost, and any error then carry those
+IDs, so you can filter logs and total spend by customer, user, or project.
+See [Request-scoped context and tags](#request-scoped-context-and-tags).
 
 **Production status.** This library is in production use, serving live traffic
 across several systems. It is published on PyPI on a regular release cadence,
@@ -3417,6 +3423,8 @@ Features:
 
 - metadata-only input, output, and error events
 - request-scoped correlation via `set_observability_context(...)`
+- your own data on every event, such as a customer ID, user ID, or project
+  ID, set for a request or for one call
 - coverage for completions, embeddings, images, videos, and text-to-speech
 
 Minimal config:
@@ -3427,6 +3435,14 @@ Minimal config:
 
 #### Request-scoped context and tags
 
+Your application can attach its own data to every event the library logs: a
+customer ID, a user ID, a project ID, or any other name and value. Each
+provider call, its cost, and any error then carry the IDs of the customer,
+user, or project it served. You can filter logs, and total spend and
+failures, by any of them, without a separate lookup table. Set the data for
+a whole request with `set_observability_context`, or for a single call with
+`observability_tags`.
+
 `set_observability_context` stores request-scoped correlation values in a
 `contextvars.ContextVar`, so they apply to every library call made in that
 context (including across `await` boundaries) without threading parameters
@@ -3436,12 +3452,12 @@ through application code. It accepts:
   on lifecycle events and `caller_id` on cost events
 - `session_id` / `workflow_id` — emitted in event metadata when set
 - `tags` — arbitrary string-to-string mapping (for example `run_id`,
-  `node_id`, or a workflow name); each tag is emitted as a `tag_<name>` field
+  `node_id`, or a workflow name); each tag appears as a `tag_<name>` field
   on every event, including cost-topic events
 
 The function returns a token; pass it to `reset_observability_context` to
 restore the prior context (for example in a request-handler `finally` block).
-Blank keys and values are dropped.
+Blank keys and values never reach the events.
 
 ```python
 from ai_api_unified.middleware import (
@@ -3458,6 +3474,41 @@ try:
 finally:
     reset_observability_context(token)
 ```
+
+To tag a single call, wrap it in `observability_tags`. The tags join the
+current context for the block and are gone when it ends. Inside the block,
+they replace any tag already set with the same name.
+
+```python
+from ai_api_unified.middleware import observability_tags
+
+with observability_tags({"customer_id": "cus_123", "project_id": "proj_7", "beta": True}):
+    client.send_prompt(prompt)
+```
+
+Every event the call emits has the fields `tag_customer_id`,
+`tag_project_id`, and `tag_beta` (`"true"`). `client.last_request_cost.tags`
+holds the same tags under their plain names:
+`{"customer_id": "cus_123", "project_id": "proj_7", "beta": "true"}`. Fallback
+attempts and the router's classifier call inside the block get the tags too.
+Keep the block open until a streamed response is fully read. Tags never
+reach the provider and are not part of the response cache key.
+
+`observability_tags` checks the tags first. When one breaks a rule, it raises
+`AiObservabilityTagError`, a `ValueError`, without changing the context:
+
+| Rule | Limit |
+| --- | --- |
+| Number of tags | at most 20 |
+| Name | 1 to 64 lowercase letters, digits, or `_` |
+| Value | string, number, or boolean; at most 128 characters as text; not blank; no control characters |
+| Reserved names | `caller_id`, `session_id`, `workflow_id`, `request_id`, `service`, `config_id`, `config_version`, `config_env`, `route_id`, `route_tier`, `route_method`, `router_role`, `candidate_index`, `model_pin`, `classifier_role`, `guardrail_check`, `guardrail_flags`, `speech_session_id` |
+
+Numbers and booleans reach the events as text, booleans as `true` or `false`.
+The error's `key` names the tag at fault, or is None when the whole value
+is wrong. A service that takes tags from its own clients can call
+`validate_observability_tags(tags, extra_reserved_keys=...)` to apply the
+same rules, reserve its own names, and answer bad input by name.
 
 Token usage is also available on every result object — `AITurnResult.usage`
 per conversation turn and `AIStructuredOutputResult.usage` per structured call
@@ -3495,7 +3546,7 @@ With `structured_fields` on, for observability and cost events:
 - Caller, session, workflow, config, and request ids, tags, organization
   names, and any metadata key not known to be safe are left out. To export one, add its
   payload field name to `structured_field_allowlist`. `caller_id` also covers
-  `originating_caller_id`.
+  `originating_caller_id`, and `tag_*` covers every `tag_<name>` field.
 - `record.args` is still `(event_name, payload)` with the full payload, so
   in-process handlers keep working. Do not export `record.args`.
 
@@ -3567,6 +3618,10 @@ continuation requests, and provider SDK spans nest under it.
 - The span and metrics never carry the prompt, the response, or the
   exception message. `gen_ai.conversation.id` is set from `session_id` only
   when `session_id` is in `structured_field_allowlist`.
+- Each caller tag labels the span as `ai_api_unified.tag.<name>` when its
+  `tag_<name>` field, or `tag_*`, is in `structured_field_allowlist`. Tags
+  never label metrics, because each distinct value would start a new time
+  series.
 
 Without the `otel` extra, the setting logs one warning and records nothing.
 A failure in the instrumentation is logged and never fails the call. The
@@ -3709,7 +3764,9 @@ provider, and model:
 | provider, model | `provider_engine` and `model` on each line item, `served_by` on the report |
 
 All three tags also ride on every per-call event as `tag_service`,
-`tag_tenant`, and `tag_purpose`, beside `tag_config_id`.
+`tag_tenant`, and `tag_purpose`, beside `tag_config_id`. Any other
+dimension, such as a feature or an experiment arm, is a caller tag: see
+`observability_tags` under Observability.
 
 A failed attempt is a line item with no cost and no tokens; it still counts
 as a call. A failed attempt the provider billed, a structured answer that

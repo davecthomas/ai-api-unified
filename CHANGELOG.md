@@ -4,6 +4,41 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.11.0
+
+### Added
+
+- `observability_tags(tags)`, a context manager in `ai_api_unified.middleware`,
+  adds caller tags to the calls made inside its block. Wrap one call to tag
+  one call. Each tag appears as a `tag_<name>` field on every event those
+  calls emit (input, output, error, and cost) and in the request's cost
+  report. Tags are never sent to a provider and are not part of the
+  response cache key. A call tagged inside a larger `request_cost_scope`
+  keeps its tags in its own result's `cost.tags`; the request's shared
+  report keeps only the request's tags.
+- `validate_observability_tags(tags, *, extra_reserved_keys=())` checks
+  tags against the rules `observability_tags` applies:
+  - at most 20 tags
+  - names are 1 to 64 lowercase letters, digits, or `_`
+  - values are strings, numbers, or booleans, at most 128 characters as text
+  - names the library sets itself (`RESERVED_OBSERVABILITY_TAG_KEYS`) are
+    refused
+
+  A broken rule raises `AiObservabilityTagError`, a `ValueError` whose `key`
+  names the tag, so a service that takes tags from its own clients can
+  refuse bad input by name.
+- `tag_*` in `structured_field_allowlist` exports every `tag_<name>` field,
+  since caller tag names are not known in advance.
+- OpenTelemetry spans carry each allowed tag as `ai_api_unified.tag.<name>`.
+  Tags never label metrics.
+
+### Fixed
+
+- A call's per-call purpose hint (`provider_options={"purpose": ...}`) now
+  reaches its own result's `cost.purpose`, and `last_request_cost.purpose`
+  when guardrails are on. Before, a call that joined a larger request, or
+  ran with guardrails on, reported the purpose the context held instead.
+
 ## 4.10.1
 
 ### Fixed

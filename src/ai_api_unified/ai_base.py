@@ -83,6 +83,7 @@ from ai_api_unified.middleware.request_cost import (
     capture_request_calls,
     cost_on_late_errors,
     current_request_cost_scope,
+    note_call_tags,
     note_call_thinking,
     request_cost_scope,
 )
@@ -3567,7 +3568,12 @@ def enveloped_completions_call(func: Callable[..., Any]) -> Callable[..., Any]:
         try:
             # A refusal after a billed call (a cut-off tool call, an output
             # guardrail block) carries the call's cost (exception.cost).
+            # The purpose hint goes on first: input guardrails open the
+            # request and the result's ledger before the call body runs.
             with (
+                self._purpose_scope(
+                    kwargs.get("provider_options"), bool_note_call=False
+                ),
                 cost_on_late_errors(),
                 guard_input(func.__name__, dict_args, self) as list_flags,
             ):
@@ -3631,7 +3637,12 @@ def aenveloped_completions_call(func: Callable[..., Any]) -> Callable[..., Any]:
         try:
             # A refusal after a billed call (a cut-off tool call, an output
             # guardrail block) carries the call's cost (exception.cost).
+            # The purpose hint goes on first: input guardrails open the
+            # request and the result's ledger before the call body runs.
             with (
+                self._purpose_scope(
+                    kwargs.get("provider_options"), bool_note_call=False
+                ),
                 cost_on_late_errors(),
                 guard_input(func.__name__, dict_args, self) as list_flags,
             ):
@@ -3829,18 +3840,31 @@ class AIBaseCompletions(AIBase):
 
     @classmethod
     @contextmanager
-    def _purpose_scope(cls, provider_options: dict[str, Any] | None) -> Iterator[None]:
+    def _purpose_scope(
+        cls,
+        provider_options: dict[str, Any] | None,
+        *,
+        bool_note_call: bool = True,
+    ) -> Iterator[None]:
         """
         Tags everything inside with the call's purpose hint, for wrappers
-        (fallback chains, the router) that open the request before the
-        engine strips the key.
+        (fallback chains, the router, the result envelope) that open the
+        request before the engine strips the key.
+
+        Args:
+            provider_options: The call's options, which may hold the hint.
+            bool_note_call: Also write the purpose into the current call's
+                capture. False before the call has opened its capture, so
+                an enclosing call's capture is left alone.
         """
         str_purpose: str = str(
             (provider_options or {}).get(cls.PROVIDER_OPTION_PURPOSE) or ""
         ).strip()
-        token: Any = (
-            push_observability_tags({"purpose": str_purpose}) if str_purpose else None
-        )
+        token: Any = None
+        if str_purpose:
+            token = push_observability_tags({"purpose": str_purpose})
+            if bool_note_call:
+                note_call_tags({"purpose": str_purpose})
         try:
             yield
         finally:
@@ -3869,8 +3893,11 @@ class AIBaseCompletions(AIBase):
         if not str_purpose:
             # Early return: a blank purpose is no purpose.
             return dict_options or None, None
+        token: Any = push_observability_tags({"purpose": str_purpose})
+        # The call's own report shows this purpose, not the context's.
+        note_call_tags({"purpose": str_purpose})
         # Normal return with the stripped options and the tag's reset token.
-        return dict_options or None, push_observability_tags({"purpose": str_purpose})
+        return dict_options or None, token
 
     def _native_thinking_option(
         self, provider_options: dict[str, Any] | None
