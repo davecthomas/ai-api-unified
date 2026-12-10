@@ -3500,7 +3500,7 @@ reach the provider and are not part of the response cache key.
 | Number of tags | at most 20 |
 | Name | 1 to 64 lowercase letters, digits, or `_` |
 | Value | string, number, or boolean; at most 128 characters as text; not blank; no control characters |
-| Reserved names | `caller_id`, `session_id`, `workflow_id`, `request_id`, `service`, `config_id`, `config_version`, `config_env`, `route_tier`, `route_method`, `router_role` |
+| Reserved names | `caller_id`, `session_id`, `workflow_id`, `request_id`, `service`, `config_id`, `config_version`, `config_env`, `route_id`, `route_tier`, `route_method`, `router_role`, `candidate_index`, `model_pin`, `classifier_role`, `guardrail_check`, `guardrail_flags`, `speech_session_id` |
 
 Numbers and booleans reach the events as text, booleans as `true` or `false`.
 The error's `key` names the tag at fault, or is None when the whole value

@@ -41,19 +41,28 @@ OBSERVABILITY_TAG_KEY_PATTERN: Final[re.Pattern[str]] = re.compile(
 # log line.
 _CONTROL_CHARACTERS: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f]")
 # Names the library sets itself, or emits as fields beside the tags. A caller
-# tag with one of these names would contradict the value the library reports.
+# tag with one of these names would be overwritten inside the library and
+# contradict the value the cost report holds. A test checks that every tag
+# the library sets is listed here; `tenant` and `purpose` are caller tags.
 RESERVED_OBSERVABILITY_TAG_KEYS: Final[frozenset[str]] = frozenset(
     {
         "caller_id",
+        "candidate_index",
+        "classifier_role",
         "config_env",
         "config_id",
         "config_version",
+        "guardrail_check",
+        "guardrail_flags",
+        "model_pin",
         "request_id",
+        "route_id",
         "route_method",
         "route_tier",
         "router_role",
         "service",
         "session_id",
+        "speech_session_id",
         "workflow_id",
     }
 )

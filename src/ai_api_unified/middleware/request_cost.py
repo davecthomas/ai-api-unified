@@ -812,13 +812,23 @@ class RequestCallCapture(RequestCostScope):
         self._bool_adopted: bool = False
 
     def adopt(self, scope: RequestCostScope) -> None:
-        """Takes the request's id and tags, once."""
+        """
+        Takes the request's id and tags, once, keeping the tags this call
+        opened with: a call tagged inside a larger request (with
+        `observability_tags`) reports its own tags, while the request's
+        shared report keeps only the request's.
+        """
         if self._bool_adopted:
             # Early return: already correlated with its request.
             return None
         self._bool_adopted = True
         self.request_id = scope.request_id
-        self._tags = dict(scope._tags)
+        dict_call_tags: dict[str, str] = {
+            str_key: str_value
+            for str_key, str_value in self._tags.items()
+            if str_key != TAG_REQUEST_ID
+        }
+        self._tags = {**dict(scope._tags), **dict_call_tags}
         # Normal return after adopting the request's identity.
         return None
 

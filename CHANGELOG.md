@@ -13,7 +13,9 @@ version lives in `pyproject.toml` (see the README release section).
   one call. Each tag appears as a `tag_<name>` field on every event those
   calls emit (input, output, error, and cost) and in the request's cost
   report. Tags are never sent to a provider and are not part of the
-  response cache key.
+  response cache key. A call tagged inside a larger `request_cost_scope`
+  keeps its tags in its own result's `cost.tags`; the request's shared
+  report keeps only the request's tags.
 - `validate_observability_tags(tags, *, extra_reserved_keys=())` checks
   tags against the rules `observability_tags` applies:
   - at most 20 tags

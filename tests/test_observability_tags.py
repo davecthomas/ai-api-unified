@@ -10,12 +10,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
+from ai_api_unified.classification import ai_structured_output_classifier
+from ai_api_unified.completions import (
+    ai_fallback_completions,
+    ai_model_pin,
+    ai_router_completions,
+)
 from ai_api_unified.middleware import (
     MAX_OBSERVABILITY_TAG_KEY_LENGTH,
     MAX_OBSERVABILITY_TAG_VALUE_LENGTH,
@@ -28,17 +36,22 @@ from ai_api_unified.middleware import (
     set_observability_context,
     validate_observability_tags,
 )
+from ai_api_unified.middleware import guardrails, request_cost
 from ai_api_unified.middleware.middleware_config import ObservabilitySettingsModel
 from ai_api_unified.middleware.observability import (
     COST_LOGGER_NAME,
     OBSERVABILITY_LOGGER_NAME,
     LoggerBackedObservabilityMiddleware,
 )
+from ai_api_unified.middleware.request_cost import request_cost_scope
 from ai_api_unified.middleware.structured_logging import (
     build_structured_extra,
     is_field_allowed,
 )
+from ai_api_unified.routing import config_checks
+from ai_api_unified.speech_to_speech import ai_speech_to_speech_base
 from tests.test_request_cost import _PricedEngine
+from tests.test_turn_result_envelope import MESSAGES, _TemplateEngine
 
 TAGS: dict[str, Any] = {"feature": "summaries", "ab_bucket": "b", "beta": True}
 LOGGED_TAGS: dict[str, str] = {
@@ -150,6 +163,44 @@ class TestValidation:
         with pytest.raises(AiObservabilityTagError, match="reserved") as raised:
             validate_observability_tags({str_key: "x"})
         assert raised.value.key == str_key
+
+    def test_every_tag_the_library_sets_is_reserved(self) -> None:
+        # A caller tag with one of these names would be overwritten inside
+        # the library and disagree with the cost report. `tenant` and
+        # `purpose` are tags callers set, so they stay open.
+        list_modules = [
+            request_cost,
+            guardrails,
+            ai_router_completions,
+            ai_fallback_completions,
+            ai_model_pin,
+            ai_structured_output_classifier,
+            ai_speech_to_speech_base,
+            config_checks,
+        ]
+        set_library_tags: set[str] = {
+            value
+            for module in list_modules
+            for name, value in vars(module).items()
+            if re.fullmatch(r"(OBSERVABILITY_)?TAG_[A-Z_]+", name)
+            and not name.startswith(("TAG_VALUE_", "TAG_FIELD_"))
+            and isinstance(value, str)
+        }
+        assert set_library_tags - {"tenant", "purpose"} <= (
+            RESERVED_OBSERVABILITY_TAG_KEYS
+        )
+        assert "route_id" in set_library_tags  # the scan found the router
+
+    def test_the_readme_lists_every_reserved_name(self) -> None:
+        str_readme: str = (Path(__file__).parents[1] / "README.md").read_text()
+        str_row: str = next(
+            line
+            for line in str_readme.splitlines()
+            if line.startswith("| Reserved names |")
+        )
+        assert set(re.findall(r"`([a-z_]+)`", str_row)) == set(
+            RESERVED_OBSERVABILITY_TAG_KEYS
+        )
 
     def test_a_service_can_reserve_more_names(self) -> None:
         assert validate_observability_tags({"team": "x"}) == {"team": "x"}
@@ -276,6 +327,19 @@ class TestEvents:
             assert list(engine.send_prompt_streaming("hi")) == ["e-1", "e-2"]
         dict_events = dict(capture.events())
         assert _tag_fields(dict_events["ai_api_call_output"]) == LOGGED_TAGS
+
+    def test_a_call_inside_an_outer_request_keeps_its_own_tags(self) -> None:
+        engine = _TemplateEngine("p")
+        with request_cost_scope("workflow-step") as scope:
+            with observability_tags({"feature": "summaries"}):
+                tagged = engine.send_conversation("sys", MESSAGES)
+            untagged = engine.send_conversation("sys", MESSAGES)
+        # The call's own report has its tags and the request's id.
+        assert tagged.cost.tags == {"feature": "summaries"}
+        assert tagged.cost.request_id == scope.report.request_id
+        # The shared request report and the other call do not.
+        assert scope.report.tags == {}
+        assert untagged.cost.tags == {}
 
     def test_the_next_call_is_not_tagged(self, capture: _CaptureHandler) -> None:
         engine = _logged_engine()
