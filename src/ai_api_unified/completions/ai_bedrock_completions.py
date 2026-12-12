@@ -76,6 +76,7 @@ from ..pricing.pricing_registry import (
     enforce_model_lifecycle,
     get_model_pricing,
 )
+from ..util.claude_output_schema import build_claude_output_schema
 from ..util.env_settings import EnvSettings
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -295,6 +296,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
     structured-output prompts.
     """
 
+    DEFAULT_COMPLETIONS_MODEL: ClassVar[str] = "amazon.nova-lite-v1:0"
     # The Claude thinking fields (and other families' reasoning switches)
     # ride in additionalModelRequestFields on Converse.
     TUPLE_NATIVE_THINKING_OPTION_PATHS: ClassVar[tuple[tuple[str, ...], ...]] = (
@@ -311,7 +313,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         resolved_model: str = (
             model
             if model
-            else settings.get("COMPLETIONS_MODEL_NAME", "amazon.nova-lite-v1:0")
+            else settings.get("COMPLETIONS_MODEL_NAME", self.DEFAULT_COMPLETIONS_MODEL)
         )
         self.completions_model: str = resolved_model
         enforce_model_lifecycle(PROVIDER_BEDROCK, resolved_model)
@@ -2568,6 +2570,22 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         # Normal return after appending the assistant turn.
         return None
 
+    def _native_output_schema(self, response_schema: dict[str, Any]) -> dict[str, Any]:
+        """
+        The schema in the form this model's structured output accepts.
+
+        Claude rejects keywords such as `maxItems` and `minimum`, and objects
+        that do not set `additionalProperties: false`. The open-weight
+        families accept both, so their schemas are sent unchanged.
+        """
+        if "claude" in self.model.lower():
+            # Early return with the schema Claude accepts.
+            return build_claude_output_schema(
+                response_schema, bool_string_lengths=False
+            )
+        # Normal return with the caller's schema.
+        return response_schema
+
     def _send_structured_output_provider(
         self,
         *,
@@ -2615,7 +2633,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                         "jsonSchema": {
                             # The Converse API takes the schema as a JSON
                             # string; botocore rejects a dict before sending.
-                            "schema": json.dumps(response_schema),
+                            "schema": json.dumps(
+                                self._native_output_schema(response_schema)
+                            ),
                             "name": "structured_output",
                         }
                     },

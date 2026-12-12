@@ -189,7 +189,8 @@ class AIRouterClassifierFallback(BaseModel):
         """
         Requires a model on an engine that classifies through a completions
         model. Without one that engine would run the process's
-        COMPLETIONS_MODEL_NAME, which usually names another provider's model.
+        COMPLETIONS_MODEL_NAME or its own default, neither chosen for
+        classification.
         """
         if (
             self.engine not in FROZENSET_NATIVE_CLASSIFIER_ENGINES
@@ -197,9 +198,8 @@ class AIRouterClassifierFallback(BaseModel):
         ):
             raise ValueError(
                 f"Classifier fallback {self.engine!r} needs a model: it classifies "
-                "through a completions model, and without one it would use "
-                "COMPLETIONS_MODEL_NAME. Set `model`, for example "
-                "claude-haiku-5-5 for claude."
+                "through a completions model, which should be named. Set `model`, "
+                "for example claude-haiku-5-5 for claude."
             )
         # Normal return with the checked entry.
         return self

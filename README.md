@@ -1,4 +1,4 @@
-# ai-api-unified 4.11.0
+# ai-api-unified 4.11.1
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -744,6 +744,22 @@ blocking call either way. `provider_options` is a per-engine escape hatch
 merged into the underlying request; the `claude` engine honors the reserved key
 `retry_policy` and merges every other key verbatim into the Messages request.
 
+Claude rejects some JSON Schema keywords, on its own API and on Bedrock. For
+Claude, the library moves these into the field's `description`:
+
+- number bounds and `multipleOf`
+- `maxItems`, `uniqueItems`, `contains`, `prefixItems`, and any `minItems`
+  above 1
+- property counts and `propertyNames`
+- `not` and `discriminator`
+- string formats Claude does not list
+- on Bedrock, `minLength` and `maxLength`
+
+`oneOf` becomes `anyOf`. Claude reads the moved limits but can miss them. With
+`response_model`, an answer that breaks one raises
+`StructuredOutputValidationError`. With `response_schema`, check the answer
+yourself.
+
 ### Tool-use conversations (send_conversation)
 
 `send_conversation` sends one conversation turn and returns the model's turn;
@@ -1356,6 +1372,13 @@ for client in (openai_client, voyage_client):
     result = client.generate_embeddings("hello world", input_type="document")
     print(client.model_name, result["dimensions"])
 ```
+
+A configured model applies only to its configured engine. When a call names
+another engine and no model, it gets that engine's default model. This holds
+for completions, embeddings, classifiers, videos, and speech-to-speech.
+`openai` and `openai-responses` share a configured model, as do the Bedrock
+engines. `azure-openai` and `openai-compatible` have no default, so pass
+`model_name` with them.
 
 The `voyage` engine (extra: `voyage`, auth: `VOYAGE_API_KEY`) serves Voyage
 AI's embeddings specialist models — `voyage-4-large`, `voyage-4`,

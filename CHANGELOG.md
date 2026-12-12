@@ -4,6 +4,37 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.11.1
+
+### Fixed
+
+- An engine override with no model uses that engine's default model. Before,
+  the factories filled in the configured model even when it belonged to
+  another engine, so `get_ai_speech_to_speech_client(
+  speech_to_speech_engine="openai-realtime")` on a Nova Sonic configuration
+  asked OpenAI for `amazon.nova-2-5-sonic`. The fix covers completions,
+  embeddings, classifiers, videos, and speech-to-speech, and a fallback that
+  names an engine without a model.
+  - `openai` and `openai-responses` still share a configured model, as do the
+    Bedrock engines.
+  - A model configured with no engine still goes to the engine the call names.
+  - `azure-openai` and `openai-compatible` have no default model. Overriding
+    to one of them without `model_name` now raises while the client is built.
+  - A per-call `config` that names no completions model gets the engine's
+    default, not the process's `COMPLETIONS_MODEL_NAME`.
+- A `deny` pattern that names a model also applies when that model is the
+  engine's default and the call named none. Before, only an engine-wide
+  pattern such as `claude:*` matched a default.
+- Structured output on Claude accepts schemas with keywords Claude rejects.
+  `maxItems`, `minItems` above 1, `minimum`, `maximum`, and similar limits
+  were a 400. They now move into the field's `description`, and `oneOf`
+  becomes `anyOf`. A `response_model` still enforces every limit on the
+  answer; a raw `response_schema` does not, so check the answer.
+- Claude on Bedrock gets the same schema treatment, including
+  `additionalProperties: false` on every object, which Bedrock requires. The
+  other Bedrock models accept these keywords, so their schemas are sent
+  unchanged.
+
 ## 4.11.0
 
 ### Added
