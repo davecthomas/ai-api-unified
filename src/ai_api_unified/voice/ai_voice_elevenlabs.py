@@ -74,7 +74,12 @@ class AIVoiceElevenLabs(AIVoiceBase):
     # Construction                                                       #
     # ------------------------------------------------------------------ #
     def __init__(
-        self, *, engine: str, api_key: str | None = None, **kwargs: Any
+        self,
+        *,
+        engine: str,
+        api_key: str | None = None,
+        model_name: str | None = None,
+        **kwargs: Any,
     ) -> None:
         # ← call Pydantic’s init so it can set up __pydantic_fields_set__ and default fields
         super().__init__(engine=engine, **kwargs)
@@ -89,51 +94,6 @@ class AIVoiceElevenLabs(AIVoiceBase):
 
         # Client
         self.client: ElevenLabs = ElevenLabs(api_key=api_key)
-
-        # Set capabilities before you get voices!
-        self.common_vendor_capabilities = AIVoiceCapabilities(
-            supports_ssml=False,
-            supports_streaming=True,
-            supports_speech_to_text=True,  # corrected: ElevenLabs offers STT
-            supported_languages=[
-                # ElevenLabs currently supports ~32 languages; we just need 2 so far
-                "en",
-                "es",
-            ],
-            supported_locales=[
-                "en-US",
-                "es-US",
-            ],
-            supported_audio_formats=self.list_output_formats,
-            supports_custom_voice=True,
-            supports_emotion_control=False,
-            supports_prosody_settings=False,
-            supports_viseme_events=False,
-            supports_word_timestamps=False,
-            supports_batch_synthesis=False,
-            supports_pronunciation_lexicon=False,
-            supports_audio_profiles=False,
-            min_speaking_rate=self.MIN_SPEED,
-            max_speaking_rate=self.MAX_SPEED,
-        )
-
-        # Prefetch voices & models
-        self.list_available_voices: list[AIVoiceSelectionElevenLabs] = (
-            self._list_voices_internal()
-        )
-        if self.list_available_voices:
-            first_voice = self.list_available_voices[0]
-            self.selected_voice = AIVoiceSelectionElevenLabs(
-                voice_id=first_voice.voice_id,
-                voice_name=first_voice.voice_name,
-            )
-        else:
-            self.selected_voice = None
-
-        self.list_models_capabilities = self._initialize_models_and_capabilities()
-
-        # Model selection
-        self.selected_model: AIVoiceModelBase = self.get_default_model()
 
         # ElevenLabs output formats
         self.list_output_formats: list[AudioFormat] = [
@@ -209,6 +169,46 @@ class AIVoiceElevenLabs(AIVoiceBase):
         self.default_audio_format: AudioFormat = next(
             fmt for fmt in self.list_output_formats if fmt.key == "mp3_44100_192"
         )
+
+        # Set capabilities before you get voices!
+        self.common_vendor_capabilities = AIVoiceCapabilities(
+            supports_ssml=False,
+            supports_streaming=True,
+            supports_speech_to_text=True,  # corrected: ElevenLabs offers STT
+            supported_languages=[
+                # ElevenLabs currently supports ~32 languages; we just need 2 so far
+                "en",
+                "es",
+            ],
+            supported_locales=[
+                "en-US",
+                "es-US",
+            ],
+            supported_audio_formats=self.list_output_formats,
+            supports_custom_voice=True,
+            supports_emotion_control=False,
+            supports_prosody_settings=False,
+            supports_viseme_events=False,
+            supports_word_timestamps=False,
+            supports_batch_synthesis=False,
+            supports_pronunciation_lexicon=False,
+            supports_audio_profiles=False,
+            min_speaking_rate=self.MIN_SPEED,
+            max_speaking_rate=self.MAX_SPEED,
+        )
+
+        # Before the voices are fetched, so a wrong model name costs no request.
+        self.list_models_capabilities = self._initialize_models_and_capabilities()
+        self.selected_model: AIVoiceModelBase = self._select_model(model_name)
+
+        # Prefetch voices
+        self.list_available_voices: list[AIVoiceSelectionElevenLabs] = (
+            self._list_voices_internal()
+        )
+        if self.list_available_voices:
+            self.selected_voice = self.list_available_voices[0]
+        else:
+            self.selected_voice = None
 
         self.default_model_id = "eleven_multilingual_v2"
 
@@ -366,16 +366,22 @@ class AIVoiceElevenLabs(AIVoiceBase):
         audio_format: AudioFormat,
         voice_settings: dict[str, Any] | None = None,
         use_ssml: bool = False,  # unused, but kept for compatibility
+        speaking_rate: float = 1.0,
     ) -> bytes:
         """
         ElevenLabs call that turns *text_to_convert* into raw
         audio bytes with the given *voice*, *audio_format*, and *speaking_rate*.
+
+        A *speaking_rate* other than 1.0 is sent as the voice setting
+        `speed`, unless *voice_settings* sets its own.
         """
+        if speaking_rate != 1.0:
+            voice_settings = {"speed": speaking_rate, **(voice_settings or {})}
         dict_input_metadata = self._build_tts_observability_input_metadata(
             text_to_convert=text_to_convert,
             voice=voice,
             audio_format=audio_format,
-            speaking_rate=1.0,
+            speaking_rate=speaking_rate,
             use_ssml=use_ssml,
             bool_is_streaming=False,
         )

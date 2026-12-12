@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 
@@ -19,6 +19,9 @@ class FakeVoiceClient:
 
     def __init__(self, engine: str) -> None:
         self.engine: str = engine
+
+    def set_model_policy(self, callable_require_model: object) -> None:
+        """Accepts the deny-list check, as every AIVoiceBase does."""
 
 
 class TestAiFactoryVoiceClient:
@@ -45,12 +48,14 @@ class TestAiFactoryVoiceClient:
             )
 
         assert voice_client.engine == "openai"
-        mock_create.assert_called_once_with("openai")
+        mock_create.assert_called_once_with("openai", env_settings=ANY)
 
     def test_engine_falls_back_to_environment_configuration(self) -> None:
         """With no override the engine should come from AI_VOICE_ENGINE."""
         mock_env_settings: Mock = Mock()
-        mock_env_settings.get_setting.return_value = "elevenlabs"
+        mock_env_settings.get_setting.side_effect = lambda key, default=None: {
+            "AI_VOICE_ENGINE": "elevenlabs"
+        }.get(key, default)
 
         with patch(
             "ai_api_unified.ai_factory.EnvSettings", return_value=mock_env_settings
@@ -62,7 +67,9 @@ class TestAiFactoryVoiceClient:
             ) as mock_create:
                 AIFactory.get_ai_voice_client()
 
-        mock_create.assert_called_once_with("elevenlabs")
+        mock_create.assert_called_once_with(
+            "elevenlabs", env_settings=mock_env_settings
+        )
 
     def test_unconfigured_engine_raises_value_error(self) -> None:
         """An unset AI_VOICE_ENGINE should raise the shared required-engine error."""
@@ -107,6 +114,7 @@ class TestAiFactoryVoiceClient:
 
         mock_create.assert_called_once_with(
             "openai",
+            env_settings=ANY,
             base_url="https://gateway.invalid/v1",
             retry_policy="none",
         )
@@ -183,7 +191,9 @@ class TestAiFactoryVoiceClient:
     def test_voice_factory_create_remains_callable_without_arguments(self) -> None:
         """The pre-existing no-argument AIVoiceFactory.create contract must still hold."""
         mock_env_settings: Mock = Mock()
-        mock_env_settings.get_setting.return_value = "google"
+        mock_env_settings.get_setting.side_effect = lambda key, default=None: {
+            "AI_VOICE_ENGINE": "google"
+        }.get(key, default)
 
         with patch(
             "ai_api_unified.voice.ai_voice_factory.EnvSettings",

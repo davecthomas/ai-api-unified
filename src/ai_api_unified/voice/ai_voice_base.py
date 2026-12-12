@@ -18,7 +18,10 @@ from time import sleep
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
-from ai_api_unified.ai_provider_exceptions import AiProviderRequestError
+from ai_api_unified.ai_provider_exceptions import (
+    AiProviderConfigurationError,
+    AiProviderRequestError,
+)
 from ai_api_unified.middleware.observability import (
     AiApiObservabilityMiddleware,
     get_observability_middleware,
@@ -35,6 +38,7 @@ from ai_api_unified.middleware.observability_runtime import (
     reset_observability_context,
     resolve_originating_caller,
 )
+from ai_api_unified.pricing.pricing_registry import enforce_model_lifecycle
 from ai_api_unified.util._lazy_pydub import AudioSegment, play
 
 from .audio_models import AudioFormat
@@ -42,6 +46,14 @@ from ..util.log_safety import describe_exception
 from ..util.utils import is_hex_enabled
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
+
+
+class SpeechModelRefusedError(AiProviderConfigurationError):
+    """
+    The engine has no such speech model, or the model is retired. It sets a
+    wrong model apart from other configuration problems, so AIVoiceFactory can
+    tell a caller's mistake from the deployment's.
+    """
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -126,10 +138,14 @@ class AIVoiceCapabilities(BaseModel):
         description="Vendor-provided audio profiles (e.g. telephone vs headphone).",
     )
     min_speaking_rate: float | None = Field(
-        default=None, description="Lowest speaking‑rate multiplier supported."
+        default=None,
+        description="Lowest speaking‑rate multiplier supported; None when the "
+        "model ignores the rate.",
     )
     max_speaking_rate: float | None = Field(
-        default=None, description="Highest speaking‑rate multiplier supported."
+        default=None,
+        description="Highest speaking‑rate multiplier supported; None when the "
+        "model ignores the rate.",
     )
 
 
@@ -270,6 +286,9 @@ class AIVoiceBase(BaseModel, ABC):
     # config_id / config_version / service the factory stamps; every call
     # carries them as tags.
     _dict_config_tags: dict[str, str] = PrivateAttr(default_factory=dict)
+    # Raises when models.json denies a model; the factory sets it, and every
+    # call applies it to the model it is about to use.
+    _callable_require_model: Callable[[str], None] | None = PrivateAttr(default=None)
     # Non-secret label of the per-call credentials the factory built this
     # client with (ai_credentials.py), or None for the process's own.
     credential_id: str | None = None
@@ -300,6 +319,22 @@ class AIVoiceBase(BaseModel, ABC):
             dict_tags["config_version"] = config_version
         self._dict_config_tags = dict_tags
         # Normal return after recording the identity.
+        return None
+
+    def set_model_policy(self, callable_require_model: Callable[[str], None]) -> None:
+        """
+        Records the models.json check each call makes. It takes a model name
+        and raises when the model is denied.
+        """
+        self._callable_require_model = callable_require_model
+        # Normal return after recording the check.
+        return None
+
+    def _require_model_allowed(self, str_model: str) -> None:
+        """Raises AiModelDeniedError when models.json denies the model."""
+        if self._callable_require_model is not None:
+            self._callable_require_model(str_model)
+        # Normal return: permitted, or a client no factory built.
         return None
 
     @property
@@ -398,7 +433,11 @@ class AIVoiceBase(BaseModel, ABC):
 
         Returns:
             Original provider byte payload from `callable_execute`.
+
+        Raises:
+            AiModelDeniedError: models.json denies the selected model.
         """
+        self._require_model_allowed(self.model_name)
         observability_middleware: AiApiObservabilityMiddleware = (
             self._get_observability_middleware()
         )
@@ -655,6 +694,58 @@ class AIVoiceBase(BaseModel, ABC):
         # This should ideally never be reached if initialization is correct.
         raise RuntimeError("No default model was flagged in the capabilities list.")
 
+    @property
+    def model_name(self) -> str:
+        """The speech model this client uses, or "" when it names none."""
+        # Normal return with the selected model's name.
+        return self._resolve_observability_model_name() or ""
+
+    def _select_model(self, model_name: str | None) -> AIVoiceModelBase:
+        """
+        The speech model a client is built with. A deprecated one logs its
+        shutdown date.
+
+        Args:
+            model_name: A name from `list_models_capabilities`, or blank for
+                the engine's default.
+
+        Returns:
+            The entry for that model.
+
+        Raises:
+            SpeechModelRefusedError: The engine has no such model, or the
+                model is retired.
+        """
+        str_model_name: str = (model_name or "").strip()
+        model: AIVoiceModelBase | None = (
+            next(
+                (
+                    entry
+                    for entry in self.list_models_capabilities or []
+                    if entry.name == str_model_name
+                ),
+                None,
+            )
+            if str_model_name
+            else self.get_default_model()
+        )
+        if model is None:
+            str_known: str = ", ".join(
+                entry.name for entry in self.list_models_capabilities or []
+            )
+            raise SpeechModelRefusedError(
+                f"Voice engine {self.engine!r} has no speech model "
+                f"{str_model_name!r}. Its models: {str_known}."
+            )
+        try:
+            enforce_model_lifecycle(
+                self._resolve_observability_provider_vendor(), model.name
+            )
+        except AiProviderConfigurationError as exception:
+            raise SpeechModelRefusedError(str(exception)) from exception
+        # Normal return with the model's entry.
+        return model
+
     def get_voices_by_locale(self, locale: str) -> list[AIVoiceSelectionBase]:
         """
         Retrieve voices whose locale matches the provided locale string.
@@ -741,15 +832,19 @@ class AIVoiceBase(BaseModel, ABC):
         speaking_rate: float = 1.0,
         use_ssml: bool = False,
     ) -> bytes:
-        """Async twin of text_to_voice; runs on a worker thread."""
-        # Normal return with the audio.
+        """
+        Async twin of text_to_voice; runs on a worker thread. Without a voice
+        or format it uses the client's selected voice and default format.
+        """
+        # Normal return with the audio. The arguments go by keyword: every
+        # engine's text_to_voice is keyword-only.
         return await asyncio.to_thread(
             self.text_to_voice,
-            text_to_convert,
-            voice,
-            audio_format,
-            speaking_rate,
-            use_ssml,
+            text_to_convert=text_to_convert,
+            voice=voice or self.selected_voice or self.get_default_voice(),
+            audio_format=audio_format or self.default_audio_format,
+            speaking_rate=speaking_rate,
+            use_ssml=use_ssml,
         )
 
     async def astream_audio(

@@ -47,25 +47,33 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
     )
     # whisper-1 shuts down 2027-02-26; gpt-transcribe is its named successor.
     STT_MODEL: ClassVar[str] = "gpt-transcribe"
-    MIN_SPEED: ClassVar[float] = 0.25  # Speed is ignored for gpt-4o-mini-tts
+    # Every model honors speed, gpt-4o-mini-tts included.
+    MIN_SPEED: ClassVar[float] = 0.25
     MAX_SPEED: ClassVar[float] = 4.0
-    _MODEL_DEFINITIONS: ClassVar[list[dict[str, str]]] = [
+    # Delivery instructions have no effect on these models.
+    FROZENSET_MODELS_WITHOUT_INSTRUCTIONS: ClassVar[frozenset[str]] = frozenset(
+        {"tts-1", "tts-1-hd"}
+    )
+    _MODEL_DEFINITIONS: ClassVar[list[dict[str, Any]]] = [
         {
             "name": "tts-1-hd",
             "display_name": "OpenAI High Definition TTS model",
-            "description": "High-definition, fastest, default choice.",
+            "description": "Deprecated: OpenAI shuts it down on 2027-01-06. "
+            "Highest quality; twice the price of tts-1.",
             "is_default": True,
         },
         {
             "name": "tts-1",
             "display_name": "OpenAI Standard TTS model",
-            "description": "Standard quality, balanced speed and quality.",
+            "description": "Deprecated: OpenAI shuts it down on 2027-01-06. "
+            "Standard quality.",
             "is_default": False,
         },
         {
             "name": "gpt-4o-mini-tts",
             "display_name": "GPT-4o Mini TTS model",
-            "description": "Smaller, lower-latency model.",
+            "description": "Deprecated: OpenAI shuts it down on 2027-01-06. "
+            "Follows delivery instructions.",
             "is_default": False,
         },
     ]
@@ -89,6 +97,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         self,
         *,
         engine: str,
+        model_name: str | None = None,
         retry_policy: str | None = None,
         base_url: str | None = None,
         api_key: str | None = None,
@@ -179,16 +188,13 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             self._build_voice_catalog()
         )
         if self.list_available_voices:
-            first_voice = self.list_available_voices[0]
-            self.selected_voice = AIVoiceSelectionOpenAI(
-                voice_id=first_voice.voice_id, voice_name=first_voice.voice_name
-            )
+            self.selected_voice = self.list_available_voices[0]
         else:
             self.selected_voice = None
 
         self.list_models_capabilities = self._initialize_models_and_capabilities()
 
-        self.selected_model: AIVoiceModelBase = self.get_default_model()
+        self.selected_model: AIVoiceModelBase = self._select_model(model_name)
 
     # These mirror the plain instance attributes AIOpenAIBase.__init__ assigns on
     # every other OpenAI-backed client. They stay writable so the surface matches:
@@ -272,6 +278,9 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         for model_def in self._MODEL_DEFINITIONS:
             # Create a unique, deep copy of the common capabilities for this model.
             model_caps = self.common_vendor_capabilities.model_copy(deep=True)
+            model_caps.supports_emotion_control = self._takes_instructions(
+                model_def["name"]
+            )
 
             model_list.append(
                 AIVoiceModelBase(
@@ -284,6 +293,24 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
                 )
             )
         return model_list
+
+    def _takes_instructions(self, str_model: str) -> bool:
+        """Whether delivery instructions change how this model speaks."""
+        # Normal return with the documented answer.
+        return str_model not in self.FROZENSET_MODELS_WITHOUT_INSTRUCTIONS
+
+    def _instruction_kwargs(
+        self, str_model: str, str_instructions: str | None = None
+    ) -> dict[str, str]:
+        """
+        The `instructions` request field: the caller's, else the default
+        delivery; nothing for a model that does not follow them.
+        """
+        if not self._takes_instructions(str_model):
+            # Early return: the model ignores instructions.
+            return {}
+        # Normal return with the field.
+        return {"instructions": str_instructions or self.DEFAULT_INSTRUCTIONS}
 
     def _build_voice_catalog(self) -> list[AIVoiceSelectionOpenAI]:
         catalog: list[AIVoiceSelectionOpenAI] = []
@@ -335,6 +362,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         voice: AIVoiceSelectionOpenAI,
         audio_format: AudioFormat,
         speaking_rate: float,
+        instructions: str | None = None,
     ) -> bytes:
         """
         Execute one non-streaming OpenAI TTS request and return the provider audio bytes.
@@ -344,6 +372,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             voice: Resolved OpenAI voice used for the synthesis request.
             audio_format: Caller-facing audio format that determines the OpenAI response format.
             speaking_rate: Requested OpenAI speech speed multiplier.
+            instructions: How to deliver the text, in place of the default.
 
         Returns:
             Raw audio bytes returned by the OpenAI SDK for the completed synthesis request.
@@ -360,7 +389,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
                 input=text_to_convert,
                 response_format=response_format,
                 speed=speaking_rate,
-                instructions=self.DEFAULT_INSTRUCTIONS,
+                **self._instruction_kwargs(model_id, instructions),
             )
             try:
                 response_content: bytes = response.content
@@ -413,7 +442,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             input=text_to_convert,
             response_format=self._format_to_response_key(audio_format),
             speed=1.0,
-            instructions=self.DEFAULT_INSTRUCTIONS,
+            **self._instruction_kwargs(model_id),
         ) as response:
             combined_audio_bytes: bytes = b"".join(
                 chunk for chunk in response.iter_bytes()
@@ -432,6 +461,61 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         speaking_rate: float = 1.0,
         use_ssml: bool = False,  # ignored
     ) -> bytes:
+        # Normal return with caller-facing audio bytes.
+        return self._observed_text_to_voice(
+            operation="text_to_voice",
+            text_to_convert=text_to_convert,
+            voice=voice,
+            audio_format=audio_format,
+            speaking_rate=speaking_rate,
+            use_ssml=use_ssml,
+        )
+
+    def text_to_voice_with_emotion_prompt(
+        self,
+        *,
+        emotion_prompt: str | None,
+        text_to_convert: str,
+        voice: AIVoiceSelectionOpenAI,
+        audio_format: AudioFormat,
+        speaking_rate: float = 1.0,
+    ) -> bytes:
+        """
+        Speaks the text with the delivery the prompt describes, which
+        replaces the default delivery. A blank prompt is text_to_voice.
+
+        Raises:
+            NotImplementedError: The selected model does not follow
+                delivery instructions (`supports_emotion_control`).
+        """
+        str_prompt: str = (emotion_prompt or "").strip()
+        if str_prompt and not self._takes_instructions(self.model_name):
+            raise NotImplementedError(
+                f"OpenAI speech model {self.model_name!r} does not support "
+                "emotion/style prompts; gpt-4o-mini-tts does."
+            )
+        # Normal return with caller-facing audio bytes.
+        return self._observed_text_to_voice(
+            operation="text_to_voice_with_emotion_prompt",
+            text_to_convert=text_to_convert,
+            voice=voice,
+            audio_format=audio_format,
+            speaking_rate=speaking_rate,
+            emotion_prompt=str_prompt or None,
+        )
+
+    def _observed_text_to_voice(
+        self,
+        *,
+        operation: str,
+        text_to_convert: str,
+        voice: AIVoiceSelectionOpenAI,
+        audio_format: AudioFormat,
+        speaking_rate: float,
+        use_ssml: bool = False,
+        emotion_prompt: str | None = None,
+    ) -> bytes:
+        """One synthesis call with its observability events."""
         dict_input_metadata = self._build_tts_observability_input_metadata(
             text_to_convert=text_to_convert,
             voice=voice,
@@ -439,15 +523,17 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             speaking_rate=speaking_rate,
             use_ssml=use_ssml,
             bool_is_streaming=False,
+            emotion_prompt=emotion_prompt,
         )
         audio_bytes: bytes = self._execute_voice_call_with_observability(
-            operation="text_to_voice",
+            operation=operation,
             dict_input_metadata=dict_input_metadata,
             callable_execute=lambda: self._synthesize_audio_bytes(
                 text_to_convert=text_to_convert,
                 voice=voice,
                 audio_format=audio_format,
                 speaking_rate=speaking_rate,
+                instructions=emotion_prompt,
             ),
             callable_build_result_summary=lambda output_audio_bytes, provider_elapsed_ms: self._build_tts_observability_result_summary(
                 observed_result=AiApiObservedTtsResultModel(

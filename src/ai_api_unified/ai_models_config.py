@@ -431,6 +431,9 @@ class AIVoiceSelection(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     engine: str | None = None
+    # The speech model for `engine`, on any engine that has a choice.
+    model: str | None = None
+    # The older, Google-only setting; `model` wins when both are set.
     tts_model: str | None = None
     language: str | None = None
 
@@ -625,6 +628,7 @@ DICT_SETTING_FIELD_NAMES: dict[str, str] = {
     "SPEECH_TO_SPEECH_ENGINE": "speech_to_speech.engine",
     "SPEECH_TO_SPEECH_MODEL_NAME": "speech_to_speech.model",
     "AI_VOICE_ENGINE": "voice.engine",
+    "AI_VOICE_MODEL_NAME": "voice.model",
     "AI_VOICE_LANGUAGE": "voice.language",
     "DEFAULT_GEMINI_TTS_MODEL": "voice.tts_model",
     "AI_API_GEO_RESIDENCY": "geo_residency",
@@ -679,6 +683,7 @@ DICT_SETTING_GETTERS: dict[str, Callable[[AIModelsConfig], Any]] = {
     "SPEECH_TO_SPEECH_ENGINE": lambda c: c.speech_to_speech.engine,
     "SPEECH_TO_SPEECH_MODEL_NAME": lambda c: c.speech_to_speech.model,
     "AI_VOICE_ENGINE": lambda c: c.voice.engine,
+    "AI_VOICE_MODEL_NAME": lambda c: c.voice.model,
     "AI_VOICE_LANGUAGE": lambda c: c.voice.language,
     "DEFAULT_GEMINI_TTS_MODEL": lambda c: c.voice.tts_model,
     "AI_API_GEO_RESIDENCY": lambda c: c.geo_residency,

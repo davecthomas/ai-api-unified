@@ -1264,6 +1264,18 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             sunset=date(2026, 6, 30),
             replacement="veo-3.1-generate-preview",
         ),
+        # ── OpenAI text-to-speech (OpenAI's notice of 2026-10-01). No
+        # replacement is named here: OpenAI's, gpt-realtime-2.1-mini, does not
+        # serve the speech endpoint the voice engine calls. ─────────────────
+        *[
+            _info(
+                PROVIDER_OPENAI,
+                str_tts_model,
+                status=ModelLifecycleStatus.DEPRECATED,
+                sunset=date(2027, 1, 6),
+            )
+            for str_tts_model in ("tts-1", "tts-1-hd", "gpt-4o-mini-tts")
+        ],
         # ── Google text-to-speech (Google's notice of 2026-12-09 retires the
         # older Gemini TTS models; new and inactive projects lose access on
         # 2027-01-28) ────────────────────────────────────────────────────────

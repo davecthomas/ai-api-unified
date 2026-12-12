@@ -135,7 +135,13 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
     # A per-call key, which forces API-key auth for this client alone.
     _api_key: str | None = PrivateAttr(default=None)
 
-    def __init__(self, engine: str, api_key: str | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        engine: str,
+        api_key: str | None = None,
+        model_name: str | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(engine=engine, **kwargs)
         self._env = EnvSettings()
         if api_key is not None:
@@ -173,8 +179,6 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                 self.DEFAULT_TTS_MODEL,
             )
             resolved_model = self.DEFAULT_TTS_MODEL
-        # A deprecated model logs its retirement date and replacement.
-        enforce_model_lifecycle(PROVIDER_GOOGLE, resolved_model)
         self.default_model_id: str = resolved_model
 
         self.list_output_formats: list[AudioFormat] = self._build_output_formats()
@@ -186,16 +190,10 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         self.list_models_capabilities: list[AIVoiceModelBase] = (
             self._initialize_models_and_capabilities()
         )
-        self.selected_model = next(
-            (
-                model_entry
-                for model_entry in self.list_models_capabilities
-                if model_entry.name == self.default_model_id
-            ),
-            self.get_default_model(),
-        )
         for model_entry in self.list_models_capabilities:
             model_entry.is_default = model_entry.name == self.default_model_id
+        # A deprecated model logs its retirement date and replacement.
+        self.selected_model = self._select_model(model_name)
 
         self.list_available_voices: list[AIVoiceSelectionGoogle] = (
             self._build_voice_catalog()
@@ -320,8 +318,9 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             supports_batch_synthesis=False,
             supports_pronunciation_lexicon=False,
             supports_audio_profiles=False,
-            min_speaking_rate=self.MIN_SPEED,
-            max_speaking_rate=self.MAX_SPEED,
+            # No Gemini TTS model takes a rate; synthesis ignores it.
+            min_speaking_rate=None,
+            max_speaking_rate=None,
         )
 
     def _initialize_models_and_capabilities(self) -> list[AIVoiceModelBase]:

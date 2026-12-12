@@ -1,4 +1,4 @@
-# ai-api-unified 4.12.1
+# ai-api-unified 4.13.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -76,7 +76,7 @@ models is a configuration change: set the capability's engine and model in
 | Video | Google | `google-gemini` | `veo-3.1-generate-preview`, `veo-3.1-fast-generate-preview`, `veo-3.1-lite-generate-preview` (default) |
 | Video | Amazon Bedrock: Nova Reel | `nova-reel`, `bedrock`, `nova` | `amazon.nova-reel-v1:1` (default) |
 | Video | OpenAI | `openai` | none: `sora-2` and `sora-2-pro` retired 2026-09-24 |
-| Text to speech | OpenAI | `openai` | `tts-1-hd` (default), `tts-1`, `gpt-4o-mini-tts` |
+| Text to speech | OpenAI | `openai` | `tts-1-hd` ⚠ until 2027-01-06 (default), `tts-1` ⚠ until 2027-01-06, `gpt-4o-mini-tts` ⚠ until 2027-01-06 |
 | Text to speech | Google | `google` | `gemini-3.8-flash-tts` (default), `gemini-3.8-flash-lite-tts`, `gemini-2.5-pro-tts` ⚠ until 2027-06-15, `gemini-2.5-flash-tts` ⚠ until 2027-06-15, `gemini-3.1-flash-tts-preview` ⚠ until 2027-02-28 |
 | Text to speech | ElevenLabs | `elevenlabs` | `eleven_multilingual_v2` (default), `eleven_v3`, `eleven_flash_v2_5` |
 | Text to speech | Microsoft Azure | `azure` | `neural`, `neural_hd`, `openai_neural`, `openai_hd` voice families |
@@ -246,7 +246,7 @@ GOOGLE_GEMINI_API_KEY=...
   "embeddings":  {"engine": "google-gemini", "model": "gemini-embedding-001"},
   "images":      {"engine": "google-gemini", "model": "gemini-nano-banana-2.1"},
   "videos":      {"engine": "google-gemini", "model": "veo-3.1-lite-generate-preview"},
-  "voice":       {"engine": "google", "tts_model": "gemini-3.8-flash-tts"}
+  "voice":       {"engine": "google", "model": "gemini-3.8-flash-tts"}
 }
 ```
 
@@ -1602,6 +1602,57 @@ explicit `voice_engine` override, matching the other capability constructors.
 It delegates to `AIVoiceFactory.create()`, which remains supported and callable
 with no arguments.
 
+#### Choosing the speech model
+
+Pass `model_name`, or set `voice.model` in `models.json`:
+
+```python
+voice = AIFactory.get_ai_voice_client(voice_engine="openai", model_name="tts-1")
+voice.model_name  # "tts-1"
+
+for model in voice.list_models_capabilities:
+    caps = model.capabilities
+    print(model.name, caps.supports_emotion_control, caps.max_speaking_rate)
+```
+
+With neither, the engine's default model applies. `voice.model` belongs to
+`voice.engine`: a call that names another engine gets that engine's default.
+
+| Engine | Models | Speaking rate | Delivery prompt |
+| ------ | ------ | ------------- | --------------- |
+| `openai` | `tts-1-hd`, `tts-1` | 0.25 to 4.0 | no |
+| `openai` | `gpt-4o-mini-tts` | 0.25 to 4.0 | yes |
+| `google` | all | no (ignored) | yes |
+| `elevenlabs` | all | 0.7 to 1.2 | no |
+| `azure` | set by the voice | 0.5 to 2.0, with `use_ssml=True` | no |
+
+A delivery prompt goes to `text_to_voice_with_emotion_prompt`. A model that
+does not take one raises `NotImplementedError`. `gpt-4o-mini-tts` reads text
+like a radio advertisement when it gets no prompt.
+
+- A name the engine does not list raises `AiProviderConfigurationError`, and
+  the message lists the engine's models. The same mistake in `voice.model`
+  raises `AiProviderConfigurationValueError`, so a server can tell a bad
+  request from a bad deployment.
+- A model the [allow and deny lists](#allow-and-deny-lists) refuse raises
+  `AiModelDeniedError`. The voice engine's name there is `google`, not
+  `google-gemini`. The deny list also covers an engine's default model. A
+  default missing from the allow list still works and logs a warning. Each call
+  checks its model again, so setting `selected_model` later does not get
+  around the lists.
+- On `azure`, the voice decides the model, so `model_name` raises
+  `AiProviderCapabilityUnsupportedError`. A deny rule such as `azure:neural_hd`
+  refuses that family's voices when a call uses one, in SSML too. SSML that is
+  not well formed then raises `ValueError`.
+
+Call events and cost reports name the model used. They carry no dollar cost for
+speech.
+
+OpenAI shuts down all three of its speech models on 2027-01-06 and names no
+replacement for the endpoint they use. Move to another voice engine before
+then. With `strict_deprecations` on, the `openai` voice engine already
+refuses to build.
+
 Calls are attributed to `providers.openai.user` on the OpenAI engine, falling back to the
 `default_user` sentinel when it is unset — the same behavior the OpenAI
 completions, embeddings, images, and videos clients already have. The other
@@ -2681,15 +2732,17 @@ at startup, not in the middle of a failover.
   again.
 - The library reloads `models.json` itself when its modification time changes.
 - On `get_ai_embedding_client()`, `get_ai_images_client()`,
-  `get_ai_video_client()`, and `get_ai_speech_to_speech_client()`, the
+  `get_ai_video_client()`, `get_ai_speech_to_speech_client()`, and
+  `get_ai_voice_client()` on the `openai` engine, the
   factory checks the configured model the same way, with the probe of the
   same provider (OpenAI, Gemini, or Bedrock, which also serves Titan, Nova
   Canvas, Nova Reel, and Nova Sonic). That model is the only one the
   client has, so a missing model raises `ValueError` naming the setting
   (`embeddings.model`, `images.model`, `videos.model`,
-  `speech_to_speech.model`) and an unreachable one raises
+  `speech_to_speech.model`, `voice.model`) and an unreachable one raises
   `AiModelUnreachableError`, in every mode but `off`. Voyage embeddings,
-  an engine's default model (no model set), and voice are not probed.
+  an engine's default model (no model set), the other voice engines, and a
+  voice client given its own `base_url` are not probed.
 
 ### What it does
 
@@ -2844,7 +2897,7 @@ the value may also be inline JSON).
 
 ```json
 {
-  "allow": ["claude:*", "google-gemini:*", "openai-decisions:*"],
+  "allow": ["claude:*", "google-gemini:*", "google:*", "openai-decisions:*"],
   "deny":  ["openai:gpt-4*", "bedrock"],
   "completions": {"engine": "google-gemini", "model": "gemini-2.5-flash", "thinking": "medium",
                   "fallbacks": ["claude:claude-sonnet-5"],
@@ -2857,7 +2910,7 @@ the value may also be inline JSON).
   "embeddings":  {"engine": "google-gemini", "model": "gemini-embedding-001"},
   "images":      {"engine": "google-gemini", "model": "gemini-nano-banana-2.1"},
   "videos":      {"engine": "google-gemini", "model": "veo-3.1-lite-generate-preview"},
-  "voice":       {"engine": "google", "tts_model": "gemini-3.8-flash-tts", "language": "en-US"}
+  "voice":       {"engine": "google", "model": "gemini-3.8-flash-tts", "language": "en-US"}
 }
 ```
 
@@ -2920,7 +2973,7 @@ fails its schema.
 `bedrock:*`. Deny wins over allow, and an empty allow list allows every
 model. The policy applies wherever a model enters: the completions LLM,
 each fallback candidate, each router tier candidate, the router's
-classifier, and the embeddings, image, and video selections.
+classifier, and the embeddings, image, video, and voice selections.
 
 - The factory prunes a denied fallback, tier, or classifier model the way
   it prunes a missing one (see Configured-model check) and warns
@@ -2961,7 +3014,7 @@ Every section of `models.json` is documented in
 | `embeddings` | `engine`, `model` (`gemini-embedding-2` enables multimodal embeddings), `dimensions` (`0` keeps the provider default) |
 | `images` | `engine`, `model` |
 | `videos` | `engine`, `model`, `output_dir`, `poll_interval_seconds`, `timeout_seconds`, `bedrock_output_s3_uri` (Nova Reel, unless a request names its own) |
-| `voice` | `engine`, `tts_model`, `language` |
+| `voice` | `engine`, `model` (see [Choosing the speech model](#choosing-the-speech-model)), `language`, `tts_model` (older, Google only; `model` wins) |
 | `geo_residency` | `US`, `USA`, or `United States` normalize to US routing where supported |
 | `providers` | Per-provider settings that are not secrets; see [Provider settings](#provider-settings) |
 | `middleware` | The PII redaction and observability middleware list; see [Middleware](#middleware) |
@@ -3354,6 +3407,7 @@ the sections the factory resolves:
 - `completions`: `engine`, `model`, `fallbacks`, `fallback_on`, `thinking`,
   `cooldown`, `require`
 - `router` and `classifier`
+- `voice`: `engine`, `model`
 - `allow`, `deny`, and `model_check`
 - the `config_version` and `service` labels
 
