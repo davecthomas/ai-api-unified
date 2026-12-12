@@ -1663,9 +1663,10 @@ extra installs the `websockets` package it needs.
   skip or change words. The library reads a text in pieces of up to 500
   characters. It compares the model's transcript and the length of the audio
   with the text, and reads a piece that differs again, up to five tries. It
-  accepts a one-word difference when the model repeats it or no try does better.
-  If every try is worse than that, the call raises `AiProviderRequestError`.
-  The retry policy `none` allows one try.
+  accepts a small difference when the model repeats it or no try does better:
+  one word, or up to a tenth of the words in a longer piece. It logs a warning
+  for each try that differs. If every try is worse than that, the call raises
+  `AiProviderRequestError`. The retry policy `none` allows one try.
 - **Formats.** The models return raw audio. WAV is the default format and
   needs nothing more. MP3, Opus, AAC, and FLAC need the `voice` extra and
   `ffmpeg`; without them `list_output_formats` holds only WAV.
