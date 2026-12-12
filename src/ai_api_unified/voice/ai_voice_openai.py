@@ -32,7 +32,12 @@ from ai_api_unified.speech_to_speech.ai_speech_to_speech_base import (
     AISpeechUsage,
     compute_speech_to_speech_cost,
 )
-from ai_api_unified.util._lazy_pydub import AudioSegment, get_CouldntDecodeError
+from ai_api_unified.ai_provider_exceptions import AiProviderDependencyUnavailableError
+from ai_api_unified.util._lazy_pydub import (
+    AudioSegment,
+    decode_audio,
+    get_CouldntDecodeError,
+)
 
 from .ai_voice_base import (
     AiApiObservedTtsResultModel,
@@ -908,12 +913,14 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
 
         # Load audio into a time-addressable segment
         try:
-            audio = AudioSegment.from_file(BytesIO(audio_bytes))
+            audio = decode_audio(audio_bytes)
         # get_CouldntDecodeError() is evaluated only while handling the
         # exception, so importing this module never pulls in pydub.
         except get_CouldntDecodeError() as exc:
             logger.error("Failed to decode audio: %s", describe_exception(exc))
             raise ValueError(f"Could not decode audio: {exc}") from exc
+        except AiProviderDependencyUnavailableError:
+            raise
         except Exception as exc:
             logger.error("Unexpected error loading audio: %s", describe_exception(exc))
             raise RuntimeError(f"Unexpected error loading audio: {exc}") from exc

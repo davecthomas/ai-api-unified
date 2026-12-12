@@ -25,6 +25,7 @@ from ai_api_unified import (
 )
 from ai_api_unified.ai_provider_exceptions import (
     AiFallbackReason,
+    AiProviderDependencyUnavailableError,
     AiProviderRequestError,
 )
 from ai_api_unified.voice import ai_speech_to_text as stt
@@ -303,3 +304,22 @@ def test_custom_reasons_can_stop_on_auth() -> None:
     assert stt.FROZENSET_DEFAULT_STT_FALLBACK_REASONS >= {
         AiFallbackReason.AUTH_REJECTED
     }
+
+
+@pytest.mark.parametrize(
+    ("str_module", "str_class"),
+    [
+        ("ai_api_unified.voice.ai_voice_google", "AIVoiceGoogle"),
+        ("ai_api_unified.voice.ai_voice_openai", "AIVoiceOpenAI"),
+    ],
+)
+def test_a_missing_audio_tool_moves_on_to_the_next_engine(
+    str_module: str, str_class: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("pydub")
+    cls_voice = getattr(pytest.importorskip(str_module), str_class)
+    # Neither ffmpeg nor ffprobe is found.
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(AiProviderDependencyUnavailableError, match="ffprobe") as raised:
+        cls_voice.speech_to_text(None, AUDIO)
+    assert stt._moves_on(raised.value, frozenset())
