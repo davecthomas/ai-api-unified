@@ -2203,10 +2203,14 @@ class AIFactory:
         str_engine: str,
         str_model: str,
         credentials: AICredentials | None = None,
+        base_url: str | None = None,
     ) -> None:
         """
-        Verifies the configured model of an embeddings, images, or videos
-        client, as the completions check verifies its primary.
+        Verifies the configured model of an embeddings, images, videos, or
+        voice client, as the completions check verifies its primary.
+
+        `base_url` is the address the client calls, so the provider's key
+        goes nowhere else; None lets the probe resolve its own.
 
         The probe is the completions engine's for the same provider (OpenAI,
         Gemini, Bedrock), memoized the same way. An engine without a probe
@@ -2245,7 +2249,9 @@ class AIFactory:
         # A per-call check probes with the caller's key and is memoized under
         # its credential_id.
         result: AiModelCheckResult = checker.check(
-            AIFallbackCandidate(engine=str_probe_engine, model=str_model),
+            AIFallbackCandidate(
+                engine=str_probe_engine, model=str_model, base_url=base_url
+            ),
             credentials,
         )
         str_setting: str = DICT_MODEL_SETTING_BY_CAPABILITY.get(
@@ -2924,8 +2930,8 @@ class AIFactory:
                 `list_models_capabilities`; falls back to `voice.model` when
                 the engine is the configured one, then the engine's default.
             config: Optional models document for this call alone. Its
-                allow/deny rules and model check apply; its `voice` section
-                is not read.
+                `voice` engine and model, allow/deny rules and model check
+                stand in for the process's.
             api_keys: Optional provider keys for this call alone; requires
                 `credential_id`. See ai_credentials.py.
             credential_id: Non-secret label for the keys.
@@ -2979,11 +2985,12 @@ class AIFactory:
         if retry_policy is not None:
             dict_provider_kwargs["retry_policy"] = retry_policy
         # Only a model the caller named: AIVoiceFactory reads the configured
-        # one itself, and reports a wrong one as a configuration error.
+        # one itself, and reports a wrong one as a configuration error. It
+        # reads this call's settings, so it builds the model checked above.
         if str_named_model:
             dict_provider_kwargs["model_name"] = str_named_model
         voice_client: AIVoiceBase = AIVoiceFactory.create(
-            str_voice_engine, **dict_provider_kwargs
+            str_voice_engine, env_settings=env_settings, **dict_provider_kwargs
         )
         if str_credential_id is not None:
             voice_client.credential_id = str_credential_id
@@ -3005,8 +3012,7 @@ class AIFactory:
                     str_reason,
                     str_voice_engine,
                 )
-        # The check asks the provider's own address, so it says nothing about
-        # a client sent to another one.
+        # An address passed to this call may be a server with no model catalog.
         if base_url is None:
             AIFactory._check_capability_model(
                 env_settings=env_settings,
@@ -3014,6 +3020,7 @@ class AIFactory:
                 str_engine=str_voice_engine,
                 str_model=str_model_name,
                 credentials=credentials,
+                base_url=getattr(voice_client, "base_url", None),
             )
         AIFactory._stamp_capability_identity(
             voice_client,

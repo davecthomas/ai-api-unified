@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 
@@ -45,7 +45,7 @@ class TestAiFactoryVoiceClient:
             )
 
         assert voice_client.engine == "openai"
-        mock_create.assert_called_once_with("openai")
+        mock_create.assert_called_once_with("openai", env_settings=ANY)
 
     def test_engine_falls_back_to_environment_configuration(self) -> None:
         """With no override the engine should come from AI_VOICE_ENGINE."""
@@ -64,7 +64,9 @@ class TestAiFactoryVoiceClient:
             ) as mock_create:
                 AIFactory.get_ai_voice_client()
 
-        mock_create.assert_called_once_with("elevenlabs")
+        mock_create.assert_called_once_with(
+            "elevenlabs", env_settings=mock_env_settings
+        )
 
     def test_unconfigured_engine_raises_value_error(self) -> None:
         """An unset AI_VOICE_ENGINE should raise the shared required-engine error."""
@@ -109,6 +111,7 @@ class TestAiFactoryVoiceClient:
 
         mock_create.assert_called_once_with(
             "openai",
+            env_settings=ANY,
             base_url="https://gateway.invalid/v1",
             retry_policy="none",
         )

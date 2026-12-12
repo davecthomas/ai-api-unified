@@ -97,6 +97,7 @@ def settings(speech: _Speech, probes: Any) -> Iterator[dict[str, Any]]:
         key, default
     )
     env.get_models_config.side_effect = lambda: dict_settings["config"]
+    env.get_geo_residency.side_effect = lambda: dict_settings.get("geo")
     sdk = SimpleNamespace(audio=SimpleNamespace(speech=speech))
     with (
         patch("ai_api_unified.ai_factory.EnvSettings", return_value=env),
@@ -285,11 +286,81 @@ class TestModelCheck:
     ) -> None:
         settings["AI_MODEL_CHECK"] = "prune"
         AIFactory.get_ai_voice_client()
-        # The check would ask api.openai.com, which is not where this goes.
+        # A server named on the call may have no model catalog to ask.
         AIFactory.get_ai_voice_client(
             model_name="tts-1", base_url="https://gateway.invalid/v1"
         )
         assert probes == []
+
+    @pytest.mark.parametrize(
+        "dict_address, str_expected",
+        [
+            ({}, "https://api.openai.com/v1"),
+            ({"OPENAI_BASE_URL": "https://old.invalid/v1"}, "https://old.invalid/v1"),
+            (
+                {"OPENAI_BASE_URL_OVERRIDE": "https://new.invalid/v1"},
+                "https://new.invalid/v1",
+            ),
+            ({"geo": "US"}, "https://us.api.openai.com/v1"),
+        ],
+    )
+    def test_the_check_asks_the_address_the_client_calls(
+        self,
+        settings: dict[str, Any],
+        dict_address: dict[str, str],
+        str_expected: str,
+    ) -> None:
+        settings.update(dict_address, AI_MODEL_CHECK="prune")
+        list_asked: list[str | None] = []
+
+        def _probe(model: str, base_url: str | None) -> Any:
+            list_asked.append(base_url)
+            return S.AVAILABLE, "ok"
+
+        AiModelChecker.register_probe("openai", _probe)
+        client = AIFactory.get_ai_voice_client(model_name="tts-1")
+        assert list_asked == [client.base_url] == [str_expected]
+
+
+class TestADocumentForOneCall:
+    """A models document passed on the call decides what is checked and built."""
+
+    @pytest.fixture()
+    def process_document(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pytest.importorskip("openai")
+        for str_name in ("AI_VOICE_ENGINE", "AI_VOICE_MODEL_NAME"):
+            monkeypatch.delenv(str_name, raising=False)
+        monkeypatch.setenv("OPENAI_API_KEY", "test-openai-api-key")
+        monkeypatch.setenv(
+            "AI_MODELS_CONFIG",
+            '{"voice": {"engine": "openai", "model": "tts-1-hd"},'
+            ' "model_check": {"mode": "off"}}',
+        )
+
+    @staticmethod
+    def _build(**kwargs: Any) -> Any:
+        dict_document: dict[str, Any] = {"model_check": {"mode": "off"}, **kwargs}
+        return AIFactory.get_ai_voice_client(config=dict_document)
+
+    def test_its_model_is_built(self, process_document: None) -> None:
+        client = self._build(
+            voice={"engine": "openai", "model": "tts-1"}, deny=["openai:tts-1-hd"]
+        )
+        assert client.model_name == "tts-1"
+
+    def test_the_process_model_never_completes_it(
+        self, process_document: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(
+            "AI_MODELS_CONFIG", '{"voice": {"engine": "openai", "model": "tts-1"}}'
+        )
+        assert self._build(voice={"engine": "openai"}).model_name == "tts-1-hd"
+
+    def test_its_bad_model_is_a_configuration_error(
+        self, process_document: None
+    ) -> None:
+        with pytest.raises(AiProviderConfigurationValueError, match="tts-9"):
+            self._build(voice={"engine": "openai", "model": "tts-9"})
 
 
 class TestOpenAiModelDifferences:

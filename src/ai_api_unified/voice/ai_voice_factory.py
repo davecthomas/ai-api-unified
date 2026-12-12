@@ -89,6 +89,7 @@ class AIVoiceFactory:
         voice_engine: str | None = None,
         *,
         model_name: str | None = None,
+        env_settings: EnvSettings | None = None,
         **kwargs: Any,
     ) -> AIVoiceBase:
         """
@@ -99,6 +100,9 @@ class AIVoiceFactory:
             model_name: Optional speech model, one of the engine's
                 `list_models_capabilities`; falls back to `voice.model` when
                 the engine is the configured one, then the engine's default.
+            env_settings: Where `voice.engine` and `voice.model` are read;
+                defaults to the process settings. AIFactory passes the
+                call's own when the call carries a models document.
             **kwargs: Provider-specific constructor arguments such as base_url
                 and retry_policy, forwarded to the resolved voice provider.
 
@@ -115,7 +119,8 @@ class AIVoiceFactory:
             AiProviderDependencyUnavailableError: The engine's extra is not
                 installed.
         """
-        env_settings: EnvSettings = EnvSettings()
+        if env_settings is None:
+            env_settings = EnvSettings()
         str_engine: str
         if voice_engine is not None and voice_engine.strip():
             str_engine = voice_engine.strip().lower()
