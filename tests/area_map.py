@@ -101,6 +101,19 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "engine_gemini",
         "engine_bedrock",
     ),
+    "test_engine_override_default_model.py": (
+        "core",
+        "completions",
+        "embeddings",
+        "videos",
+        "classification",
+        "speech_to_speech",
+    ),
+    "test_claude_output_schema.py": (
+        "completions",
+        "engine_anthropic",
+        "engine_bedrock",
+    ),
     "test_configured_model_check.py": ("core", "completions"),
     "test_configured_models_nonmock.py": (
         "core",

@@ -27,6 +27,7 @@ from ai_api_unified.ai_provider_exceptions import (
     AiProviderCapabilityUnsupportedError,
     AiProviderRequestError,
 )
+from ai_api_unified.util.claude_output_schema import build_claude_output_schema
 
 WEATHER_TOOL = AITool(
     name="get_weather",
@@ -913,9 +914,10 @@ class TestBedrockConversation:
         kwargs = claude_client.client.converse.call_args.kwargs
         text_format = kwargs["outputConfig"]["textFormat"]
         assert text_format["type"] == "json_schema"
-        # Converse takes the schema as a JSON string, not a dict.
+        # Converse takes the schema as a JSON string, not a dict, and Claude
+        # requires every object closed.
         assert json.loads(text_format["structure"]["jsonSchema"]["schema"]) == (
-            GRAPH_SCHEMA
+            build_claude_output_schema(GRAPH_SCHEMA)
         )
 
     def test_per_call_timeout_uses_a_client_with_that_read_timeout(self):

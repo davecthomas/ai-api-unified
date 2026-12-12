@@ -72,8 +72,9 @@ class AiStructuredOutputClassifier(AIBaseClassifier):
     Classifies through a completions engine's structured output.
 
     Args:
-        model: Model for the completions engine; blank means that engine's
-            COMPLETIONS_MODEL_NAME, then its default.
+        model: Model for the completions engine; blank means
+            COMPLETIONS_MODEL_NAME when it is this engine's, else the
+            engine's default.
         engine: Completions engine token the registry maps this classifier
             to (openai, claude, google-gemini, ...). Required unless a
             completions_client is given.

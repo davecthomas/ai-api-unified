@@ -187,6 +187,9 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
     and schema-based generation.
     """
 
+    # The class attribute is how AIFactory reads an engine's default model.
+    DEFAULT_COMPLETIONS_MODEL: ClassVar[str] = DEFAULT_COMPLETIONS_MODEL
+
     def __init__(
         self,
         model: str = "",
@@ -233,7 +236,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
 
         # Set model with fallbacks
         self.completions_model: str = model or self.env.get_setting(
-            "COMPLETIONS_MODEL_NAME", DEFAULT_COMPLETIONS_MODEL
+            "COMPLETIONS_MODEL_NAME", self.DEFAULT_COMPLETIONS_MODEL
         )
 
         # Apply lifecycle policy on the requested model before any fallback so a

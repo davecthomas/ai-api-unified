@@ -19,7 +19,6 @@ tool choice). Token counting uses the provider-side
 from __future__ import annotations
 
 import base64
-import copy
 import json
 import logging
 import urllib.parse
@@ -74,6 +73,7 @@ from ..ai_provider_exceptions import (
     classify_fallback_reason_by_status,
     classify_transport_fallback_reason,
 )
+from ..util.claude_output_schema import build_claude_output_schema
 from ..util.sdk_http import TUPLE_HTTP_TIMEOUT_ERRORS, TUPLE_HTTP_TRANSPORT_ERRORS
 from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
@@ -708,50 +708,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     ) -> dict[str, Any]:
         """
         Build a Messages API output_config JSON schema from a Pydantic model.
-
-        The structured-output format requires additionalProperties to be false
-        on every object node; Pydantic does not emit that, so this walks the
-        generated schema and sets it. The walk recurses only through known
-        schema-bearing keywords so property names like "properties" or
-        "additionalProperties" on caller models are never mistaken for schema
-        nodes.
         """
-        dict_schema: dict[str, Any] = copy.deepcopy(response_model.model_json_schema())
-        AiAnthropicCompletions._close_schema_objects(dict_schema)
-        return dict_schema
-
-    @staticmethod
-    def _close_schema_objects(dict_schema: dict[str, Any]) -> dict[str, Any]:
-        """
-        Sets additionalProperties: false on every object node of one JSON schema.
-
-        Mutates and returns the supplied schema. Applied to both pydantic-derived
-        and caller-supplied raw schemas; compliant schemas pass through unchanged.
-        """
-
-        def _close_objects(node: Any) -> None:
-            if not isinstance(node, dict):
-                return
-            if node.get("type") == "object":
-                node.setdefault("additionalProperties", False)
-            # Recurse only through schema-bearing keywords; "properties" and
-            # "$defs" values are name->schema mappings, the rest are schemas
-            # or schema lists.
-            for mapping_key in ("properties", "$defs", "patternProperties"):
-                mapping = node.get(mapping_key)
-                if isinstance(mapping, dict):
-                    for child_schema in mapping.values():
-                        _close_objects(child_schema)
-            for schema_key in ("items", "additionalProperties", "not"):
-                _close_objects(node.get(schema_key))
-            for list_key in ("anyOf", "allOf", "oneOf", "prefixItems"):
-                list_schemas = node.get(list_key)
-                if isinstance(list_schemas, list):
-                    for child_schema in list_schemas:
-                        _close_objects(child_schema)
-
-        _close_objects(dict_schema)
-        return dict_schema
+        # Normal return with the schema in the form Claude accepts.
+        return build_claude_output_schema(response_model.model_json_schema())
 
     # ── Shared helpers for conversation, structured output, and async ───────
     # provider_options splitting (reserved "retry_policy" key) lives on
@@ -1936,9 +1895,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             None,
             AICompletionsPromptParamsBase.DEFAULT_STRICT_SCHEMA_SYSTEM_PROMPT,
         )
-        dict_schema: dict[str, Any] = self._close_schema_objects(
-            copy.deepcopy(response_schema)
-        )
+        dict_schema: dict[str, Any] = build_claude_output_schema(response_schema)
         dict_request_kwargs: dict[str, Any] = {
             "model": self.completions_model,
             "max_tokens": max_response_tokens,

@@ -154,6 +154,11 @@ CLASSIFIER_MODEL_NAME_KEY: str = "CLASSIFIER_MODEL_NAME"
 # Classification engine used when CLASSIFIER_ENGINE is unset and an OpenAI
 # key is present: the native Decisions API.
 DEFAULT_CLASSIFIER_ENGINE_WITH_OPENAI_KEY: str = "openai-decisions"
+# Engines that serve only their own models, so a model configured for another
+# engine of the same provider never applies to them.
+FROZENSET_OWN_MODEL_ENGINES: frozenset[str] = frozenset(
+    {"openai-decisions", "google-gemini-decisions"}
+)
 OPENAI_API_KEY_SETTING: str = "OPENAI_API_KEY"
 IMAGE_MODEL_NAME_KEY: str = "IMAGE_MODEL_NAME"
 IMAGE_ENGINE_KEY: str = "IMAGE_ENGINE"
@@ -448,6 +453,73 @@ class AIFactory:
         return str_engine_normalized
 
     @staticmethod
+    def _engines_share_models(str_engine: str, str_other_engine: str) -> bool:
+        """
+        Whether two engines of one capability take the same model ids.
+
+        Engines of one provider do: `openai` and `openai-responses`, or the
+        Bedrock tokens. The decision engines take only their own models.
+        """
+        if str_engine == str_other_engine:
+            # Early return: the same engine.
+            return True
+        if FROZENSET_OWN_MODEL_ENGINES & {str_engine, str_other_engine}:
+            # Early return: one of them serves only its own models.
+            return False
+        str_provider: str | None = credential_provider_for_engine(str_engine)
+        # Normal return: one provider behind both tokens.
+        return (
+            str_provider is not None
+            and str_provider == credential_provider_for_engine(str_other_engine)
+        )
+
+    @staticmethod
+    def _configured_model(
+        *,
+        env_settings: EnvSettings,
+        str_engine: str,
+        str_engine_key: str,
+        str_model_key: str,
+    ) -> str:
+        """
+        The configured model for one capability, when it is a model for the
+        engine the call resolved to.
+
+        A configured model belongs to the configured engine. A call that
+        overrides the engine and names no model gets a blank here, so the
+        engine's own default applies. With no engine configured, the model
+        goes to whichever engine the call names.
+
+        Args:
+            env_settings: Settings accessor for the call.
+            str_engine: The engine the call resolved to, normalized.
+            str_engine_key: Settings key of the capability's engine.
+            str_model_key: Settings key of the capability's model.
+
+        Returns:
+            The configured model, or "" for the engine's default.
+        """
+        str_model: str = str(env_settings.get_setting(str_model_key, "") or "").strip()
+        str_configured_engine: str = (
+            str(env_settings.get_setting(str_engine_key, "") or "").strip().lower()
+        )
+        if (
+            str_model
+            and str_configured_engine
+            and not AIFactory._engines_share_models(str_engine, str_configured_engine)
+        ):
+            _LOGGER.debug(
+                "%s names a model for %s; engine %s uses its own default model.",
+                DICT_SETTING_FIELD_NAMES.get(str_model_key, str_model_key),
+                str_configured_engine,
+                str_engine,
+            )
+            # Early return: the configured model is another engine's.
+            return ""
+        # Normal return with the configured model, or blank when unset.
+        return str_model
+
+    @staticmethod
     def _lookup_provider_spec(str_capability: str, str_engine: str) -> AiProviderSpec:
         """
         The registry entry for a capability and engine; a miss raises the
@@ -543,7 +615,9 @@ class AIFactory:
         turns the chain off even when the setting is present.
 
         Args:
-            model_name: Optional model override; falls back to environment config.
+            model_name: Optional model override; falls back to the configured
+                model, or to the engine's default when the engine argument
+                names another engine than the configured one.
             completions_engine: Optional engine override; falls back to environment config.
             base_url: Optional API base-URL override for the primary.
             fallbacks: Optional ordered candidates, as AIFallbackCandidate or
@@ -622,7 +696,12 @@ class AIFactory:
 
         str_model_name: str
         if model_name is None:
-            str_model_name = env_settings.get_setting(COMPLETIONS_MODEL_NAME_KEY, "")
+            str_model_name = AIFactory._configured_model(
+                env_settings=env_settings,
+                str_engine=str_engine,
+                str_engine_key=COMPLETIONS_ENGINE_KEY,
+                str_model_key=COMPLETIONS_MODEL_NAME_KEY,
+            )
         else:
             str_model_name = model_name
 
@@ -767,6 +846,7 @@ class AIFactory:
                 candidate.engine,
                 candidate.model,
                 candidate.base_url,
+                env_settings=env_settings,
                 **AIFactory._credential_kwargs(
                     credentials,
                     candidate.engine,
@@ -774,6 +854,13 @@ class AIFactory:
                     str_credential_id,
                 ),
             )
+            if not candidate.model:
+                AIFactory._require_default_allowed(
+                    client,
+                    policy=policy,
+                    str_engine=candidate.engine,
+                    str_what="completions model",
+                )
             if level_thinking is not None:
                 client.thinking_level = level_thinking
             _stamp_identity(client)
@@ -975,6 +1062,24 @@ class AIFactory:
             model=str_model,
             reason=str_reason,
         )
+
+    @staticmethod
+    def _require_default_allowed(
+        client: Any, *, policy: AIModelPolicy, str_engine: str, str_what: str
+    ) -> None:
+        """
+        Applies the policy to the model a client built without one resolved
+        to, so a pattern that denies a model by name also holds when that
+        model is the engine's default.
+
+        Raises:
+            AiModelDeniedError: The policy denies the resolved model.
+        """
+        object_model: object = getattr(client, "model_name", None)
+        if isinstance(object_model, str) and object_model:
+            AIFactory._require_allowed(policy, str_engine, object_model, str_what)
+        # Normal return: permitted, or a client that names no model.
+        return None
 
     @staticmethod
     def _log_denied(
@@ -1316,12 +1421,14 @@ class AIFactory:
                 else ""
             )
         if not str_model:
-            # get_ai_classifier_client reads CLASSIFIER_MODEL_NAME whenever no
-            # model is passed, whichever way the engine was named.
+            # As get_ai_classifier_client resolves it when no model is passed.
             str_model = (
-                str(
-                    env_settings.get_setting(CLASSIFIER_MODEL_NAME_KEY, "") or ""
-                ).strip()
+                AIFactory._configured_model(
+                    env_settings=env_settings,
+                    str_engine=str_engine,
+                    str_engine_key=CLASSIFIER_ENGINE_KEY,
+                    str_model_key=CLASSIFIER_MODEL_NAME_KEY,
+                )
                 or None
             )
         if not str_engine or str_engine == "none":
@@ -1824,6 +1931,39 @@ class AIFactory:
         return dict_kwargs
 
     @staticmethod
+    def _default_completions_model(
+        env_settings: EnvSettings,
+        str_engine: str,
+        class_client: type[AIBaseCompletions],
+    ) -> str:
+        """
+        The model for a completions client built without one: the configured
+        model when it is this engine's, else the class default.
+
+        The default is passed to the constructor by name. Given a blank, the
+        constructor reads COMPLETIONS_MODEL_NAME itself, which may name
+        another engine's model.
+
+        Raises:
+            AiProviderConfigurationError: The configured model is another
+                engine's and this engine has no default model.
+        """
+        str_model: str = AIFactory._configured_model(
+            env_settings=env_settings,
+            str_engine=str_engine,
+            str_engine_key=COMPLETIONS_ENGINE_KEY,
+            str_model_key=COMPLETIONS_MODEL_NAME_KEY,
+        ) or str(getattr(class_client, "DEFAULT_COMPLETIONS_MODEL", "") or "")
+        if not str_model and env_settings.get_setting(COMPLETIONS_MODEL_NAME_KEY, ""):
+            raise AiProviderConfigurationError(
+                f"Engine {str_engine!r} needs a model: it has no default, and the "
+                "configured completions.model belongs to another engine. Pass "
+                "model_name."
+            )
+        # Normal return; blank only when nothing is configured either.
+        return str_model
+
+    @staticmethod
     def _build_completions_client(
         str_engine: str,
         str_model_name: str,
@@ -1832,13 +1972,15 @@ class AIFactory:
         api_key: str | None = None,
         aws_credentials: AIAwsCredentials | None = None,
         credential_id: str | None = None,
+        env_settings: EnvSettings | None = None,
     ) -> AIBaseCompletions:
         """
         Builds one completions engine client.
 
         Args:
             str_engine: Normalized engine token.
-            str_model_name: Model name; blank means the engine default.
+            str_model_name: Model name; blank means the configured model when
+                it is this engine's, else the engine default.
             base_url: Optional API base-URL override.
             api_key: Optional per-call provider key; the engine then reads
                 no key from the settings.
@@ -1846,9 +1988,14 @@ class AIFactory:
                 engine, in place of the AWS credential chain.
             credential_id: Non-secret label of the per-call credentials,
                 recorded on the client.
+            env_settings: Settings for the call; the process's when omitted.
 
         Returns:
             Concrete AIBaseCompletions implementation for the engine.
+
+        Raises:
+            AiProviderConfigurationError: No model was named, the configured
+                one is another engine's, and this engine has no default.
         """
         try:
             # Resolve provider metadata first so engine-to-module mapping is centralized
@@ -1863,6 +2010,12 @@ class AIFactory:
                 ai_provider_spec,
                 AIBaseCompletions,
             )
+            if not str_model_name:
+                str_model_name = AIFactory._default_completions_model(
+                    env_settings if env_settings is not None else EnvSettings(),
+                    str_engine,
+                    class_completions_client,
+                )
             # Instantiate the resolved class only after lazy-load validation succeeds.
             dict_client_kwargs: dict[str, Any] = {"model": str_model_name}
             if base_url is not None:
@@ -1990,11 +2143,19 @@ class AIFactory:
     ) -> None:
         """
         Checks a freshly built embeddings, images, or videos client's model
-        with the call's credentials, stamps the configuration identity on it,
+        against the policy when the call named none, and with the call's
+        credentials, stamps the configuration identity on it,
         and records the credential_id that keeps its cache entries apart.
         """
         if str_credential_id is not None:
             client.credential_id = str_credential_id
+        if not str_model:
+            AIFactory._require_default_allowed(
+                client,
+                policy=AIFactory._model_policy(env_settings),
+                str_engine=str_engine,
+                str_what=f"{str_capability} model",
+            )
         AIFactory._check_capability_model(
             env_settings=env_settings,
             str_capability=str_capability,
@@ -2137,7 +2298,9 @@ class AIFactory:
 
         Args:
             embedding_engine: Optional engine override; falls back to environment config.
-            model_name: Optional model override; falls back to environment config.
+            model_name: Optional model override; falls back to the configured
+                model, or to the engine's default when the engine argument
+                names another engine than the configured one.
             config: Optional models document for this call alone, as on
                 get_ai_completions_client.
             api_keys: Optional provider keys for this call alone; requires
@@ -2160,8 +2323,13 @@ class AIFactory:
         )
 
         str_model_name: str
-        if model_name is None:
-            str_model_name = env_settings.get_setting(EMBEDDING_MODEL_NAME_KEY, "")
+        if not model_name:
+            str_model_name = AIFactory._configured_model(
+                env_settings=env_settings,
+                str_engine=str_engine,
+                str_engine_key=EMBEDDING_ENGINE_KEY,
+                str_model_key=EMBEDDING_MODEL_NAME_KEY,
+            )
         else:
             str_model_name = model_name
 
@@ -2195,7 +2363,10 @@ class AIFactory:
             )
             # Instantiate the resolved class only after lazy-load validation succeeds.
             embeddings_client: AIBaseEmbeddings = class_embeddings_client(
-                model=str_model_name,
+                # The default by name: given a blank, some engines read
+                # EMBEDDING_MODEL_NAME, which may be another engine's model.
+                model=str_model_name
+                or getattr(class_embeddings_client, "DEFAULT_EMBEDDING_MODEL", ""),
                 dimensions=int_dimensions,
                 **AIFactory._key_kwargs(
                     credentials, str_engine, AI_PROVIDER_CAPABILITY_EMBEDDINGS
@@ -2303,7 +2474,8 @@ class AIFactory:
                 after a completions engine (openai, claude, google-gemini, ...)
                 classify through that engine's structured output.
             model_name: Model override; defaults to CLASSIFIER_MODEL_NAME, then
-                COMPLETIONS_MODEL_NAME, then the engine's own default.
+                COMPLETIONS_MODEL_NAME, then the engine's own default. A
+                configured model is used only with its configured engine.
             base_url: Optional API base-URL override for engines that accept one.
             config: Optional models document for this call alone; its
                 `classifier` section stands in for the process's. See
@@ -2356,7 +2528,12 @@ class AIFactory:
         str_model_name: str = (
             model_name
             if model_name is not None
-            else str(env_settings.get_setting(CLASSIFIER_MODEL_NAME_KEY, "") or "")
+            else AIFactory._configured_model(
+                env_settings=env_settings,
+                str_engine=str_engine,
+                str_engine_key=CLASSIFIER_ENGINE_KEY,
+                str_model_key=CLASSIFIER_MODEL_NAME_KEY,
+            )
         )
         # Resolved before the build so a missing key reads as what it is:
         # `api_key`, or `aws_credentials` for a Bedrock engine.
@@ -2518,7 +2695,9 @@ class AIFactory:
         Instantiates the configured video-generation client.
 
         Args:
-            model_name: Optional model override; falls back to environment config.
+            model_name: Optional model override; falls back to the configured
+                model, or to the engine's default when the engine argument
+                names another engine than the configured one.
             video_engine: Optional engine override; falls back to environment config.
             config: Optional models document for this call alone.
             api_keys: Optional provider keys for this call alone; requires
@@ -2538,15 +2717,16 @@ class AIFactory:
         )
 
         str_model_name: str | None
-        if model_name is None:
-            raw_model_name: str | None = env_settings.get_setting(
-                VIDEO_MODEL_NAME_KEY,
-                None,
+        if not model_name:
+            str_model_name = (
+                AIFactory._configured_model(
+                    env_settings=env_settings,
+                    str_engine=str_video_engine,
+                    str_engine_key=VIDEO_ENGINE_KEY,
+                    str_model_key=VIDEO_MODEL_NAME_KEY,
+                )
+                or None
             )
-            if raw_model_name is None or raw_model_name.strip() == "":
-                str_model_name = None
-            else:
-                str_model_name = raw_model_name
         else:
             str_model_name = model_name
         AIFactory._require_allowed(
@@ -2565,7 +2745,10 @@ class AIFactory:
                 AIBaseVideos,
             )
             video_client: AIBaseVideos = class_ai_video_client(
-                model=str_model_name,
+                # The default by name: given None, the engines read
+                # VIDEO_MODEL_NAME, which may be another engine's model.
+                model=str_model_name
+                or getattr(class_ai_video_client, "DEFAULT_VIDEO_MODEL", None),
                 **AIFactory._key_kwargs(
                     credentials, str_video_engine, AI_PROVIDER_CAPABILITY_VIDEOS
                 ),
@@ -2606,7 +2789,8 @@ class AIFactory:
 
         Args:
             model_name: Optional model override; falls back to
-                `speech_to_speech.model` (SPEECH_TO_SPEECH_MODEL_NAME), then
+                `speech_to_speech.model` (SPEECH_TO_SPEECH_MODEL_NAME) when
+                `speech_to_speech_engine` does not name another engine, then
                 the engine's default model.
             speech_to_speech_engine: Optional engine override; falls back to
                 `speech_to_speech.engine` (SPEECH_TO_SPEECH_ENGINE):
@@ -2636,11 +2820,15 @@ class AIFactory:
         )
         str_model_name: str | None = model_name
         if str_model_name is None:
-            raw_model_name: str | None = env_settings.get_setting(
-                SPEECH_TO_SPEECH_MODEL_NAME_KEY, None
+            str_model_name = (
+                AIFactory._configured_model(
+                    env_settings=env_settings,
+                    str_engine=str_engine,
+                    str_engine_key=SPEECH_TO_SPEECH_ENGINE_KEY,
+                    str_model_key=SPEECH_TO_SPEECH_MODEL_NAME_KEY,
+                )
+                or None
             )
-            if raw_model_name is not None and raw_model_name.strip():
-                str_model_name = raw_model_name.strip()
         AIFactory._require_allowed(
             AIFactory._model_policy(env_settings),
             str_engine,

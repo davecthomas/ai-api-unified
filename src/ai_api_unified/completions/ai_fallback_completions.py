@@ -216,7 +216,9 @@ class AIFallbackCandidate(BaseModel):
 
     Attributes:
         engine: Completions engine token, as the factory accepts it.
-        model: Model name for that engine; blank means the engine default.
+        model: Model name for that engine; blank means the configured
+            completions model when it is this engine's, else the engine
+            default.
         base_url: Optional API base-URL override for engines that accept one.
     """
 
