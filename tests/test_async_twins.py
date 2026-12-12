@@ -173,6 +173,8 @@ class TestThreadedTwins:
         voice = _concrete(AIVoiceBase)
         with patch.object(AIVoiceBase, "text_to_voice") as target:
             seen = self._runs_off_the_loop(voice.atext_to_voice("hello"), target)
-        assert seen["args"][0] == "hello"
+        # By keyword: every engine's text_to_voice is keyword-only.
+        assert seen["args"] == ()
+        assert seen["kwargs"]["text_to_convert"] == "hello"
         with patch.object(AIVoiceBase, "speech_to_text") as target:
             self._runs_off_the_loop(voice.aspeech_to_text(b"x"), target)

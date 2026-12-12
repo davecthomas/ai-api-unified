@@ -50,7 +50,9 @@ class TestAiFactoryVoiceClient:
     def test_engine_falls_back_to_environment_configuration(self) -> None:
         """With no override the engine should come from AI_VOICE_ENGINE."""
         mock_env_settings: Mock = Mock()
-        mock_env_settings.get_setting.return_value = "elevenlabs"
+        mock_env_settings.get_setting.side_effect = lambda key, default=None: {
+            "AI_VOICE_ENGINE": "elevenlabs"
+        }.get(key, default)
 
         with patch(
             "ai_api_unified.ai_factory.EnvSettings", return_value=mock_env_settings
@@ -183,7 +185,9 @@ class TestAiFactoryVoiceClient:
     def test_voice_factory_create_remains_callable_without_arguments(self) -> None:
         """The pre-existing no-argument AIVoiceFactory.create contract must still hold."""
         mock_env_settings: Mock = Mock()
-        mock_env_settings.get_setting.return_value = "google"
+        mock_env_settings.get_setting.side_effect = lambda key, default=None: {
+            "AI_VOICE_ENGINE": "google"
+        }.get(key, default)
 
         with patch(
             "ai_api_unified.voice.ai_voice_factory.EnvSettings",

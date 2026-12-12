@@ -18,7 +18,10 @@ from time import sleep
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
-from ai_api_unified.ai_provider_exceptions import AiProviderRequestError
+from ai_api_unified.ai_provider_exceptions import (
+    AiProviderConfigurationError,
+    AiProviderRequestError,
+)
 from ai_api_unified.middleware.observability import (
     AiApiObservabilityMiddleware,
     get_observability_middleware,
@@ -35,6 +38,7 @@ from ai_api_unified.middleware.observability_runtime import (
     reset_observability_context,
     resolve_originating_caller,
 )
+from ai_api_unified.pricing.pricing_registry import enforce_model_lifecycle
 from ai_api_unified.util._lazy_pydub import AudioSegment, play
 
 from .audio_models import AudioFormat
@@ -126,10 +130,14 @@ class AIVoiceCapabilities(BaseModel):
         description="Vendor-provided audio profiles (e.g. telephone vs headphone).",
     )
     min_speaking_rate: float | None = Field(
-        default=None, description="Lowest speaking‑rate multiplier supported."
+        default=None,
+        description="Lowest speaking‑rate multiplier supported; None when the "
+        "model ignores the rate.",
     )
     max_speaking_rate: float | None = Field(
-        default=None, description="Highest speaking‑rate multiplier supported."
+        default=None,
+        description="Highest speaking‑rate multiplier supported; None when the "
+        "model ignores the rate.",
     )
 
 
@@ -655,6 +663,55 @@ class AIVoiceBase(BaseModel, ABC):
         # This should ideally never be reached if initialization is correct.
         raise RuntimeError("No default model was flagged in the capabilities list.")
 
+    @property
+    def model_name(self) -> str:
+        """The speech model this client uses, or "" when it names none."""
+        # Normal return with the selected model's name.
+        return self._resolve_observability_model_name() or ""
+
+    def _select_model(self, model_name: str | None) -> AIVoiceModelBase:
+        """
+        The speech model a client is built with. A deprecated one logs its
+        shutdown date.
+
+        Args:
+            model_name: A name from `list_models_capabilities`, or blank for
+                the engine's default.
+
+        Returns:
+            The entry for that model.
+
+        Raises:
+            AiProviderConfigurationError: The engine has no such model, or
+                the model is retired.
+        """
+        str_model_name: str = (model_name or "").strip()
+        model: AIVoiceModelBase | None = (
+            next(
+                (
+                    entry
+                    for entry in self.list_models_capabilities or []
+                    if entry.name == str_model_name
+                ),
+                None,
+            )
+            if str_model_name
+            else self.get_default_model()
+        )
+        if model is None:
+            str_known: str = ", ".join(
+                entry.name for entry in self.list_models_capabilities or []
+            )
+            raise AiProviderConfigurationError(
+                f"Voice engine {self.engine!r} has no speech model "
+                f"{str_model_name!r}. Its models: {str_known}."
+            )
+        enforce_model_lifecycle(
+            self._resolve_observability_provider_vendor(), model.name
+        )
+        # Normal return with the model's entry.
+        return model
+
     def get_voices_by_locale(self, locale: str) -> list[AIVoiceSelectionBase]:
         """
         Retrieve voices whose locale matches the provided locale string.
@@ -742,14 +799,15 @@ class AIVoiceBase(BaseModel, ABC):
         use_ssml: bool = False,
     ) -> bytes:
         """Async twin of text_to_voice; runs on a worker thread."""
-        # Normal return with the audio.
+        # Normal return with the audio. The arguments go by keyword: every
+        # engine's text_to_voice is keyword-only.
         return await asyncio.to_thread(
             self.text_to_voice,
-            text_to_convert,
-            voice,
-            audio_format,
-            speaking_rate,
-            use_ssml,
+            text_to_convert=text_to_convert,
+            voice=voice,
+            audio_format=audio_format,
+            speaking_rate=speaking_rate,
+            use_ssml=use_ssml,
         )
 
     async def astream_audio(

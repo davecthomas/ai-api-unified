@@ -30,7 +30,9 @@ class TestAiVoiceFactoryProviderLoading:
         """Voice factory should resolve spec and instantiate voice class for selected engine."""
         mock_ai_provider_spec: Mock = Mock()
         mock_env_settings: Mock = Mock()
-        mock_env_settings.get_setting.return_value = "google"
+        mock_env_settings.get_setting.side_effect = lambda key, default=None: {
+            "AI_VOICE_ENGINE": "google"
+        }.get(key, default)
 
         with patch(
             "ai_api_unified.voice.ai_voice_factory.EnvSettings",
@@ -77,7 +79,9 @@ class TestAiVoiceFactoryProviderLoading:
         """Dependency unavailable errors should propagate unchanged from loader."""
         mock_ai_provider_spec: Mock = Mock()
         mock_env_settings: Mock = Mock()
-        mock_env_settings.get_setting.return_value = "google"
+        mock_env_settings.get_setting.side_effect = lambda key, default=None: {
+            "AI_VOICE_ENGINE": "google"
+        }.get(key, default)
 
         with patch(
             "ai_api_unified.voice.ai_voice_factory.EnvSettings",

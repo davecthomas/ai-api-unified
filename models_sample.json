@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/davecthomas/ai-api-unified/main/src/ai_api_unified/schemas/models.schema.json",
   "config_version": "2026-10-16",
   "service": "my-service",
-  "allow": ["claude:*", "google-gemini:*", "openai:*", "openai-decisions:*"],
+  "allow": ["claude:*", "google-gemini:*", "google:*", "openai:*", "openai-decisions:*", "nova-sonic:*"],
   "deny": ["openai:gpt-4*", "bedrock"],
 
   "completions": {
@@ -47,7 +47,7 @@
   "embeddings": {"engine": "google-gemini", "model": "gemini-embedding-001", "dimensions": 0},
   "images":     {"engine": "google-gemini", "model": "gemini-nano-banana-2.1"},
   "videos":     {"engine": "google-gemini", "model": "veo-3.1-lite-generate-preview", "output_dir": "./videos"},
-  "voice":      {"engine": "google", "tts_model": "gemini-3.8-flash-tts", "language": "en-US"},
+  "voice":      {"engine": "google", "model": "gemini-3.8-flash-tts", "language": "en-US"},
   "speech_to_speech": {"engine": "nova-sonic", "model": "amazon.nova-2-5-sonic"},
 
   "geo_residency": null,

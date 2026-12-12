@@ -4,6 +4,46 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.13.0
+
+### Added
+
+- The speech model can be chosen. `AIFactory.get_ai_voice_client()` and
+  `AIVoiceFactory.create()` take `model_name`, and `models.json` takes
+  `voice.model`. It works on `openai`, `google`, and `elevenlabs`. On `azure`
+  the voice decides the model, so a model name is refused.
+- A model the engine does not list raises `AiProviderConfigurationError`. The
+  same mistake in `voice.model` raises `AiProviderConfigurationValueError`.
+- The allow and deny lists apply to voice, and a named OpenAI speech model
+  goes through the configured-model check.
+- `gpt-4o-mini-tts` takes `text_to_voice_with_emotion_prompt`.
+- `AIVoiceBase.model_name`: the model a voice client speaks with.
+
+### Changed
+
+- OpenAI's `tts-1`, `tts-1-hd`, and `gpt-4o-mini-tts` are marked deprecated.
+  OpenAI shuts them down on 2027-01-06. Building the `openai` voice engine
+  logs a warning, and raises when `strict_deprecations` is on.
+- A voice engine's default model that the deny list names is refused. One
+  missing from a non-empty allow list still works and logs a warning. The
+  Google voice engine is `google` in both lists, not `google-gemini`.
+- A configuration problem found while building a voice client, such as an
+  `http://` base URL, raises `AiProviderConfigurationValueError`, as it does
+  for the other capabilities. It is still an `AiProviderConfigurationError`.
+- Google speech models report no speaking-rate range. They published 0.25 to
+  2.0 and ignored the rate.
+
+### Fixed
+
+- `atext_to_voice` raised `TypeError` on every voice engine.
+- ElevenLabs `text_to_voice` takes `speaking_rate`. It raised `TypeError`,
+  although the engine published a range of 0.7 to 1.2. Its capabilities also
+  list its audio formats now.
+- `tts-1` and `tts-1-hd` no longer get delivery instructions, which they
+  ignore.
+- `models_sample.json` allows the voice and speech-to-speech engines it
+  configures.
+
 ## 4.12.1
 
 ### Fixed

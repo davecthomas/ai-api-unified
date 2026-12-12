@@ -107,7 +107,11 @@ from .ai_provider_registry import (
 )
 from .util.env_settings import EnvSettings
 from .voice.ai_voice_base import AIVoiceBase
-from .voice.ai_voice_factory import AI_VOICE_ENGINE_ENV_KEY, AIVoiceFactory
+from .voice.ai_voice_factory import (
+    AI_VOICE_ENGINE_ENV_KEY,
+    AIVoiceFactory,
+    configured_voice_model,
+)
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -130,6 +134,7 @@ DICT_MODEL_SETTING_BY_CAPABILITY: dict[str, str] = {
     "images": "images.model",
     "videos": "videos.model",
     "speech_to_speech": "speech_to_speech.model",
+    "voice": "voice.model",
 }
 
 DEFAULT_COMPLETIONS_ENGINE: str = ""
@@ -2900,6 +2905,7 @@ class AIFactory:
         base_url: str | None = None,
         retry_policy: str | None = None,
         *,
+        model_name: str | None = None,
         config: AIModelsConfig | Mapping[str, Any] | str | None = None,
         api_keys: Mapping[str, Any] | None = None,
         credential_id: str | None = None,
@@ -2914,13 +2920,29 @@ class AIFactory:
             voice_engine: Optional engine override; falls back to AI_VOICE_ENGINE config.
             base_url: Optional API base-URL override for engines whose SDK accepts one.
             retry_policy: Optional retry policy for engines whose SDK accepts one.
-            config: Optional models document for this call alone.
+            model_name: Optional speech model, one of the engine's
+                `list_models_capabilities`; falls back to `voice.model` when
+                the engine is the configured one, then the engine's default.
+            config: Optional models document for this call alone. Its
+                allow/deny rules and model check apply; its `voice` section
+                is not read.
             api_keys: Optional provider keys for this call alone; requires
                 `credential_id`. See ai_credentials.py.
             credential_id: Non-secret label for the keys.
 
         Returns:
             Concrete AIVoiceBase implementation for the requested voice engine.
+
+        Raises:
+            ValueError: No engine is configured, or the engine is unknown.
+            AiProviderConfigurationError: The engine has no model named
+                `model_name`, or it is retired. The same problem in the
+                configuration raises AiProviderConfigurationValueError.
+            AiModelDeniedError: models.json allow/deny refuses the model.
+                The engine's default is refused by the deny list alone; one
+                missing from the allow list logs a warning.
+            AiProviderCapabilityUnsupportedError: The engine cannot take an
+                argument, such as `model_name` on azure.
         """
         credentials, env_settings, str_credential_id = AIFactory._resolve_call(
             config, api_keys, credential_id
@@ -2929,6 +2951,22 @@ class AIFactory:
             env_settings=env_settings,
             str_engine_key=AI_VOICE_ENGINE_ENV_KEY,
             str_engine_override=voice_engine,
+        )
+
+        str_named_model: str = (model_name or "").strip()
+        str_model_name: str = str_named_model or configured_voice_model(
+            env_settings, str_voice_engine
+        )
+        policy: AIModelPolicy = AIFactory._model_policy(env_settings)
+        # Voice ignored both lists before 4.13.0, and models_sample.json
+        # allowed no voice engine. A call that names no model therefore keeps
+        # working when only the allow list is in its way.
+        policy_default: AIModelPolicy = AIModelPolicy(deny=policy.deny)
+        AIFactory._require_allowed(
+            policy if str_model_name else policy_default,
+            str_voice_engine,
+            str_model_name,
+            "voice model",
         )
 
         # AIVoiceFactory owns the per-engine support check, since it is the
@@ -2940,18 +2978,49 @@ class AIFactory:
             dict_provider_kwargs["base_url"] = base_url
         if retry_policy is not None:
             dict_provider_kwargs["retry_policy"] = retry_policy
+        # Only a model the caller named: AIVoiceFactory reads the configured
+        # one itself, and reports a wrong one as a configuration error.
+        if str_named_model:
+            dict_provider_kwargs["model_name"] = str_named_model
         voice_client: AIVoiceBase = AIVoiceFactory.create(
             str_voice_engine, **dict_provider_kwargs
         )
         if str_credential_id is not None:
             voice_client.credential_id = str_credential_id
-        # Voice models are chosen per call, so only the identity is stamped.
+        if not str_model_name:
+            AIFactory._require_default_allowed(
+                voice_client,
+                policy=policy_default,
+                str_engine=str_voice_engine,
+                str_what="voice model",
+            )
+            str_default: str = getattr(voice_client, "model_name", "")
+            str_reason: str | None = policy.denial_reason(str_voice_engine, str_default)
+            if str_reason is not None:
+                _LOGGER.warning(
+                    "The default voice model %s is %s (models.json). It is "
+                    "used anyway; a call that names it is refused. Add "
+                    "%s:* to allow.",
+                    model_label(str_voice_engine, str_default),
+                    str_reason,
+                    str_voice_engine,
+                )
+        # The check asks the provider's own address, so it says nothing about
+        # a client sent to another one.
+        if base_url is None:
+            AIFactory._check_capability_model(
+                env_settings=env_settings,
+                str_capability=AI_PROVIDER_CAPABILITY_VOICE,
+                str_engine=str_voice_engine,
+                str_model=str_model_name,
+                credentials=credentials,
+            )
         AIFactory._stamp_capability_identity(
             voice_client,
             env_settings=env_settings,
             str_capability=AI_PROVIDER_CAPABILITY_VOICE,
             str_engine=str_voice_engine,
-            str_model="",
+            str_model=str_model_name,
         )
         # Normal return with the voice client resolved by the voice factory.
         return voice_client
