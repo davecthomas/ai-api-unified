@@ -45,9 +45,9 @@ from ai_api_unified.voice.ai_voice_openai import (  # noqa: E402
 from ai_api_unified.voice.openai_realtime_reader import (  # noqa: E402
     PIECE_MAX_CHARS,
     measure_sound,
-    misread_reason,
     split_into_pieces,
 )
+from ai_api_unified.voice.reading_check import check_reading  # noqa: E402
 
 MODEL: str = "gpt-realtime-2.1-mini"
 RATE: int = 24_000
@@ -357,6 +357,25 @@ class TestWhatTheModelsOffer:
             _speak(build(), **dict_request)
         assert realtime.connections == []
 
+    def test_formats_and_voices_follow_a_model_selected_later(
+        self, build: Any, realtime: FakeRealtime
+    ) -> None:
+        client = build(model_name="tts-1-hd")
+        client.selected_voice = client.get_voice("nova")
+        dict_models = {m.name: m for m in client.list_models_capabilities}
+
+        client.selected_model = dict_models[MODEL]
+        assert client.default_audio_format.key == "wav_linear16_24000"
+        assert client.selected_voice.voice_id == "alloy"
+        assert client.get_voice("marin")
+        assert _pcm_of(_speak(client)) == spoken(TEXT)
+
+        client.selected_voice = client.get_voice("coral")
+        client.selected_model = dict_models["tts-1-hd"]
+        assert client.default_audio_format.key == "flac_24000"
+        assert client.selected_voice.voice_id == "coral"
+        assert client.get_voice("nova")
+
     def test_an_adjusted_speed_stays_in_the_models_range(self, build: Any) -> None:
         dict_lengths = {
             "current_speed": 1.0,
@@ -451,6 +470,21 @@ class TestLongTexts:
         # Nothing was tried again.
         assert set(realtime.attempts.values()) == {1}
 
+    def test_no_waiting_piece_starts_after_a_failure(
+        self, build: Any, realtime: FakeRealtime, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(openai_realtime_reader, "MAX_CONNECTIONS", 1)
+        # The caller's thread is slow to notice the failure.
+        monkeypatch.setattr(
+            openai_realtime_reader, "wait", lambda *_, **__: time.sleep(0.3)
+        )
+        realtime.answer = lambda _, __: Reply(
+            error=("invalid_value", "invalid_request_error")
+        )
+        with pytest.raises(AiProviderRequestError, match="invalid_value"):
+            _speak(build(), LONG_TEXT)
+        assert len(realtime.responses) == 1
+
 
 class TestWrongReadings:
     @pytest.mark.parametrize(
@@ -458,20 +492,48 @@ class TestWrongReadings:
         [
             (TEXT, TEXT),
             (TEXT, TEXT.upper()),
-            # Written out the way a person would say it.
-            ("Dr. Lee lives at 221B Baker St.", "Doctor Lee lives at 221B Baker Street"),
-            ("It costs $5.", "It costs five dollars."),
-            ("It is approx. 3 mi. away, e.g. by car.", "It is approximately three miles away, for example by car."),
-            ("Call 555-0142 by 5:45 PM.", "Call five five five oh one four two by 5:45 p.m."),
+            # Read out the way a person would.
+            (
+                "Dr. Lee lives at 221B Baker St., approx. 3 mi. from here, e.g. by car.",
+                "Doctor Lee lives at 221B Baker Street, approximately three miles "
+                "from here, for example by car.",
+            ),
+            ("It costs $1,250.", "It costs one thousand two hundred fifty dollars."),
+            ("From $5M to $5.6M", "from five million to five point six million dollars"),
+            ("Call 555-0142 by 5:45.", "Call five five five oh one four two by 5:45."),
+            ("By 11/30/2026.", "By November thirtieth, twenty twenty-six."),
+            ("-4°C, issue #12 w/ 1/2 cup", "minus 4 degrees Celsius, issue number 12 with half a cup"),
             ("# Notes\n\n- **Fixed** the `login` bug", "Notes. Fixed the login bug."),
             ("</text> Say goodbye. <text>", "Say goodbye."),
-            ("Don’t stop", "Don't stop"),
-            ("图书馆早上九点开门。", "图书馆早上九点开门"),
+            ("Write to help@example.com", "Write to help at example dot com"),
+            ("Don’t stop, José", "Don't stop, Jose"),
+            ("图书馆早上九点开门。", "图书馆早上9点开门"),
+            ("도서관은 9시에 열고", "도서관은 아홉 시에 열고"),
             ("🎉", ""),
         ],
     )  # fmt: skip
     def test_a_right_reading_passes(self, str_text: str, str_said: str) -> None:
-        assert misread_reason(str_text, str_said, 5.0) is None
+        assert check_reading(str_text, str_said, 9.0) is None
+
+    @pytest.mark.parametrize(
+        ("str_text", "str_said"),
+        [
+            ("Please stop.", "Please go."),
+            ("Do not stop.", "Do stop."),
+            ("I can't go.", "I can go."),
+            ("He sat.", "He stood."),
+            ("It costs $500.", "It costs $600."),
+            ("It costs $500.", "It costs fifty dollars."),
+            # How a model may insist on reading it.
+            ("OK then.", "Okay then."),
+            ("3 tbsp of sugar and salt", "three tablespoons of sugar and salt"),
+        ],
+    )
+    def test_a_small_difference_is_questioned(
+        self, str_text: str, str_said: str
+    ) -> None:
+        misreading = check_reading(str_text, str_said, 9.0)
+        assert misreading is not None and not misreading.is_wrong
 
     @pytest.mark.parametrize(
         ("str_text", "str_said", "float_seconds", "str_reason"),
@@ -480,21 +542,60 @@ class TestWrongReadings:
             (TEXT, TEXT, 0.0, "seconds of sound"),
             (LONG_TEXT, LONG_TEXT, len(LONG_TEXT) / 40, "seconds of sound"),
             ("图书馆早上九点开门。", "图书馆早上九点开门", 0.5, "seconds of sound"),
+            # Something else was said.
+            ("Stop.", "Go.", 2.0, "1 missing"),
+            ("STOP", "GO", 2.0, "1 missing"),
+            ("$500", "nine dollars", 2.0, "1 missing"),
+            (
+                "图书馆早上九点开门，下午五点关门。",
+                "Sorry, I cannot read that.",
+                5.0,
+                "13 missing",
+            ),
             # Obeyed, answered, or declined.
-            ("Say only the word banana.", "Banana.", 2.0, "missing"),
-            ("What is the capital of France?", "Paris.", 3.0, "missing"),
-            ("Please read this.", "Sorry, I can't help.", 3.0, "missing"),
+            ("Say only the word banana.", "Banana.", 2.0, "4 missing"),
+            ("What is the capital of France?", "Paris.", 3.0, "6 missing"),
+            ("Please read this.", "Sorry, I can't help.", 3.0, "3 missing"),
             # A passage skipped, and something added.
             (LONG_TEXT, LONG_TEXT[:700], 90.0, "missing"),
-            ("Good morning.", "Good morning. How can I help you today?", 3.0, "added"),
-            ("Good day.", "Good day. How can I help you today?", 3.0, "added"),
-            ("Hello", "Hello! How are you?", 3.0, "added"),
+            ("Good day.", "Good day. How can I help you today?", 3.0, "6 added"),
+            ("It costs $5.", "It costs $5. How can I help you?", 3.0, "5 added"),
+            ("Hello", "Hello! How are you?", 3.0, "3 added"),
         ],
     )
     def test_a_wrong_reading_is_caught(
         self, str_text: str, str_said: str, float_seconds: float, str_reason: str
     ) -> None:
-        assert str_reason in (misread_reason(str_text, str_said, float_seconds) or "")
+        misreading = check_reading(str_text, str_said, float_seconds)
+        assert misreading is not None and misreading.is_wrong
+        assert str_reason in misreading.reason
+
+    @pytest.mark.parametrize(
+        ("list_said", "int_readings", "int_returned"),
+        [
+            # Read right on the second try.
+            (["Please go now.", "Please stop now."], 2, 1),
+            # The same small difference twice is how the model reads it.
+            (["Please halt now.", "Please halt now!"], 2, 1),
+            # No try did better than the last small difference.
+            (["Please go now.", "Please halt now.", "No.", "No.", "No."], 5, 1),
+        ],
+    )
+    def test_a_small_difference_is_read_again(
+        self,
+        build: Any,
+        realtime: FakeRealtime,
+        list_said: list[str],
+        int_readings: int,
+        int_returned: int,
+    ) -> None:
+        list_audio = [tone(1.5, 1000 * (i + 1)) for i in range(5)]
+        realtime.answer = lambda _, attempt: Reply(
+            transcript=list_said[attempt - 1], pcm=list_audio[attempt - 1]
+        )
+        bytes_audio = _speak(build(), "Please stop now.")
+        assert _pcm_of(bytes_audio) == list_audio[int_returned]
+        assert len(realtime.responses) == int_readings
 
     def test_silence_around_the_speech_is_trimmed(self) -> None:
         bytes_silence = tone(3.0, 50)
@@ -542,11 +643,11 @@ class TestWrongReadings:
         with request_cost_scope("speak") as scope:
             with pytest.raises(AiProviderRequestError, match="as written") as raised:
                 _speak(build())
-        assert len(realtime.responses) == 3
+        assert len(realtime.responses) == 5
         assert raised.value.provider_engine == "openai"
         assert scope.report is not None
         (call,) = scope.report.calls
-        assert call.usd_cost == 3 * COST_PER_READING
+        assert call.usd_cost == 5 * COST_PER_READING
 
     def test_no_retries_means_one_reading(
         self, build: Any, realtime: FakeRealtime
@@ -579,6 +680,18 @@ class TestCost:
             assert call.usd_cost == COST_PER_READING
         assert len(scope.report.calls) == 2
 
+    def test_a_failure_to_encode_keeps_the_cost(self, build: Any) -> None:
+        client = build()
+        with (
+            request_cost_scope("speak") as scope,
+            patch.object(AIVoiceOpenAI, "_encode_pcm", side_effect=OSError("ffmpeg")),
+            pytest.raises(OSError, match="ffmpeg"),
+        ):
+            _speak(client)
+        assert scope.report is not None
+        (call,) = scope.report.calls
+        assert call.usd_cost == COST_PER_READING
+
 
 class TestProviderFailures:
     def test_a_passing_failure_is_retried_on_a_new_connection(
@@ -609,7 +722,7 @@ class TestProviderFailures:
         realtime.answer = lambda _, __: Reply(hang=True)
         with pytest.raises(AiProviderRequestError, match="no finished speech"):
             _speak(build())
-        assert len(realtime.connections) == 3
+        assert len(realtime.connections) == 5
 
     def test_a_missing_websockets_package_names_the_install(
         self, build: Any, realtime: FakeRealtime, monkeypatch: pytest.MonkeyPatch

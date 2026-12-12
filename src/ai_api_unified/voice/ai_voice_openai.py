@@ -22,7 +22,6 @@ from ai_api_unified.ai_openai_base import (
     AIOpenAIBase,
     DEFAULT_OPENAI_USER,
 )
-from ai_api_unified.ai_provider_exceptions import AiProviderError
 from ai_api_unified.middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     TOKEN_COUNT_SOURCE_PROVIDER,
@@ -73,6 +72,8 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
     # The Realtime models return raw audio. WAV needs only a header; the
     # others are encoded with ffmpeg, named here as pydub takes them.
     REALTIME_AUDIO_FORMAT_KEY: ClassVar[str] = "wav_linear16_24000"
+    # The older models' default.
+    DEFAULT_AUDIO_FORMAT_KEY: ClassVar[str] = "flac_24000"
     REALTIME_SAMPLE_RATE_HZ: ClassVar[int] = 24_000
     DICT_FFMPEG_EXPORT_BY_FORMAT: ClassVar[dict[str, dict[str, str]]] = {
         "mp3": {"format": "mp3"},
@@ -207,10 +208,6 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             ),
         ]
 
-        self.default_audio_format: AudioFormat = next(
-            fmt for fmt in self.list_output_formats if fmt.key == "flac_24000"
-        )
-
         self.common_vendor_capabilities = AIVoiceCapabilities(
             supports_ssml=False,
             supports_streaming=True,
@@ -232,20 +229,43 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
 
         self.list_models_capabilities = self._initialize_models_and_capabilities()
 
+        # Setting the model also sets the formats and voices; __setattr__.
         self.selected_model: AIVoiceModelBase = self._select_model(model_name)
-        if self._is_realtime(self.selected_model.name):
-            self.list_output_formats = (
-                self.selected_model.capabilities.supported_audio_formats
-            )
-            self.default_audio_format = self._realtime_wav_format()
 
-        self.list_available_voices: list[AIVoiceSelectionOpenAI] = (
-            self._build_voice_catalog()
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Keeps the formats and voices those of the selected model."""
+        super().__setattr__(name, value)
+        if name == "selected_model" and value is not None:
+            self._follow_selected_model(value)
+
+    def _follow_selected_model(self, model: AIVoiceModelBase) -> None:
+        """
+        Offers the model's formats and voices, with its default format, and
+        keeps the selected voice when the model has it.
+        """
+        self.list_output_formats = (
+            model.capabilities.supported_audio_formats
+            or self.common_vendor_capabilities.supported_audio_formats
         )
-        if self.list_available_voices:
-            self.selected_voice = self.list_available_voices[0]
-        else:
-            self.selected_voice = None
+        str_default_format: str = (
+            self.REALTIME_AUDIO_FORMAT_KEY
+            if self._is_realtime(model.name)
+            else self.DEFAULT_AUDIO_FORMAT_KEY
+        )
+        self.default_audio_format = next(
+            (f for f in self.list_output_formats if f.key == str_default_format),
+            self.list_output_formats[0],
+        )
+        self.list_available_voices = self._build_voice_catalog()
+        str_voice_id: str | None = (
+            self.selected_voice.voice_id if self.selected_voice is not None else None
+        )
+        self.selected_voice = next(
+            (v for v in self.list_available_voices if v.voice_id == str_voice_id),
+            self.list_available_voices[0],
+        )
+        # Normal return after the switch.
+        return None
 
     # These mirror the plain instance attributes AIOpenAIBase.__init__ assigns on
     # every other OpenAI-backed client. They stay writable so the surface matches:
@@ -560,7 +580,8 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         Raises:
             ValueError: The model has no such voice, rate, or format.
             AiProviderRequestError: OpenAI failed or kept misreading the
-                text; it carries what the attempts were billed.
+                text. This, and a failure to encode the audio, carry what
+                the attempts were billed.
         """
         from .openai_realtime_reader import OpenAIRealtimeReader
 
@@ -578,17 +599,22 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             backoff_delays=self.backoff_delays,
         )
         try:
-            bytes_pcm: bytes = bytes(reader.read(text_to_convert).pcm)
-        except AiProviderError as error:
+            bytes_audio: bytes = self._encode_pcm(
+                bytes(reader.read(text_to_convert).pcm), str_format
+            )
+        except Exception as error:
             usage_failed: AISpeechUsage = self._priced(reader.reading.usage)
             if usage_failed.input_tokens or usage_failed.output_tokens:
-                error.usage = usage_failed
-                error.reported_usd_cost = usage_failed.usd_cost
-                error.reported_cost_source = COST_SOURCE_SPEECH_TOKENS
+                # The failed call's cost report reads these.
+                vars(error).update(
+                    usage=usage_failed,
+                    reported_usd_cost=usage_failed.usd_cost,
+                    reported_cost_source=COST_SOURCE_SPEECH_TOKENS,
+                )
             raise
         list_usage.append(self._priced(reader.reading.usage))
         # Normal return with the audio in the caller's format.
-        return self._encode_pcm(bytes_pcm, str_format)
+        return bytes_audio
 
     def _priced(self, usage: AISpeechUsage) -> AISpeechUsage:
         """The usage with its cost at the registry's rates."""

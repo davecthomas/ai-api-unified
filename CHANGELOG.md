@@ -11,7 +11,7 @@ version lives in `pyproject.toml` (see the README release section).
 - The `openai` voice engine speaks with `gpt-realtime-2.1-mini` and
   `gpt-realtime-2.1`, the models OpenAI names to replace `tts-1`, `tts-1-hd`,
   and `gpt-4o-mini-tts`, which shut down on 2027-01-06. The library checks that
-  each text was read as written, reads a wrong piece again, and raises
+  each text was read as written, reads a piece that differs again, and raises
   `AiProviderRequestError` when it stays wrong.
 - Voices Ballad, Cedar, Marin, and Verse, on those two models.
 - Calls to those two models carry token counts and a dollar cost.

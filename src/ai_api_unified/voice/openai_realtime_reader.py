@@ -10,10 +10,12 @@ conversation models, so reading a text word for word takes care:
   passages.
 - Each piece is its own response outside the conversation, marked by a tag the
   text cannot contain, so a text that looks like an instruction is read.
-- Each piece is checked. Its transcript must hold the text's words, and its
-  audio must hold enough sound to have spoken them, since the model can report
-  a full transcript for audio that stops early or is silent. A piece that
-  fails is read again, and the call raises when it keeps failing.
+- Each piece is checked; see reading_check.py. Its transcript must match the
+  text, and its audio must hold enough sound to have spoken it, since the model
+  can report a full transcript for audio that stops early or is silent.
+- A piece that differs is read again. A small difference is accepted when the
+  model reads it the same way twice, or when no attempt does better. Anything
+  worse is never returned: the call raises.
 """
 
 from __future__ import annotations
@@ -24,11 +26,9 @@ import re
 import secrets
 import sys
 import threading
-import unicodedata
 from array import array
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 from typing import Any
 
 from openai import OpenAI
@@ -46,11 +46,14 @@ from ..speech_to_speech.ai_openai_speech_to_speech import (
 )
 from ..speech_to_speech.ai_speech_to_speech_base import AISpeechUsage
 from ..util.log_safety import describe_exception
+from .reading_check import Misreading, check_reading, spoken_words
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
 PIECE_MAX_CHARS: int = 500
-MAX_ATTEMPTS_PER_PIECE: int = 3
+# About one attempt in eight fails on a text that repeats itself, and far fewer
+# on ordinary text.
+MAX_ATTEMPTS_PER_PIECE: int = 5
 # Connections one text is read over, so a long one takes no longer than it did
 # on the speech endpoint.
 MAX_CONNECTIONS: int = 4
@@ -61,31 +64,6 @@ PIECE_TIMEOUT_SECONDS: float = 120.0
 SOUND_FRAME_SAMPLES: int = OPENAI_REALTIME_SAMPLE_RATE // 50
 SOUND_MIN_PEAK: int = 300
 MAX_EDGE_SILENCE_SECONDS: float = 0.3
-# The models speak 9 to 18 letters per second of sound. Above this, some of
-# the text was not spoken.
-MAX_LETTERS_PER_SECOND: float = 22.0
-# One Chinese or Japanese character or Korean syllable takes about as long to
-# say as this many letters.
-EAST_ASIAN_LETTER_WEIGHT: float = 2.5
-# Missing words tolerated: the model writes some out ("3 mi." as "3 miles").
-MAX_MISSING_WORD_SHARE: float = 0.1
-MAX_MISSING_WORD_RUN: int = 3
-# Words the transcript may add: one, and another for every ten words of text up
-# to this many in all, since a short answer can follow a short text.
-MAX_ADDED_WORDS: int = 3
-# And more for what is read out its own way: "e.g." as "for example", "$5" as
-# "dollar sign five".
-ADDED_WORDS_PER_ABBREVIATION: int = 2
-ADDED_WORDS_PER_SYMBOL: int = 5
-
-_PATTERN_EAST_ASIAN: str = "぀-ヿ㐀-䶿一-鿿가-힯"
-_RE_WORD: re.Pattern[str] = re.compile(
-    rf"[{_PATTERN_EAST_ASIAN}]|[^\W{_PATTERN_EAST_ASIAN}]+"
-)
-_RE_EAST_ASIAN: re.Pattern[str] = re.compile(rf"[{_PATTERN_EAST_ASIAN}]")
-# Punctuation a reader passes over. A word wrapped in anything else, such as
-# a tag or asterisks, may be read with or without it.
-SPEECH_PUNCTUATION: str = "\"'“”‘’«»()[]{},;:.!?¡¿…—–-。、！？，；：「」"
 # Places a piece may end, best first: a line, a sentence, a clause, a word.
 TUPLE_RE_PIECE_ENDS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\n+"),
@@ -114,8 +92,13 @@ class RealtimeReading:
     int_attempts: int = 0
 
 
-class _PieceFailed(Exception):
-    """One attempt at a piece that is worth another."""
+@dataclass(frozen=True)
+class _PieceReading:
+    """One attempt at a piece: its audio, and how it differs from the text."""
+
+    pcm: bytes
+    misreading: Misreading | None
+    list_said: list[str]
 
 
 def split_into_pieces(str_text: str, int_max: int = PIECE_MAX_CHARS) -> list[str]:
@@ -147,48 +130,6 @@ def split_into_pieces(str_text: str, int_max: int = PIECE_MAX_CHARS) -> list[str
     return list_pieces
 
 
-def _words(str_text: str) -> list[str]:
-    """The text's words, lower case and without apostrophes."""
-    str_folded: str = unicodedata.normalize("NFKC", str_text).casefold()
-    # Normal return with the words; each East Asian character is one.
-    return _RE_WORD.findall(re.sub(r"['’]", "", str_folded))
-
-
-def _is_abbreviation(str_token: str, str_core: str, str_next: str) -> bool:
-    """
-    Whether a word may be one a reader expands. A longer word before a full
-    stop is one only when the sentence goes on after it ("approx. three").
-    """
-    if not str_token.rstrip("\"')],;:").endswith("."):
-        # Early return: no full stop, so only capitals such as "NW" count.
-        return len(str_core) <= 4 and str_core.isupper()
-    # Normal return for a word with a full stop after it.
-    return len(str_core) <= 4 or str_next[:1].islower() or str_next[:1].isdigit()
-
-
-def _expected_words(str_text: str) -> tuple[list[str], int]:
-    """
-    The words a transcript must repeat as written, and how many words it may
-    add for the rest: numbers, symbols, and abbreviations.
-    """
-    list_plain: list[str] = []
-    int_added: int = 0
-    list_tokens: list[str] = str_text.split()
-    # Loop over the space-separated tokens, each with the one after it.
-    for str_token, str_next in zip(list_tokens, [*list_tokens[1:], ""]):
-        str_core: str = str_token.strip(SPEECH_PUNCTUATION)
-        if not re.sub(r"['’-]", "", str_core).isalpha():
-            # A token such as "f(x[0])" is read out symbol by symbol.
-            int_symbols: int = len(re.findall(r"[^\w\s]", str_token))
-            int_added += ADDED_WORDS_PER_SYMBOL * (1 + int_symbols // 2)
-        elif _is_abbreviation(str_token, str_core, str_next):
-            int_added += ADDED_WORDS_PER_ABBREVIATION
-        else:
-            list_plain.extend(_words(str_core))
-    # Normal return with the words and the allowance for the rest.
-    return list_plain, int_added
-
-
 def measure_sound(bytes_pcm: bytes) -> tuple[float, bytes]:
     """
     How many seconds of 24 kHz 16-bit mono audio are not silence, and the
@@ -215,59 +156,6 @@ def measure_sound(bytes_pcm: bytes) -> tuple[float, bytes]:
         len(list_loud) * SOUND_FRAME_SAMPLES / OPENAI_REALTIME_SAMPLE_RATE,
         bytes_pcm[int_first * 2 : int_last * 2],
     )
-
-
-def misread_reason(
-    str_text: str, str_transcript: str, float_seconds: float
-) -> str | None:
-    """
-    Why a piece was not read as written, or None when it was.
-
-    Args:
-        str_text: The piece.
-        str_transcript: What the model reports it said.
-        float_seconds: Seconds of sound in the audio, at normal speed.
-    """
-    list_text: list[str] = _words(str_text)
-    if not list_text:
-        # Early return: nothing to say, such as a lone emoji.
-        return None
-    float_letters: float = sum(
-        EAST_ASIAN_LETTER_WEIGHT if _RE_EAST_ASIAN.match(word) else len(word)
-        for word in list_text
-    )
-    if float_seconds * MAX_LETTERS_PER_SECOND < float_letters:
-        # Early return: the audio is silent or stops before the text does.
-        return f"{float_seconds:.1f} seconds of sound for {float_letters:.0f} letters"
-    list_said: list[str] = _words(str_transcript)
-    list_plain, int_may_add = _expected_words(str_text)
-    int_matched: int = 0
-    int_missing: int = 0
-    int_longest_run: int = 0
-    # Loop over the differences between the expected and the spoken words.
-    for str_op, int_a, int_b, _, _ in SequenceMatcher(
-        None, list_plain, list_said, autojunk=False
-    ).get_opcodes():
-        if str_op == "equal":
-            int_matched += int_b - int_a
-        else:
-            int_missing += int_b - int_a
-            int_longest_run = max(int_longest_run, int_b - int_a)
-    if (
-        int_missing > max(1, int(len(list_plain) * MAX_MISSING_WORD_SHARE))
-        or int_longest_run > MAX_MISSING_WORD_RUN
-        or (list_plain and not int_matched)
-    ):
-        # Early return: words of the text were skipped or replaced.
-        return f"{int_missing} of {len(list_plain)} words missing"
-    # Words the text has that list_plain leaves out are not additions.
-    int_added: int = len(list_said) - max(int_matched, len(list_text) - int_missing)
-    int_may_add += min(MAX_ADDED_WORDS, 1 + len(list_text) // 10)
-    if int_added > int_may_add:
-        # Early return: the model said something of its own.
-        return f"{int_added} words added"
-    # Normal return: read as written.
-    return None
 
 
 def _usage_of(object_response: Any) -> AISpeechUsage:
@@ -408,11 +296,17 @@ class OpenAIRealtimeReader:
             with self._lock:
                 if self._error is None and not self._stopped.is_set():
                     self._error = exception
+                    # At once, so no waiting piece starts in the meantime.
+                    self._stopped.set()
             raise
 
     def _read_until_right(self, str_piece: str) -> bytes:
-        """The audio of one piece, from the first attempt that reads it."""
+        """
+        The audio of one piece: the first attempt that matches the text, or
+        one with a small difference that repeats or that no attempt improves.
+        """
         error: AiProviderRequestError | None = None
+        usable: _PieceReading | None = None
         # Loop over the attempts; only the last failure is raised.
         for int_attempt in range(self._int_attempts):
             if self._stopped.is_set():
@@ -421,16 +315,7 @@ class OpenAIRealtimeReader:
             with self._lock:
                 self.reading.int_attempts += 1
             try:
-                # Early return with the piece's audio.
-                return self._attempt(str_piece)
-            except _PieceFailed as exception:
-                error = AiProviderRequestError(
-                    f"OpenAI speech model {self._str_model} did not read the "
-                    f"text as written ({exception}).",
-                    status_code=502,
-                    provider_engine=self._str_engine,
-                    fallback_reason=AiFallbackReason.UNAVAILABLE,
-                )
+                reading: _PieceReading = self._attempt(str_piece)
             except AiProviderRequestError as exception:
                 # The next attempt opens a new connection.
                 self._close()
@@ -443,12 +328,31 @@ class OpenAIRealtimeReader:
                             min(int_attempt, len(self._backoff_delays) - 1)
                         ]
                     )
+            else:
+                if reading.misreading is None:
+                    # Early return: read as written.
+                    return reading.pcm
+                if not reading.misreading.is_wrong:
+                    if usable is not None and usable.list_said == reading.list_said:
+                        # Early return: this is how the model reads this text.
+                        return reading.pcm
+                    usable = reading
+                error = AiProviderRequestError(
+                    f"OpenAI speech model {self._str_model} did not read the "
+                    f"text as written ({reading.misreading.reason}).",
+                    status_code=502,
+                    provider_engine=self._str_engine,
+                    fallback_reason=AiFallbackReason.UNAVAILABLE,
+                )
             _LOGGER.warning(
                 "OpenAI speech attempt %d of %d failed: %s",
                 int_attempt + 1,
                 self._int_attempts,
                 describe_exception(error),
             )
+        if usable is not None:
+            # Early return: no attempt was closer to the text.
+            return usable.pcm
         # Only a stopped text gets here with no failure of its own.
         raise error or AiProviderRequestError(
             "Another part of the text failed.",
@@ -456,12 +360,11 @@ class OpenAIRealtimeReader:
             fallback_reason=None,
         )
 
-    def _attempt(self, str_piece: str) -> bytes:
+    def _attempt(self, str_piece: str) -> _PieceReading:
         """
         One response that reads the piece.
 
         Raises:
-            _PieceFailed: The model stopped early or misread it.
             AiProviderRequestError: OpenAI or the connection failed.
         """
         str_tag: str = f"script-{secrets.token_hex(4)}"
@@ -540,21 +443,28 @@ class OpenAIRealtimeReader:
             )
         with self._lock:
             self.reading.usage = _add_usage(self.reading.usage, _usage_of(response))
-        self._require_completed(response)
         float_sound, bytes_trimmed = measure_sound(bytes(bytes_audio))
-        str_reason: str | None = misread_reason(
-            str_piece,
-            str_transcript,
-            # Speed is applied after the model speaks.
-            float_sound * self._float_speed,
+        # Normal return with the piece's audio and how it differs.
+        return _PieceReading(
+            pcm=bytes_trimmed,
+            misreading=self._incomplete(response)
+            or check_reading(
+                str_piece,
+                str_transcript,
+                # Speed is applied after the model speaks.
+                float_sound * self._float_speed,
+            ),
+            list_said=spoken_words(str_transcript),
         )
-        if str_reason is not None:
-            raise _PieceFailed(str_reason)
-        # Normal return with the piece's audio.
-        return bytes_trimmed
 
-    def _require_completed(self, response: Any) -> None:
-        """Raises unless the response ran to its end."""
+    def _incomplete(self, response: Any) -> Misreading | None:
+        """
+        Why a response that OpenAI cut short cannot be used, or None for one
+        that ran to its end.
+
+        Raises:
+            AiProviderRequestError: The response failed on OpenAI's side.
+        """
         if response.status == "completed":
             # Early return: nothing went wrong.
             return None
@@ -567,8 +477,10 @@ class OpenAIRealtimeReader:
                 getattr(error, "message", None) or "the response failed",
                 str_engine=self._str_engine,
             )
-        raise _PieceFailed(
-            f"response {response.status}: {getattr(details, 'reason', None)}"
+        # Normal return for one stopped early.
+        return Misreading(
+            f"response {response.status}: {getattr(details, 'reason', None)}",
+            is_wrong=True,
         )
 
     def _open(self) -> Any:
