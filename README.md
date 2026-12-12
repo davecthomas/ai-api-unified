@@ -1,4 +1,4 @@
-# ai-api-unified 4.13.0
+# ai-api-unified 4.14.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -76,7 +76,7 @@ models is a configuration change: set the capability's engine and model in
 | Video | Google | `google-gemini` | `veo-3.1-generate-preview`, `veo-3.1-fast-generate-preview`, `veo-3.1-lite-generate-preview` (default) |
 | Video | Amazon Bedrock: Nova Reel | `nova-reel`, `bedrock`, `nova` | `amazon.nova-reel-v1:1` (default) |
 | Video | OpenAI | `openai` | none: `sora-2` and `sora-2-pro` retired 2026-09-24 |
-| Text to speech | OpenAI | `openai` | `tts-1-hd` ⚠ until 2027-01-06 (default), `tts-1` ⚠ until 2027-01-06, `gpt-4o-mini-tts` ⚠ until 2027-01-06 |
+| Text to speech | OpenAI | `openai` | `gpt-realtime-2.1-mini` (default), `gpt-realtime-2.1`, `tts-1-hd` ⚠ until 2027-01-06, `tts-1` ⚠ until 2027-01-06, `gpt-4o-mini-tts` ⚠ until 2027-01-06 |
 | Text to speech | Google | `google` | `gemini-3.8-flash-tts` (default), `gemini-3.8-flash-lite-tts`, `gemini-2.5-pro-tts` ⚠ until 2027-06-15, `gemini-2.5-flash-tts` ⚠ until 2027-06-15, `gemini-3.1-flash-tts-preview` ⚠ until 2027-02-28 |
 | Text to speech | ElevenLabs | `elevenlabs` | `eleven_multilingual_v2` (default), `eleven_v3`, `eleven_flash_v2_5` |
 | Text to speech | Microsoft Azure | `azure` | `neural`, `neural_hd`, `openai_neural`, `openai_hd` voice families |
@@ -1607,8 +1607,10 @@ with no arguments.
 Pass `model_name`, or set `voice.model` in `models.json`:
 
 ```python
-voice = AIFactory.get_ai_voice_client(voice_engine="openai", model_name="tts-1")
-voice.model_name  # "tts-1"
+voice = AIFactory.get_ai_voice_client(
+    voice_engine="openai", model_name="gpt-realtime-2.1"
+)
+voice.model_name  # "gpt-realtime-2.1"
 
 for model in voice.list_models_capabilities:
     caps = model.capabilities
@@ -1620,6 +1622,7 @@ With neither, the engine's default model applies. `voice.model` belongs to
 
 | Engine | Models | Speaking rate | Delivery prompt |
 | ------ | ------ | ------------- | --------------- |
+| `openai` | `gpt-realtime-2.1-mini`, `gpt-realtime-2.1` | 0.25 to 1.5 | yes |
 | `openai` | `tts-1-hd`, `tts-1` | 0.25 to 4.0 | no |
 | `openai` | `gpt-4o-mini-tts` | 0.25 to 4.0 | yes |
 | `google` | all | no (ignored) | yes |
@@ -1645,13 +1648,32 @@ like a radio advertisement when it gets no prompt.
   refuses that family's voices when a call uses one, in SSML too. SSML that is
   not well formed then raises `ValueError`.
 
-Call events and cost reports name the model used. They carry no dollar cost for
-speech.
+Call events and cost reports name the model used. The OpenAI Realtime models
+report their tokens, so their calls also carry a dollar cost. Other speech
+models report none.
 
-OpenAI shuts down all three of its speech models on 2027-01-06 and names no
-replacement for the endpoint they use. Move to another voice engine before
-then. With `strict_deprecations` on, the `openai` voice engine already
-refuses to build.
+#### OpenAI speech on the Realtime models
+
+OpenAI shuts down `tts-1`, `tts-1-hd`, and `gpt-4o-mini-tts` on 2027-01-06.
+Their replacements, `gpt-realtime-2.1-mini` and `gpt-realtime-2.1`, speak only
+over a live connection, which the library opens for each call. The `openai`
+extra installs the `websockets` package it needs.
+
+- **Word-for-word reading.** These are conversation models, and they sometimes
+  skip or change words. The library reads a text in pieces of up to 500
+  characters. It compares the model's transcript and the length of the audio
+  with the text, and reads a wrong piece again. After three tries the call
+  raises `AiProviderRequestError`. The retry policy `none` allows one try.
+- **Formats.** The models return raw audio. WAV is the default format and
+  needs nothing more. MP3, Opus, AAC, and FLAC need the `voice` extra and
+  `ffmpeg`; without them `list_output_formats` holds only WAV.
+- **Voices.** Alloy, Ash, Ballad, Cedar, Coral, Echo, Marin, Sage, Shimmer, and
+  Verse. Fable, Nova, and Onyx work only on the older models.
+- **Custom servers.** A `base_url` server that has only the speech endpoint
+  needs `model_name="tts-1-hd"`, or `voice.model` in `models.json`.
+
+A voice, rate, or format the model does not have raises `ValueError` before any
+request. With `strict_deprecations` on, the three older models are refused.
 
 Calls are attributed to `providers.openai.user` on the OpenAI engine, falling back to the
 `default_user` sentinel when it is unset — the same behavior the OpenAI

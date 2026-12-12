@@ -5086,7 +5086,7 @@ description = "An implementation of the WebSocket Protocol (RFC 6455 & 7692)"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"voyage\" or extra == \"elevenlabs\" or extra == \"google-gemini\" or extra == \"openai-speech\""
+markers = "extra == \"openai\" or extra == \"openai-speech\" or extra == \"voyage\" or extra == \"elevenlabs\" or extra == \"google-gemini\""
 files = [
     {file = "websockets-15.0.1-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:d63efaa0cd96cf0c5fe4d581521d9fa87744540d4bc999ae6e08595a1014b45b"},
     {file = "websockets-15.0.1-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:ac60e3b188ec7574cb761b08d50fcedf9d77f1530352db4eef1707fe9dee7205"},
@@ -5706,7 +5706,7 @@ google-gemini = ["google-cloud-speech", "google-cloud-texttospeech", "google-gen
 middleware-pii-redaction = ["presidio-analyzer", "presidio-anonymizer", "spacy", "usaddress"]
 middleware-pii-redaction-large = ["presidio-analyzer", "presidio-anonymizer", "spacy", "usaddress"]
 middleware-pii-redaction-small = ["presidio-analyzer", "presidio-anonymizer", "spacy", "usaddress"]
-openai = ["openai"]
+openai = ["openai", "websockets"]
 openai-speech = ["openai", "websockets"]
 otel = ["opentelemetry-api"]
 similarity-score = ["numpy"]
@@ -5718,4 +5718,4 @@ voyage = ["voyageai"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "e72116cc57d182a604ffaf9cf5dcdc4f165840bd5ee730673c1ec7250be4dcdc"
+content-hash = "e73c3d939cdfeef6a2d2db0cf76d60a051040f6738db8fd25019673dee7b772c"

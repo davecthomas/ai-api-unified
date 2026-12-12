@@ -224,7 +224,9 @@ def _build_openai_voice_client(
         ),
         patch.object(ai_openai_base_module, "OpenAI", return_value=SimpleNamespace()),
     ):
-        ai_voice_openai: AIVoiceOpenAI = AIVoiceOpenAI(engine="openai")
+        ai_voice_openai: AIVoiceOpenAI = AIVoiceOpenAI(
+            engine="openai", model_name=TEST_OPENAI_MODEL
+        )
 
     object.__setattr__(
         ai_voice_openai,

@@ -4,6 +4,30 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.14.0
+
+### Added
+
+- The `openai` voice engine speaks with `gpt-realtime-2.1-mini` and
+  `gpt-realtime-2.1`, the models OpenAI names to replace `tts-1`, `tts-1-hd`,
+  and `gpt-4o-mini-tts`, which shut down on 2027-01-06. The library checks that
+  each text was read as written, reads a wrong piece again, and raises
+  `AiProviderRequestError` when it stays wrong.
+- Voices Ballad, Cedar, Marin, and Verse, on those two models.
+- Calls to those two models carry token counts and a dollar cost.
+
+### Changed
+
+- The `openai` voice engine's default model is `gpt-realtime-2.1-mini`. Name
+  `tts-1-hd` to keep the earlier one until it shuts down, or when `base_url`
+  points at a server without the Realtime API. With the new default:
+  - The default audio format is WAV. It was FLAC. MP3, Opus, AAC, and FLAC need
+    the `voice` extra and `ffmpeg`.
+  - The voices Fable, Nova, and Onyx are not available.
+  - The speaking rate goes up to 1.5. It went up to 4.0.
+- The `openai` extra installs `websockets`.
+- `compute_adjusted_speed` stays within the selected model's speaking rates.
+
 ## 4.13.0
 
 ### Added

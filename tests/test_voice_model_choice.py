@@ -30,7 +30,10 @@ from ai_api_unified.util.ai_model_checker import AiModelCheckStatus as S
 from ai_api_unified.voice import ai_voice_factory
 from ai_api_unified.voice.ai_voice_factory import AIVoiceFactory
 
+# The models on OpenAI's speech endpoint; test_voice_openai_realtime.py covers
+# the others.
 TUPLE_OPENAI_MODELS: tuple[str, ...] = ("tts-1-hd", "tts-1", "gpt-4o-mini-tts")
+OPENAI_DEFAULT_MODEL: str = "gpt-realtime-2.1-mini"
 
 
 class _Speech:
@@ -150,9 +153,12 @@ class TestChoosingTheModel:
     def test_no_model_anywhere_is_the_engines_default(
         self, settings: dict[str, Any]
     ) -> None:
-        assert AIFactory.get_ai_voice_client().model_name == "tts-1-hd"
-        assert AIFactory.get_ai_voice_client(model_name=" ").model_name == "tts-1-hd"
-        assert AIVoiceFactory.create().model_name == "tts-1-hd"
+        assert AIFactory.get_ai_voice_client().model_name == OPENAI_DEFAULT_MODEL
+        assert (
+            AIFactory.get_ai_voice_client(model_name=" ").model_name
+            == OPENAI_DEFAULT_MODEL
+        )
+        assert AIVoiceFactory.create().model_name == OPENAI_DEFAULT_MODEL
 
     def test_the_configured_model_applies_on_both_entry_points(
         self, settings: dict[str, Any]
@@ -170,7 +176,7 @@ class TestChoosingTheModel:
         settings["AI_VOICE_ENGINE"] = "google"
         settings["AI_VOICE_MODEL_NAME"] = "gemini-3.8-flash-tts"
         client = AIFactory.get_ai_voice_client(voice_engine="openai")
-        assert client.model_name == "tts-1-hd"
+        assert client.model_name == OPENAI_DEFAULT_MODEL
 
     def test_the_file_setting_is_voice_model(self) -> None:
         config = AIModelsConfig.model_validate(
@@ -182,7 +188,7 @@ class TestChoosingTheModel:
         self, settings: dict[str, Any]
     ) -> None:
         client = AIFactory.get_ai_voice_client(model_name="tts-1")
-        assert client.get_default_model().name == "tts-1-hd"
+        assert client.get_default_model().name == OPENAI_DEFAULT_MODEL
 
 
 class TestRefusals:
@@ -227,9 +233,9 @@ class TestRefusals:
         self, settings: dict[str, Any]
     ) -> None:
         settings["config"] = AIModelsConfig.model_validate(
-            {"deny": ["openai:tts-1-hd"]}
+            {"deny": [f"openai:{OPENAI_DEFAULT_MODEL}"]}
         )
-        with pytest.raises(AiModelDeniedError, match="tts-1-hd"):
+        with pytest.raises(AiModelDeniedError, match=OPENAI_DEFAULT_MODEL):
             AIFactory.get_ai_voice_client()
 
     def test_an_allow_list_refuses_a_named_model_and_warns_on_the_default(
@@ -239,8 +245,8 @@ class TestRefusals:
         settings["config"] = AIModelsConfig.model_validate({"allow": ["claude:*"]})
         with pytest.raises(AiModelDeniedError, match="not on the allow list"):
             AIFactory.get_ai_voice_client(model_name="tts-1")
-        assert AIFactory.get_ai_voice_client().model_name == "tts-1-hd"
-        assert "openai:tts-1-hd is not on the allow list" in caplog.text
+        assert AIFactory.get_ai_voice_client().model_name == OPENAI_DEFAULT_MODEL
+        assert f"openai:{OPENAI_DEFAULT_MODEL} is not on the allow list" in caplog.text
 
         caplog.clear()
         settings["config"] = AIModelsConfig.model_validate({"allow": ["openai:*"]})
@@ -266,7 +272,7 @@ class TestRefusals:
     ) -> None:
         settings["config"] = AIModelsConfig.model_validate(dict_rules)
         client = AIFactory.get_ai_voice_client(model_name=str_model)
-        _speak(client)
+        assert client.model_name == (str_model or OPENAI_DEFAULT_MODEL)
         client.selected_model = next(
             m for m in client.list_models_capabilities if m.name == "tts-1"
         )
@@ -274,7 +280,7 @@ class TestRefusals:
             _speak(client)
         with pytest.raises(AiModelDeniedError, match="openai:tts-1 "):
             client.stream_audio("hello")
-        assert [r["model"] for r in speech.requests] == ["tts-1-hd"]
+        assert speech.requests == []
 
     def test_a_denied_engine_is_never_built(self, settings: dict[str, Any]) -> None:
         settings["config"] = AIModelsConfig.model_validate({"deny": ["openai"]})
@@ -574,7 +580,9 @@ class TestADocumentForOneCall:
         monkeypatch.setenv(
             "AI_MODELS_CONFIG", '{"voice": {"engine": "openai", "model": "tts-1"}}'
         )
-        assert self._build(voice={"engine": "openai"}).model_name == "tts-1-hd"
+        assert (
+            self._build(voice={"engine": "openai"}).model_name == OPENAI_DEFAULT_MODEL
+        )
 
     def test_it_wins_over_the_environment(
         self, process_document: None, monkeypatch: pytest.MonkeyPatch
@@ -604,6 +612,8 @@ class TestOpenAiModelDifferences:
             )
             for m in client.list_models_capabilities
         } == {
+            "gpt-realtime-2.1-mini": (True, 0.25, 1.5),
+            "gpt-realtime-2.1": (True, 0.25, 1.5),
             "tts-1-hd": (False, 0.25, 4.0),
             "tts-1": (False, 0.25, 4.0),
             "gpt-4o-mini-tts": (True, 0.25, 4.0),
@@ -651,6 +661,7 @@ class TestOpenAiModelDifferences:
             AIFactory.get_ai_voice_client(model_name="gpt-4o-mini-tts")
         assert "'gpt-4o-mini-tts' (openai) is deprecated" in caplog.text
         assert "2027-01-06" in caplog.text
+        assert f"use '{OPENAI_DEFAULT_MODEL}' instead" in caplog.text
 
 
 class TestGoogle:
