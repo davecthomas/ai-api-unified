@@ -16,6 +16,7 @@ for str_module in ("openai", "anthropic", "boto3", "google.genai", "voyageai"):
     pytest.importorskip(str_module)
 
 from ai_api_unified.ai_factory import AIFactory
+from ai_api_unified.thinking import AIThinkingLevel
 from ai_api_unified.ai_provider_exceptions import (
     AiModelDeniedError,
     AiModelRequiredError,
@@ -262,6 +263,39 @@ class TestPerCallConfig:
             AIFactory.get_ai_completions_client(
                 completions_engine="azure-openai", config=self.OFF
             )
+
+    def test_a_classifier_without_a_default_asks_for_a_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure(monkeypatch, "COMPLETIONS", "openai-compatible", "server-model")
+        monkeypatch.setenv("OPENAI_COMPATIBLE_BASE_URL", "http://localhost:9/v1")
+        with pytest.raises(AiModelRequiredError, match="no completions.model is"):
+            AIFactory.get_ai_classifier_client(
+                classifier_engine="openai-compatible", config=self.OFF
+            )
+
+    def test_a_classifier_uses_the_configs_completions_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure(monkeypatch, "COMPLETIONS", "claude", "claude-sonnet-5-5")
+        client = AIFactory.get_ai_classifier_client(
+            classifier_engine="claude",
+            config={
+                **self.OFF,
+                "completions": {"engine": "claude", "model": "claude-haiku-5-5"},
+            },
+        )
+        assert client.model_name == "claude-haiku-5-5"
+
+    def test_a_classifier_never_takes_the_process_thinking_level(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("CLASSIFIER_THINKING", "high")
+        kwargs = {"classifier_engine": "claude", "model_name": "claude-opus-5"}
+        process = AIFactory.get_ai_classifier_client(**kwargs)
+        per_call = AIFactory.get_ai_classifier_client(**kwargs, config=self.OFF)
+        assert process.completions_client.thinking_level == AIThinkingLevel.HIGH
+        assert per_call.completions_client.thinking_level == AIThinkingLevel.OFF
 
 
 class TestEmbeddings:

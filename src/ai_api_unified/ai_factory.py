@@ -2585,6 +2585,12 @@ class AIFactory:
             ):
                 # The classifier otherwise reads its level from the process.
                 dict_client_kwargs["thinking"] = document.classifier.thinking
+            if document is not None and _accepts_argument(
+                class_classifier_client, "env_settings"
+            ):
+                # So a model or level the document leaves unset is never
+                # answered by the process's settings.
+                dict_client_kwargs["env_settings"] = env_settings
             classifier_client: AIBaseClassifier = class_classifier_client(
                 **dict_client_kwargs
             )

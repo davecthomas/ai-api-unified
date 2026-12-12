@@ -27,6 +27,9 @@ version lives in `pyproject.toml` (see the README release section).
     of an image or video engine.
   - `azure-openai` and `openai-compatible` never take the process's
     `COMPLETIONS_MODEL_NAME` when a per-call `config` names no model.
+  - A classifier built with a per-call `config` never takes the process's
+    completions model or `classifier.thinking` for what the config leaves
+    unset.
   - Claude's structured output accepts nullable objects, nullable strings
     with an unlisted `format`, and nodes that hold both `oneOf` and `anyOf`.
 
