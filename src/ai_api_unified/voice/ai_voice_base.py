@@ -286,6 +286,9 @@ class AIVoiceBase(BaseModel, ABC):
     # config_id / config_version / service the factory stamps; every call
     # carries them as tags.
     _dict_config_tags: dict[str, str] = PrivateAttr(default_factory=dict)
+    # Raises when models.json denies a model; the factory sets it. For engines
+    # whose voice decides the model, so each call can be a different one.
+    _callable_require_model: Callable[[str], None] | None = PrivateAttr(default=None)
     # Non-secret label of the per-call credentials the factory built this
     # client with (ai_credentials.py), or None for the process's own.
     credential_id: str | None = None
@@ -316,6 +319,15 @@ class AIVoiceBase(BaseModel, ABC):
             dict_tags["config_version"] = config_version
         self._dict_config_tags = dict_tags
         # Normal return after recording the identity.
+        return None
+
+    def set_model_policy(self, callable_require_model: Callable[[str], None]) -> None:
+        """
+        Records the models.json check for engines whose voice decides the
+        model. It takes a model name and raises when the model is denied.
+        """
+        self._callable_require_model = callable_require_model
+        # Normal return after recording the check.
         return None
 
     @property

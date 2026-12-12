@@ -188,10 +188,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             self._build_voice_catalog()
         )
         if self.list_available_voices:
-            first_voice = self.list_available_voices[0]
-            self.selected_voice = AIVoiceSelectionOpenAI(
-                voice_id=first_voice.voice_id, voice_name=first_voice.voice_name
-            )
+            self.selected_voice = self.list_available_voices[0]
         else:
             self.selected_voice = None
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import time
 from typing import Any, ClassVar
@@ -19,6 +20,12 @@ from .ai_voice_base import (
 from .audio_models import AudioFormat
 
 logger = logging.getLogger(__name__)
+
+# en-US-AlloyMultilingualNeural and en-US-AlloyMultilingualNeuralHD. Azure's own
+# Turbo voices, such as en-US-AlloyTurboMultilingualNeural, share the names.
+PATTERN_OPENAI_VOICE: re.Pattern[str] = re.compile(
+    r"-(?:alloy|echo|fable|nova|onyx|shimmer)multilingualneural(hd)?$", re.IGNORECASE
+)
 
 
 class AIVoiceSelectionAzure(AIVoiceSelectionBase):
@@ -131,12 +138,23 @@ class AIVoiceAzure(AIVoiceBase):
             self._build_voice_catalog()
         )
         if self.list_available_voices:
-            first = self.list_available_voices[0]
-            self.selected_voice = AIVoiceSelectionAzure(
-                voice_id=first.voice_id, voice_name=first.voice_name
-            )
+            # The whole entry: its locale is the language Azure is asked for.
+            self.selected_voice = self.list_available_voices[0]
         else:
             self.selected_voice = None
+
+    @staticmethod
+    def model_for_voice(voice: AIVoiceSelectionBase) -> str:
+        """The model family an Azure voice belongs to, read from its id."""
+        if ":dragonhd" in voice.voice_id.lower():
+            # Early return: an HD voice, such as en-US-Ava:DragonHDLatestNeural.
+            return "neural_hd"
+        match: re.Match[str] | None = PATTERN_OPENAI_VOICE.search(voice.voice_id)
+        if match is not None:
+            # Early return: an OpenAI voice served by Azure.
+            return "openai_hd" if match.group(1) else "openai_neural"
+        # Normal return: one of the standard voices.
+        return "neural"
 
     def _initialize_models_and_capabilities(self) -> list[AIVoiceModelBase]:
         """Creates a structured list of models from the definitions registry."""
@@ -297,7 +315,12 @@ class AIVoiceAzure(AIVoiceBase):
 
         Returns:
             Raw audio bytes returned by the Azure SDK for the completed synthesis request.
+
+        Raises:
+            AiModelDeniedError: models.json denies the voice's model family.
         """
+        if self._callable_require_model is not None:
+            self._callable_require_model(self.model_for_voice(voice))
         if speaking_rate != 1.0 and not use_ssml:
             raise ValueError("speaking_rate different from 1.0 requires use_ssml=True")
 

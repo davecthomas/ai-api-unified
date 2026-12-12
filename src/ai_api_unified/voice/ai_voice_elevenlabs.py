@@ -206,11 +206,7 @@ class AIVoiceElevenLabs(AIVoiceBase):
             self._list_voices_internal()
         )
         if self.list_available_voices:
-            first_voice = self.list_available_voices[0]
-            self.selected_voice = AIVoiceSelectionElevenLabs(
-                voice_id=first_voice.voice_id,
-                voice_name=first_voice.voice_name,
-            )
+            self.selected_voice = self.list_available_voices[0]
         else:
             self.selected_voice = None
 

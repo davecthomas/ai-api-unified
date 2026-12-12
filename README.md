@@ -1638,7 +1638,9 @@ like a radio advertisement when it gets no prompt.
   `AiModelDeniedError`. The voice engine's name there is `google`, not
   `google-gemini`. The deny list also covers an engine's default model. A
   default missing from the allow list still works and logs a warning.
-- On `azure`, `model_name` raises `AiProviderCapabilityUnsupportedError`.
+- On `azure`, the voice decides the model, so `model_name` raises
+  `AiProviderCapabilityUnsupportedError`. A deny rule such as `azure:neural_hd`
+  refuses that family's voices when a call uses one.
 
 Call events and cost reports name the model used. They carry no dollar cost for
 speech.
@@ -2968,7 +2970,7 @@ fails its schema.
 `bedrock:*`. Deny wins over allow, and an empty allow list allows every
 model. The policy applies wherever a model enters: the completions LLM,
 each fallback candidate, each router tier candidate, the router's
-classifier, and the embeddings, image, and video selections.
+classifier, and the embeddings, image, video, and voice selections.
 
 - The factory prunes a denied fallback, tier, or classifier model the way
   it prunes a missing one (see Configured-model check) and warns

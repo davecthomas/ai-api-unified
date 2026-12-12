@@ -2997,6 +2997,13 @@ class AIFactory:
         )
         if str_credential_id is not None:
             voice_client.credential_id = str_credential_id
+        # Azure picks the model by voice, so the deny list is applied again
+        # when a call names one.
+        voice_client.set_model_policy(
+            lambda str_model: AIFactory._require_allowed(
+                policy_default, str_voice_engine, str_model, "voice model"
+            )
+        )
         if not str_model_name:
             AIFactory._require_default_allowed(
                 voice_client,

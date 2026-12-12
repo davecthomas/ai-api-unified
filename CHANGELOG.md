@@ -15,7 +15,8 @@ version lives in `pyproject.toml` (see the README release section).
 - A model the engine does not list raises `AiProviderConfigurationError`. The
   same mistake in `voice.model` raises `AiProviderConfigurationValueError`.
 - The allow and deny lists apply to voice, and a named OpenAI speech model
-  goes through the configured-model check.
+  goes through the configured-model check. On `azure` a rule such as
+  `azure:neural_hd` refuses that family's voices when a call uses one.
 - `gpt-4o-mini-tts` takes `text_to_voice_with_emotion_prompt`.
 - `AIVoiceBase.model_name`: the model a voice client speaks with.
 
@@ -40,6 +41,9 @@ version lives in `pyproject.toml` (see the README release section).
 
 - `atext_to_voice` raised `TypeError` on every voice engine. Without a voice
   or format it uses the client's own.
+- A call without a voice on `azure` was sent as `en-US` whatever language the
+  client's selected voice speaks. `selected_voice` now keeps the voice's
+  locale, on every engine.
 - ElevenLabs `text_to_voice` takes `speaking_rate`. It raised `TypeError`,
   although the engine published a range of 0.7 to 1.2. Its capabilities also
   list its audio formats now.

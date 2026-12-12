@@ -20,6 +20,9 @@ class FakeVoiceClient:
     def __init__(self, engine: str) -> None:
         self.engine: str = engine
 
+    def set_model_policy(self, callable_require_model: object) -> None:
+        """Accepts the deny-list check, as every AIVoiceBase does."""
+
 
 class TestAiFactoryVoiceClient:
     """Validate voice is reachable from AIFactory alongside the other capabilities."""

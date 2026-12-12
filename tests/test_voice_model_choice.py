@@ -6,11 +6,12 @@ publishes and receives only what it supports.
 
 from __future__ import annotations
 
+import asyncio
 import warnings
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -266,6 +267,126 @@ class TestRefusals:
             AiProviderCapabilityUnsupportedError, match="choose a voice"
         ):
             AIFactory.get_ai_voice_client(**dict_kwargs)
+
+
+class _AzureSpeech:
+    """Stands in for the Azure SDK; records what each reading asked for."""
+
+    def __init__(self) -> None:
+        self.list_calls: list[tuple[str, str]] = []
+
+    def build(self, *, speech_config: Any, audio_config: Any) -> Any:
+        def _speak_text_async(text: str) -> Any:
+            self.list_calls.append(
+                (
+                    speech_config.speech_synthesis_voice_name,
+                    speech_config.speech_synthesis_language,
+                )
+            )
+            import azure.cognitiveservices.speech as speechsdk
+
+            result = SimpleNamespace(
+                reason=speechsdk.ResultReason.SynthesizingAudioCompleted,
+                audio_data=b"audio",
+            )
+            return SimpleNamespace(get=lambda: result)
+
+        return SimpleNamespace(speak_text_async=_speak_text_async)
+
+
+@pytest.fixture()
+def azure(settings: dict[str, Any]) -> Iterator[_AzureSpeech]:
+    """The azure engine with three voices; the first one speaks Spanish."""
+    pytest.importorskip("azure.cognitiveservices.speech")
+    from ai_api_unified.voice import ai_voice_azure
+
+    list_voices = [
+        ai_voice_azure.AIVoiceSelectionAzure(
+            voice_id=str_id,
+            voice_name=str_id,
+            language=str_locale[:2],
+            locale=str_locale,
+        )
+        for str_id, str_locale in (
+            ("es-MX-DaliaNeural", "es-MX"),
+            ("en-US-Ava:DragonHDLatestNeural", "en-US"),
+            ("en-US-AlloyMultilingualNeuralHD", "en-US"),
+        )
+    ]
+    settings |= {
+        "AI_VOICE_ENGINE": "azure",
+        "MICROSOFT_COGNITIVE_SERVICES_API_KEY": "test-azure-key",
+        "MICROSOFT_COGNITIVE_SERVICES_REGION": "westus2",
+    }
+    env = Mock()
+    env.get_setting.side_effect = lambda key, default=None: settings.get(key, default)
+    speech = _AzureSpeech()
+    with (
+        patch.object(ai_voice_azure, "EnvSettings", return_value=env),
+        patch.object(
+            ai_voice_azure.speechsdk, "SpeechConfig", return_value=MagicMock()
+        ),
+        patch.object(ai_voice_azure.speechsdk, "SpeechSynthesizer", speech.build),
+        patch.object(
+            ai_voice_azure.AIVoiceAzure, "_build_voice_catalog", lambda _: list_voices
+        ),
+    ):
+        yield speech
+
+
+class TestAzureVoices:
+    @pytest.mark.parametrize(
+        ("str_voice_id", "str_model"),
+        [
+            ("en-US-JennyNeural", "neural"),
+            ("en-US-Ava:DragonHDLatestNeural", "neural_hd"),
+            ("en-US-AlloyMultilingualNeural", "openai_neural"),
+            ("en-US-AlloyMultilingualNeuralHD", "openai_hd"),
+            ("en-US-AlloyTurboMultilingualNeural", "neural"),
+        ],
+    )
+    def test_the_voice_id_gives_the_model_family(
+        self, str_voice_id: str, str_model: str
+    ) -> None:
+        pytest.importorskip("azure.cognitiveservices.speech")
+        from ai_api_unified.voice.ai_voice_azure import (
+            AIVoiceAzure,
+            AIVoiceSelectionAzure,
+        )
+
+        voice = AIVoiceSelectionAzure(voice_id=str_voice_id, voice_name="x")
+        assert AIVoiceAzure.model_for_voice(voice) == str_model
+
+    def test_a_denied_family_is_refused_when_a_call_uses_its_voice(
+        self, settings: dict[str, Any], azure: _AzureSpeech
+    ) -> None:
+        settings["config"] = AIModelsConfig.model_validate(
+            {"deny": ["azure:neural_hd"]}
+        )
+        client = AIFactory.get_ai_voice_client()
+        _, voice_hd, voice_openai = client.list_available_voices
+
+        with pytest.raises(AiModelDeniedError, match="azure:neural_hd"):
+            client.text_to_voice(
+                text_to_convert="hello",
+                voice=voice_hd,
+                audio_format=client.default_audio_format,
+            )
+        with pytest.raises(AiModelDeniedError, match="azure:neural_hd"):
+            client.stream_audio("hello", voice=voice_hd)
+        assert azure.list_calls == []
+
+        client.text_to_voice(
+            text_to_convert="hello",
+            voice=voice_openai,
+            audio_format=client.default_audio_format,
+        )
+        assert azure.list_calls == [("en-US-AlloyMultilingualNeuralHD", "en-US")]
+
+    def test_the_selected_voice_keeps_its_language(self, azure: _AzureSpeech) -> None:
+        client = AIFactory.get_ai_voice_client()
+        assert asyncio.run(client.atext_to_voice("hola")) == b"audio"
+        assert azure.list_calls == [("es-MX-DaliaNeural", "es-MX")]
 
 
 class TestModelCheck:
