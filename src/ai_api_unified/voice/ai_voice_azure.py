@@ -1,15 +1,16 @@
 # src/ai_api_unified/voice/ai_voice_azure.py
 from __future__ import annotations
 
-import html
 import logging
 import re
 import secrets
 import time
 from typing import Any, ClassVar
+from xml.parsers import expat
 
 import azure.cognitiveservices.speech as speechsdk
 
+from ..ai_provider_exceptions import AiModelDeniedError
 from ..util import EnvSettings
 from .ai_voice_base import (
     AiApiObservedTtsResultModel,
@@ -23,14 +24,11 @@ from .audio_models import AudioFormat
 logger = logging.getLogger(__name__)
 
 # en-US-AlloyMultilingualNeural and en-US-AlloyMultilingualNeuralHD. Azure's own
-# Turbo voices, such as en-US-AlloyTurboMultilingualNeural, share the names.
+# Turbo voices, such as en-US-AlloyTurboMultilingualNeural, share the names. The
+# long form of a name ends "(en-US, AlloyMultilingualNeural)".
 PATTERN_OPENAI_VOICE: re.Pattern[str] = re.compile(
-    r"-(?:alloy|echo|fable|nova|onyx|shimmer)multilingualneural(hd)?$", re.IGNORECASE
-)
-# Every name="..." in SSML. Only <voice> has one that matters, and matching them
-# all leaves no way to write the tag that this misses.
-PATTERN_SSML_NAME: re.Pattern[str] = re.compile(
-    r"\bname\s*=\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL
+    r"[-\s](?:alloy|echo|fable|nova|onyx|shimmer)multilingualneural(hd)?\)?\s*$",
+    re.IGNORECASE,
 )
 
 
@@ -161,6 +159,53 @@ class AIVoiceAzure(AIVoiceBase):
             return "openai_hd" if match.group(1) else "openai_neural"
         # Normal return: one of the standard voices.
         return "neural"
+
+    def _require_ssml_voices_allowed(self, str_ssml: str) -> None:
+        """
+        Applies models.json to every voice the SSML switches to. SSML goes to
+        Azure unread when no family is denied.
+
+        Raises:
+            AiModelDeniedError: The SSML names a voice of a denied family.
+            ValueError: A family is denied and the SSML is not well formed.
+        """
+        dict_denied: dict[str, AiModelDeniedError] = {}
+        # Loop over the families, keeping the refusal of each denied one.
+        for model in self.list_models_capabilities:
+            try:
+                self._require_model_allowed(model.name)
+            except AiModelDeniedError as error:
+                dict_denied[model.name] = error
+        if not dict_denied:
+            # Early return: every voice may be used.
+            return None
+        list_voice_ids: list[str] = []
+
+        def _note_voice(str_tag: str, dict_attributes: dict[str, str]) -> None:
+            if str_tag.rpartition(":")[2].lower() == "voice":
+                list_voice_ids.extend(
+                    str_value
+                    for str_name, str_value in dict_attributes.items()
+                    if str_name.lower() == "name"
+                )
+
+        # Without namespaces, so an undeclared prefix is Azure's to judge.
+        parser = expat.ParserCreate()
+        parser.StartElementHandler = _note_voice
+        try:
+            parser.Parse(str_ssml, True)
+        except expat.ExpatError as error:
+            raise ValueError(
+                f"The SSML is not well formed ({error}), so its voices cannot "
+                "be checked against the deny list in models.json."
+            ) from error
+        # Loop over the voices named, refusing the first denied one.
+        for str_voice_id in list_voice_ids:
+            str_family: str = self.model_for_voice(str_voice_id)
+            if str_family in dict_denied:
+                raise dict_denied[str_family]
+        # Normal return: every voice named may be used.
+        return None
 
     def _initialize_models_and_capabilities(self) -> list[AIVoiceModelBase]:
         """Creates a structured list of models from the definitions registry."""
@@ -325,14 +370,10 @@ class AIVoiceAzure(AIVoiceBase):
         Raises:
             AiModelDeniedError: models.json denies the model family of the
                 voice, or of one the SSML names.
+            ValueError: A family is denied and the SSML is not well formed,
+                so its voices cannot be checked.
         """
         self._require_model_allowed(self.model_for_voice(voice.voice_id))
-        if use_ssml:
-            # Loop over the voices the caller's markup switches to.
-            for match in PATTERN_SSML_NAME.finditer(text_to_convert):
-                self._require_model_allowed(
-                    self.model_for_voice(html.unescape(match.group(2)))
-                )
         if speaking_rate != 1.0 and not use_ssml:
             raise ValueError("speaking_rate different from 1.0 requires use_ssml=True")
 
@@ -357,6 +398,7 @@ class AIVoiceAzure(AIVoiceBase):
                 f"<speak version='1.0' xml:lang='{voice.locale}'>"
                 f"<voice name='{voice.voice_id}'>{rate_prosody}</voice></speak>"
             )
+            self._require_ssml_voices_allowed(payload)
 
             def invoke_synthesis() -> speechsdk.SpeechSynthesisResult:
                 return self.client.speak_ssml_async(payload).get()

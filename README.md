@@ -1642,7 +1642,8 @@ like a radio advertisement when it gets no prompt.
   around the lists.
 - On `azure`, the voice decides the model, so `model_name` raises
   `AiProviderCapabilityUnsupportedError`. A deny rule such as `azure:neural_hd`
-  refuses that family's voices when a call uses one, in SSML too.
+  refuses that family's voices when a call uses one, in SSML too. SSML that is
+  not well formed then raises `ValueError`.
 
 Call events and cost reports name the model used. They carry no dollar cost for
 speech.

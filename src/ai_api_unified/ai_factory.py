@@ -110,6 +110,7 @@ from .voice.ai_voice_base import AIVoiceBase
 from .voice.ai_voice_factory import (
     AI_VOICE_ENGINE_ENV_KEY,
     AI_VOICE_MODEL_NAME_KEY,
+    FROZENSET_MODEL_NAME_VOICE_ENGINES,
     AIVoiceFactory,
     configured_voice_model,
 )
@@ -2998,20 +2999,25 @@ class AIFactory:
         if str_credential_id is not None:
             voice_client.credential_id = str_credential_id
         # Every call is checked too: selected_model can change, and on Azure
-        # the voice picks the model. The allow list counts only when the model
-        # built here is on it, for the reason above.
-        policy_call: AIModelPolicy = (
-            policy
-            if policy.is_allowed(
-                str_voice_engine, getattr(voice_client, "model_name", "")
+        # the voice picks the model. An allow list without the model built
+        # here is still no reason to refuse that model, or an Azure voice,
+        # since no caller can name a model there.
+        str_built: str = getattr(voice_client, "model_name", "")
+        bool_built_allowed: bool = policy.is_allowed(str_voice_engine, str_built)
+
+        def _require_call_allowed(str_model: str) -> None:
+            bool_selected: bool = (
+                str_model != str_built
+                and str_voice_engine in FROZENSET_MODEL_NAME_VOICE_ENGINES
             )
-            else policy_default
-        )
-        voice_client.set_model_policy(
-            lambda str_model: AIFactory._require_allowed(
-                policy_call, str_voice_engine, str_model, "voice model"
+            AIFactory._require_allowed(
+                policy if bool_built_allowed or bool_selected else policy_default,
+                str_voice_engine,
+                str_model,
+                "voice model",
             )
-        )
+
+        voice_client.set_model_policy(_require_call_allowed)
         if not str_model_name:
             AIFactory._require_default_allowed(
                 voice_client,

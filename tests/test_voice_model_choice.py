@@ -249,14 +249,23 @@ class TestRefusals:
         assert "allow list" not in caplog.text
 
     @pytest.mark.parametrize(
-        "dict_rules",
-        [{"deny": ["openai:tts-1"]}, {"allow": ["openai:tts-1-hd"]}],
+        ("dict_rules", "str_model"),
+        [
+            ({"deny": ["openai:tts-1"]}, "tts-1-hd"),
+            ({"allow": ["openai:tts-1-hd"]}, "tts-1-hd"),
+            # The default works although the list lacks it; another does not.
+            ({"allow": ["claude:*"]}, None),
+        ],
     )
     def test_a_model_selected_later_is_checked_by_the_call(
-        self, settings: dict[str, Any], speech: _Speech, dict_rules: dict[str, Any]
+        self,
+        settings: dict[str, Any],
+        speech: _Speech,
+        dict_rules: dict[str, Any],
+        str_model: str | None,
     ) -> None:
         settings["config"] = AIModelsConfig.model_validate(dict_rules)
-        client = AIFactory.get_ai_voice_client(model_name="tts-1-hd")
+        client = AIFactory.get_ai_voice_client(model_name=str_model)
         _speak(client)
         client.selected_model = next(
             m for m in client.list_models_capabilities if m.name == "tts-1"
@@ -310,7 +319,9 @@ class _AzureSpeech:
             )
             return SimpleNamespace(get=lambda: result)
 
-        return SimpleNamespace(speak_text_async=_speak_text_async)
+        return SimpleNamespace(
+            speak_text_async=_speak_text_async, speak_ssml_async=_speak_text_async
+        )
 
 
 @pytest.fixture()
@@ -362,6 +373,7 @@ class TestAzureVoices:
             ("en-US-AlloyMultilingualNeural", "openai_neural"),
             ("en-US-AlloyMultilingualNeuralHD", "openai_hd"),
             ("en-US-AlloyTurboMultilingualNeural", "neural"),
+            ("Microsoft Voice (en-US, AlloyMultilingualNeuralHD)", "openai_hd"),
         ],
     )
     def test_the_voice_id_gives_the_model_family(
@@ -404,6 +416,7 @@ class TestAzureVoices:
             "<voice name='en-US-Ava:DragonHDLatestNeural'>",
             '<voice effect=">" name = "en-US-Ava:DragonHDLatestNeural">',
             "<voice name='en-US-Ava&#58;&#68;ragonHDLatestNeural'>",
+            "<!-- name=' --><voice name='en-US-Ava:DragonHDLatestNeural'>",
         ],
     )
     def test_a_denied_family_is_refused_inside_ssml(
@@ -421,6 +434,46 @@ class TestAzureVoices:
                 use_ssml=True,
             )
         assert azure.list_calls == []
+
+    def test_ssml_is_read_only_when_a_family_is_denied(
+        self, settings: dict[str, Any], azure: _AzureSpeech
+    ) -> None:
+        def _speak_ssml(str_text: str) -> None:
+            client = AIFactory.get_ai_voice_client()
+            client.text_to_voice(
+                text_to_convert=str_text,
+                voice=client.get_default_voice(),
+                audio_format=client.default_audio_format,
+                use_ssml=True,
+            )
+
+        str_broken = "salt & pepper <break>"
+        _speak_ssml(str_broken)
+        settings["config"] = AIModelsConfig.model_validate(
+            {"deny": ["azure:neural_hd"]}
+        )
+        with pytest.raises(ValueError, match="not well formed"):
+            _speak_ssml(str_broken)
+        # Words that only look like a voice, and a prefix Azure knows.
+        _speak_ssml("say name='en-US-Ava:DragonHDLatestNeural' aloud")
+        _speak_ssml("<mstts:express-as style='cheerful'>hello</mstts:express-as>")
+        assert len(azure.list_calls) == 3
+
+    def test_an_allow_list_without_azure_refuses_no_voice(
+        self, settings: dict[str, Any], azure: _AzureSpeech
+    ) -> None:
+        dict_rules: dict[str, Any] = {"allow": ["claude:*"]}
+        for bool_refused in (False, True):
+            settings["config"] = AIModelsConfig.model_validate(dict_rules)
+            client = AIFactory.get_ai_voice_client()
+            voice_hd = client.list_available_voices[1]
+            if bool_refused:
+                with pytest.raises(AiModelDeniedError, match="allow list"):
+                    client.stream_audio("hello", voice=voice_hd)
+            else:
+                assert client.stream_audio("hello", voice=voice_hd) == b"audio"
+            # An allow list that names a family means the others are out.
+            dict_rules = {"allow": ["azure:neural"]}
 
     def test_the_selected_voice_keeps_its_language(self, azure: _AzureSpeech) -> None:
         client = AIFactory.get_ai_voice_client()
