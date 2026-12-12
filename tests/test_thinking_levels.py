@@ -493,15 +493,69 @@ class TestBedrockRequests:
         assert "temperature" not in kwargs["inferenceConfig"]
         assert "topP" not in kwargs["inferenceConfig"]
 
-    def test_adaptive_claude_keeps_sampling_and_sends_effort(self) -> None:
-        client = _bedrock("us.anthropic.claude-sonnet-4-6-v1")
+    @pytest.mark.parametrize(
+        "str_model",
+        ["us.anthropic.claude-sonnet-4-6", "us.anthropic.claude-opus-4-6-v1"],
+    )
+    def test_adaptive_claude_sends_effort_and_drops_sampling(
+        self, str_model: str
+    ) -> None:
+        client = _bedrock(str_model)
         client.send_prompt("hi", max_response_tokens=8000)
         kwargs = client.client.converse.call_args.kwargs
         assert kwargs["additionalModelRequestFields"] == {
             "output_config": {"effort": "medium"},
             "thinking": {"type": "adaptive"},
         }
-        assert kwargs["inferenceConfig"]["temperature"] == 0.2
+        assert kwargs["inferenceConfig"] == {"maxTokens": 8000}
+
+    def test_adaptive_claude_streaming_drops_sampling(self) -> None:
+        client = _bedrock("us.anthropic.claude-sonnet-4-6")
+        client.client.converse_stream.return_value = {
+            "stream": [
+                {"contentBlockDelta": {"delta": {"text": "ok"}}},
+                {"messageStop": {"stopReason": "end_turn"}},
+            ]
+        }
+        assert list(client.send_prompt_streaming("hi")) == ["ok"]
+        kwargs = client.client.converse_stream.call_args.kwargs
+        assert kwargs["additionalModelRequestFields"]["thinking"] == {
+            "type": "adaptive"
+        }
+        assert "temperature" not in kwargs["inferenceConfig"]
+        assert "topP" not in kwargs["inferenceConfig"]
+
+    def test_adaptive_claude_strict_schema_drops_sampling(self) -> None:
+        client = _bedrock("us.anthropic.claude-sonnet-4-6")
+        client.client.converse.return_value = {
+            "output": {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"text": '{"word": "hi"}'}],
+                }
+            },
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 9, "outputTokens": 4, "totalTokens": 13},
+        }
+        assert client.strict_schema_prompt("Say hi", _Word).word == "hi"
+        kwargs = client.client.converse.call_args.kwargs
+        assert kwargs["additionalModelRequestFields"]["thinking"] == {
+            "type": "adaptive"
+        }
+        assert kwargs["inferenceConfig"] == {"maxTokens": 2048}
+
+    def test_adaptive_claude_sends_only_temperature_with_thinking_off(self) -> None:
+        client = _bedrock("us.anthropic.claude-sonnet-4-6")
+        token = THINKING_CALL_OVERRIDE.set(L.OFF)
+        try:
+            client.send_prompt("hi", max_response_tokens=8000)
+        finally:
+            THINKING_CALL_OVERRIDE.reset(token)
+        kwargs = client.client.converse.call_args.kwargs
+        assert kwargs["additionalModelRequestFields"] == {
+            "thinking": {"type": "disabled"}
+        }
+        assert kwargs["inferenceConfig"] == {"maxTokens": 8000, "temperature": 0.2}
 
     def test_budget_claude_default_cap_rises_so_the_level_applies(self) -> None:
         client = _bedrock("us.anthropic.claude-haiku-4-5-20251001-v1:0")
@@ -516,7 +570,8 @@ class TestBedrockRequests:
         # An explicit small cap is the caller's and stays; thinking is off.
         client.send_prompt("hi", max_response_tokens=512)
         kwargs = client.client.converse.call_args.kwargs
-        assert kwargs["inferenceConfig"]["maxTokens"] == 512
+        # Claude rejects a temperature and a topP in one request.
+        assert kwargs["inferenceConfig"] == {"maxTokens": 512, "temperature": 0.2}
         assert "additionalModelRequestFields" not in kwargs
         assert client.last_thinking.reason == "max_tokens_too_small"
 
