@@ -16,7 +16,8 @@ version lives in `pyproject.toml` (see the README release section).
   same mistake in `voice.model` raises `AiProviderConfigurationValueError`.
 - The allow and deny lists apply to voice, and a named OpenAI speech model
   goes through the configured-model check. On `azure` a rule such as
-  `azure:neural_hd` refuses that family's voices when a call uses one.
+  `azure:neural_hd` refuses that family's voices when a call uses one, in SSML
+  too.
 - `gpt-4o-mini-tts` takes `text_to_voice_with_emotion_prompt`.
 - `AIVoiceBase.model_name`: the model a voice client speaks with.
 

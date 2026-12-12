@@ -1,6 +1,7 @@
 # src/ai_api_unified/voice/ai_voice_azure.py
 from __future__ import annotations
 
+import html
 import logging
 import re
 import secrets
@@ -25,6 +26,11 @@ logger = logging.getLogger(__name__)
 # Turbo voices, such as en-US-AlloyTurboMultilingualNeural, share the names.
 PATTERN_OPENAI_VOICE: re.Pattern[str] = re.compile(
     r"-(?:alloy|echo|fable|nova|onyx|shimmer)multilingualneural(hd)?$", re.IGNORECASE
+)
+# Every name="..." in SSML. Only <voice> has one that matters, and matching them
+# all leaves no way to write the tag that this misses.
+PATTERN_SSML_NAME: re.Pattern[str] = re.compile(
+    r"\bname\s*=\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL
 )
 
 
@@ -144,12 +150,12 @@ class AIVoiceAzure(AIVoiceBase):
             self.selected_voice = None
 
     @staticmethod
-    def model_for_voice(voice: AIVoiceSelectionBase) -> str:
+    def model_for_voice(str_voice_id: str) -> str:
         """The model family an Azure voice belongs to, read from its id."""
-        if ":dragonhd" in voice.voice_id.lower():
+        if ":dragonhd" in str_voice_id.lower():
             # Early return: an HD voice, such as en-US-Ava:DragonHDLatestNeural.
             return "neural_hd"
-        match: re.Match[str] | None = PATTERN_OPENAI_VOICE.search(voice.voice_id)
+        match: re.Match[str] | None = PATTERN_OPENAI_VOICE.search(str_voice_id)
         if match is not None:
             # Early return: an OpenAI voice served by Azure.
             return "openai_hd" if match.group(1) else "openai_neural"
@@ -317,10 +323,16 @@ class AIVoiceAzure(AIVoiceBase):
             Raw audio bytes returned by the Azure SDK for the completed synthesis request.
 
         Raises:
-            AiModelDeniedError: models.json denies the voice's model family.
+            AiModelDeniedError: models.json denies the model family of the
+                voice, or of one the SSML names.
         """
-        if self._callable_require_model is not None:
-            self._callable_require_model(self.model_for_voice(voice))
+        self._require_model_allowed(self.model_for_voice(voice.voice_id))
+        if use_ssml:
+            # Loop over the voices the caller's markup switches to.
+            for match in PATTERN_SSML_NAME.finditer(text_to_convert):
+                self._require_model_allowed(
+                    self.model_for_voice(html.unescape(match.group(2)))
+                )
         if speaking_rate != 1.0 and not use_ssml:
             raise ValueError("speaking_rate different from 1.0 requires use_ssml=True")
 

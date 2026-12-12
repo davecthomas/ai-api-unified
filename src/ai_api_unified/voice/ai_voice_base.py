@@ -286,8 +286,8 @@ class AIVoiceBase(BaseModel, ABC):
     # config_id / config_version / service the factory stamps; every call
     # carries them as tags.
     _dict_config_tags: dict[str, str] = PrivateAttr(default_factory=dict)
-    # Raises when models.json denies a model; the factory sets it. For engines
-    # whose voice decides the model, so each call can be a different one.
+    # Raises when models.json denies a model; the factory sets it, and every
+    # call applies it to the model it is about to use.
     _callable_require_model: Callable[[str], None] | None = PrivateAttr(default=None)
     # Non-secret label of the per-call credentials the factory built this
     # client with (ai_credentials.py), or None for the process's own.
@@ -323,11 +323,18 @@ class AIVoiceBase(BaseModel, ABC):
 
     def set_model_policy(self, callable_require_model: Callable[[str], None]) -> None:
         """
-        Records the models.json check for engines whose voice decides the
-        model. It takes a model name and raises when the model is denied.
+        Records the models.json check each call makes. It takes a model name
+        and raises when the model is denied.
         """
         self._callable_require_model = callable_require_model
         # Normal return after recording the check.
+        return None
+
+    def _require_model_allowed(self, str_model: str) -> None:
+        """Raises AiModelDeniedError when models.json denies the model."""
+        if self._callable_require_model is not None:
+            self._callable_require_model(str_model)
+        # Normal return: permitted, or a client no factory built.
         return None
 
     @property
@@ -426,7 +433,11 @@ class AIVoiceBase(BaseModel, ABC):
 
         Returns:
             Original provider byte payload from `callable_execute`.
+
+        Raises:
+            AiModelDeniedError: models.json denies the selected model.
         """
+        self._require_model_allowed(self.model_name)
         observability_middleware: AiApiObservabilityMiddleware = (
             self._get_observability_middleware()
         )

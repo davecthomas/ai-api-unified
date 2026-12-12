@@ -1637,10 +1637,12 @@ like a radio advertisement when it gets no prompt.
 - A model the [allow and deny lists](#allow-and-deny-lists) refuse raises
   `AiModelDeniedError`. The voice engine's name there is `google`, not
   `google-gemini`. The deny list also covers an engine's default model. A
-  default missing from the allow list still works and logs a warning.
+  default missing from the allow list still works and logs a warning. Each call
+  checks its model again, so setting `selected_model` later does not get
+  around the lists.
 - On `azure`, the voice decides the model, so `model_name` raises
   `AiProviderCapabilityUnsupportedError`. A deny rule such as `azure:neural_hd`
-  refuses that family's voices when a call uses one.
+  refuses that family's voices when a call uses one, in SSML too.
 
 Call events and cost reports name the model used. They carry no dollar cost for
 speech.

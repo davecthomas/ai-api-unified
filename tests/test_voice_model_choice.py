@@ -248,6 +248,25 @@ class TestRefusals:
         AIFactory.get_ai_voice_client()
         assert "allow list" not in caplog.text
 
+    @pytest.mark.parametrize(
+        "dict_rules",
+        [{"deny": ["openai:tts-1"]}, {"allow": ["openai:tts-1-hd"]}],
+    )
+    def test_a_model_selected_later_is_checked_by_the_call(
+        self, settings: dict[str, Any], speech: _Speech, dict_rules: dict[str, Any]
+    ) -> None:
+        settings["config"] = AIModelsConfig.model_validate(dict_rules)
+        client = AIFactory.get_ai_voice_client(model_name="tts-1-hd")
+        _speak(client)
+        client.selected_model = next(
+            m for m in client.list_models_capabilities if m.name == "tts-1"
+        )
+        with pytest.raises(AiModelDeniedError, match="openai:tts-1 "):
+            _speak(client)
+        with pytest.raises(AiModelDeniedError, match="openai:tts-1 "):
+            client.stream_audio("hello")
+        assert [r["model"] for r in speech.requests] == ["tts-1-hd"]
+
     def test_a_denied_engine_is_never_built(self, settings: dict[str, Any]) -> None:
         settings["config"] = AIModelsConfig.model_validate({"deny": ["openai"]})
         with patch.object(AIVoiceFactory, "create") as create:
@@ -349,13 +368,9 @@ class TestAzureVoices:
         self, str_voice_id: str, str_model: str
     ) -> None:
         pytest.importorskip("azure.cognitiveservices.speech")
-        from ai_api_unified.voice.ai_voice_azure import (
-            AIVoiceAzure,
-            AIVoiceSelectionAzure,
-        )
+        from ai_api_unified.voice.ai_voice_azure import AIVoiceAzure
 
-        voice = AIVoiceSelectionAzure(voice_id=str_voice_id, voice_name="x")
-        assert AIVoiceAzure.model_for_voice(voice) == str_model
+        assert AIVoiceAzure.model_for_voice(str_voice_id) == str_model
 
     def test_a_denied_family_is_refused_when_a_call_uses_its_voice(
         self, settings: dict[str, Any], azure: _AzureSpeech
@@ -382,6 +397,30 @@ class TestAzureVoices:
             audio_format=client.default_audio_format,
         )
         assert azure.list_calls == [("en-US-AlloyMultilingualNeuralHD", "en-US")]
+
+    @pytest.mark.parametrize(
+        "str_tag",
+        [
+            "<voice name='en-US-Ava:DragonHDLatestNeural'>",
+            '<voice effect=">" name = "en-US-Ava:DragonHDLatestNeural">',
+            "<voice name='en-US-Ava&#58;&#68;ragonHDLatestNeural'>",
+        ],
+    )
+    def test_a_denied_family_is_refused_inside_ssml(
+        self, settings: dict[str, Any], azure: _AzureSpeech, str_tag: str
+    ) -> None:
+        settings["config"] = AIModelsConfig.model_validate(
+            {"deny": ["azure:neural_hd"]}
+        )
+        client = AIFactory.get_ai_voice_client()
+        with pytest.raises(AiModelDeniedError, match="azure:neural_hd"):
+            client.text_to_voice(
+                text_to_convert=f"hello</voice>{str_tag}secret",
+                voice=client.get_default_voice(),
+                audio_format=client.default_audio_format,
+                use_ssml=True,
+            )
+        assert azure.list_calls == []
 
     def test_the_selected_voice_keeps_its_language(self, azure: _AzureSpeech) -> None:
         client = AIFactory.get_ai_voice_client()
