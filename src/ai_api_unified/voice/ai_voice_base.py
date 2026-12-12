@@ -48,6 +48,14 @@ from ..util.utils import is_hex_enabled
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
 
+class SpeechModelRefusedError(AiProviderConfigurationError):
+    """
+    The engine has no such speech model, or the model is retired. It sets a
+    wrong model apart from other configuration problems, so AIVoiceFactory can
+    tell a caller's mistake from the deployment's.
+    """
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Selected-voice container
 # ──────────────────────────────────────────────────────────────────────────────
@@ -682,8 +690,8 @@ class AIVoiceBase(BaseModel, ABC):
             The entry for that model.
 
         Raises:
-            AiProviderConfigurationError: The engine has no such model, or
-                the model is retired.
+            SpeechModelRefusedError: The engine has no such model, or the
+                model is retired.
         """
         str_model_name: str = (model_name or "").strip()
         model: AIVoiceModelBase | None = (
@@ -702,13 +710,16 @@ class AIVoiceBase(BaseModel, ABC):
             str_known: str = ", ".join(
                 entry.name for entry in self.list_models_capabilities or []
             )
-            raise AiProviderConfigurationError(
+            raise SpeechModelRefusedError(
                 f"Voice engine {self.engine!r} has no speech model "
                 f"{str_model_name!r}. Its models: {str_known}."
             )
-        enforce_model_lifecycle(
-            self._resolve_observability_provider_vendor(), model.name
-        )
+        try:
+            enforce_model_lifecycle(
+                self._resolve_observability_provider_vendor(), model.name
+            )
+        except AiProviderConfigurationError as exception:
+            raise SpeechModelRefusedError(str(exception)) from exception
         # Normal return with the model's entry.
         return model
 
@@ -798,14 +809,17 @@ class AIVoiceBase(BaseModel, ABC):
         speaking_rate: float = 1.0,
         use_ssml: bool = False,
     ) -> bytes:
-        """Async twin of text_to_voice; runs on a worker thread."""
+        """
+        Async twin of text_to_voice; runs on a worker thread. Without a voice
+        or format it uses the client's selected voice and default format.
+        """
         # Normal return with the audio. The arguments go by keyword: every
         # engine's text_to_voice is keyword-only.
         return await asyncio.to_thread(
             self.text_to_voice,
             text_to_convert=text_to_convert,
-            voice=voice,
-            audio_format=audio_format,
+            voice=voice or self.selected_voice or self.get_default_voice(),
+            audio_format=audio_format or self.default_audio_format,
             speaking_rate=speaking_rate,
             use_ssml=use_ssml,
         )

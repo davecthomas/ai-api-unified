@@ -109,6 +109,7 @@ from .util.env_settings import EnvSettings
 from .voice.ai_voice_base import AIVoiceBase
 from .voice.ai_voice_factory import (
     AI_VOICE_ENGINE_ENV_KEY,
+    AI_VOICE_MODEL_NAME_KEY,
     AIVoiceFactory,
     configured_voice_model,
 )
@@ -188,8 +189,8 @@ SPEECH_TO_SPEECH_MODEL_NAME_KEY: str = "SPEECH_TO_SPEECH_MODEL_NAME"
 
 # Settings a models document passed to a factory call answers in place of
 # the process settings: the sections the factory itself resolves
-# (completions, classifier, router, model_check; allow and deny are read
-# from the document directly). A key the document leaves unset takes the
+# (completions, classifier, router, voice, model_check; allow and deny are
+# read from the document directly). A key the document leaves unset takes the
 # library default, never the process's value, so one caller's document is
 # never completed from another configuration.
 FROZENSET_DOCUMENT_SETTINGS: frozenset[str] = frozenset(
@@ -206,6 +207,8 @@ FROZENSET_DOCUMENT_SETTINGS: frozenset[str] = frozenset(
         "CLASSIFIER_THINKING",
         SPEECH_TO_SPEECH_ENGINE_KEY,
         SPEECH_TO_SPEECH_MODEL_NAME_KEY,
+        AI_VOICE_ENGINE_ENV_KEY,
+        AI_VOICE_MODEL_NAME_KEY,
         AI_MODEL_CHECK_KEY,
         AI_MODEL_CHECK_TIMEOUT_SECONDS_KEY,
     }

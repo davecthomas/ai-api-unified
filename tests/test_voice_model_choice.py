@@ -204,6 +204,13 @@ class TestRefusals:
             with pytest.raises(AiProviderConfigurationValueError, match="tts-9"):
                 build()
 
+    def test_another_configuration_problem_is_not_the_callers(
+        self, settings: dict[str, Any]
+    ) -> None:
+        settings["OPENAI_BASE_URL_OVERRIDE"] = "http://insecure.invalid/v1"
+        with pytest.raises(AiProviderConfigurationValueError, match="insecure"):
+            AIFactory.get_ai_voice_client(model_name="tts-1")
+
     def test_a_denied_model_is_refused_before_anything_is_built(
         self, settings: dict[str, Any]
     ) -> None:
@@ -355,6 +362,16 @@ class TestADocumentForOneCall:
             "AI_MODELS_CONFIG", '{"voice": {"engine": "openai", "model": "tts-1"}}'
         )
         assert self._build(voice={"engine": "openai"}).model_name == "tts-1-hd"
+
+    def test_it_wins_over_the_environment(
+        self, process_document: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("AI_VOICE_ENGINE", "elevenlabs")
+        monkeypatch.setenv("AI_VOICE_MODEL_NAME", "tts-1-hd")
+        client = self._build(voice={"engine": "openai", "model": "tts-1"})
+        assert (client.engine, client.model_name) == ("openai", "tts-1")
+        with pytest.raises(ValueError, match="voice.engine"):
+            self._build()
 
     def test_its_bad_model_is_a_configuration_error(
         self, process_document: None

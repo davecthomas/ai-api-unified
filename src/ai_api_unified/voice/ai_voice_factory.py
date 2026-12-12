@@ -21,7 +21,7 @@ from ai_api_unified.ai_provider_registry import (
     get_ai_provider_spec,
 )
 from ai_api_unified.util.env_settings import EnvSettings
-from ai_api_unified.voice.ai_voice_base import AIVoiceBase
+from ai_api_unified.voice.ai_voice_base import AIVoiceBase, SpeechModelRefusedError
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -174,7 +174,7 @@ class AIVoiceFactory:
             # Normal return with resolved voice provider client.
             return voice_provider_client
         except AiProviderConfigurationError as exception:
-            if str_named_model:
+            if str_named_model and isinstance(exception, SpeechModelRefusedError):
                 # The caller named the model, so the caller can fix it.
                 raise
             raise AiProviderConfigurationValueError(

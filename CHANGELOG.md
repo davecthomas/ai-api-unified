@@ -30,12 +30,16 @@ version lives in `pyproject.toml` (see the README release section).
 - A configuration problem found while building a voice client, such as an
   `http://` base URL, raises `AiProviderConfigurationValueError`, as it does
   for the other capabilities. It is still an `AiProviderConfigurationError`.
+- A models document passed on the call decides the voice engine and model by
+  itself, as it does for completions. The `AI_VOICE_ENGINE` environment
+  variable no longer overrides it or fills it in.
 - Google speech models report no speaking-rate range. They published 0.25 to
   2.0 and ignored the rate.
 
 ### Fixed
 
-- `atext_to_voice` raised `TypeError` on every voice engine.
+- `atext_to_voice` raised `TypeError` on every voice engine. Without a voice
+  or format it uses the client's own.
 - ElevenLabs `text_to_voice` takes `speaking_rate`. It raised `TypeError`,
   although the engine published a range of 0.7 to 1.2. Its capabilities also
   list its audio formats now.

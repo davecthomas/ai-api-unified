@@ -27,7 +27,8 @@ from ai_api_unified.middleware.observability_runtime import (
     push_observability_tags,
     reset_observability_context,
 )
-from ai_api_unified.voice.ai_voice_base import AIVoiceBase
+from ai_api_unified.voice.ai_voice_base import AIVoiceBase, AIVoiceSelectionBase
+from ai_api_unified.voice.audio_models import AudioFormat
 from tests.test_request_cost import GPT_COST, _chain, _err, _PricedEngine
 
 
@@ -170,11 +171,21 @@ class TestThreadedTwins:
                 self._runs_off_the_loop(getattr(videos, str_async)(*args), target)
 
     def test_voice(self) -> None:
-        voice = _concrete(AIVoiceBase)
+        voice = type(_concrete(AIVoiceBase)).model_construct(
+            list_available_voices=[
+                AIVoiceSelectionBase(voice_id="v1", voice_name="One")
+            ],
+            default_audio_format=AudioFormat(
+                key="wav", description="WAV", file_extension=".wav"
+            ),
+        )
         with patch.object(AIVoiceBase, "text_to_voice") as target:
             seen = self._runs_off_the_loop(voice.atext_to_voice("hello"), target)
         # By keyword: every engine's text_to_voice is keyword-only.
         assert seen["args"] == ()
         assert seen["kwargs"]["text_to_convert"] == "hello"
+        # The engines need both; None would reach them otherwise.
+        assert seen["kwargs"]["voice"].voice_id == "v1"
+        assert seen["kwargs"]["audio_format"].key == "wav"
         with patch.object(AIVoiceBase, "speech_to_text") as target:
             self._runs_off_the_loop(voice.aspeech_to_text(b"x"), target)

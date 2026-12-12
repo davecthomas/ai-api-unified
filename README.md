@@ -3402,6 +3402,7 @@ the sections the factory resolves:
 - `completions`: `engine`, `model`, `fallbacks`, `fallback_on`, `thinking`,
   `cooldown`, `require`
 - `router` and `classifier`
+- `voice`: `engine`, `model`
 - `allow`, `deny`, and `model_check`
 - the `config_version` and `service` labels
 
