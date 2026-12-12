@@ -4,6 +4,22 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.12.0
+
+### Added
+
+- `AiModelRequiredError`: no model was named for an engine that has no
+  default (`azure-openai`, `openai-compatible`), and none is configured for
+  it. A server can answer it as a bad request, apart from a broken
+  deployment.
+
+### Changed
+
+- That case raised `AiProviderConfigurationValueError`. The new type is also
+  an `AiProviderConfigurationError` and a `ValueError`, so handlers for those
+  two keep working. A handler that names `AiProviderConfigurationValueError`
+  needs the new type to catch a missing model.
+
 ## 4.11.1
 
 ### Fixed

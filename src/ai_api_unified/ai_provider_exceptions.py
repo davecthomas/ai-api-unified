@@ -182,6 +182,19 @@ class AiProviderConfigurationValueError(AiProviderConfigurationError, ValueError
     """
 
 
+class AiModelRequiredError(AiProviderConfigurationError, ValueError):
+    """
+    No model was named for an engine that has no default model
+    (azure-openai, openai-compatible), and none is configured for it. Pass
+    `model_name`, or configure a model for that engine.
+
+    Separate from AiProviderConfigurationValueError, which reports a value
+    that is set and wrong, so a service can tell a request that left the
+    model out from a broken deployment. Also a ValueError, the type the
+    factory has always raised here, so existing handlers keep working.
+    """
+
+
 class AiModelUnreachableError(AiProviderConfigurationError):
     """
     The configured-model check found a model this deployment cannot call:

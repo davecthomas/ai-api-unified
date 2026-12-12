@@ -16,7 +16,12 @@ for str_module in ("openai", "anthropic", "boto3", "google.genai", "voyageai"):
     pytest.importorskip(str_module)
 
 from ai_api_unified.ai_factory import AIFactory
-from ai_api_unified.ai_provider_exceptions import AiModelDeniedError
+from ai_api_unified.ai_provider_exceptions import (
+    AiModelDeniedError,
+    AiModelRequiredError,
+    AiProviderConfigurationError,
+    AiProviderConfigurationValueError,
+)
 from ai_api_unified.completions.ai_anthropic_completions import AiAnthropicCompletions
 from ai_api_unified.completions.ai_bedrock_completions import AiBedrockCompletions
 from ai_api_unified.completions.ai_google_gemini_completions import (
@@ -128,6 +133,49 @@ class TestCompletions:
         _configure(monkeypatch, "COMPLETIONS", "openai", "gpt-6-luna")
         with pytest.raises(ValueError, match="needs a model"):
             AIFactory.get_ai_completions_client(completions_engine="azure-openai")
+
+    @pytest.mark.parametrize(
+        "completions",
+        [
+            {"engine": "claude", "model": "claude-sonnet-5-5"},
+            {"engine": "claude"},
+            {},
+        ],
+        ids=["another engine's model", "an engine and no model", "nothing"],
+    )
+    @pytest.mark.parametrize(
+        ("capability", "engine"),
+        [
+            ("completions", "azure-openai"),
+            ("completions", "openai-compatible"),
+            ("classification", "openai-compatible"),
+        ],
+    )
+    def test_a_missing_model_has_its_own_type(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capability: str,
+        engine: str,
+        completions: dict[str, str],
+    ) -> None:
+        """Whatever is configured, so a service can answer it as a bad request."""
+        _configure(monkeypatch, "COMPLETIONS", "", "")
+        monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test-key")
+        monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.openai.azure.com")
+        monkeypatch.setenv("OPENAI_COMPATIBLE_BASE_URL", "http://localhost:9/v1")
+        config = {"model_check": {"mode": "off"}, "completions": completions}
+        with pytest.raises(AiModelRequiredError, match="needs a model") as info:
+            if capability == "completions":
+                AIFactory.get_ai_completions_client(
+                    completions_engine=engine, config=config
+                )
+            else:
+                AIFactory.get_ai_classifier_client(
+                    classifier_engine=engine, config=config
+                )
+        assert isinstance(info.value, ValueError)
+        assert isinstance(info.value, AiProviderConfigurationError)
+        assert not isinstance(info.value, AiProviderConfigurationValueError)
 
     def test_a_blank_fallback_uses_its_own_default(
         self, monkeypatch: pytest.MonkeyPatch
