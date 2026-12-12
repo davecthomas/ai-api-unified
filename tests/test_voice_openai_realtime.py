@@ -518,6 +518,46 @@ class TestWrongReadings:
             ("It is −4 today.", "It is negative four today."),
             ("It opens at nine.", "It opens at 9."),
             ("The harbor master left.", "The harbormaster left."),
+            # Abbreviations said in full, with or without a full stop.
+            ("3 tbsp of sugar and salt", "three tablespoons of sugar and salt"),
+            (
+                "Mix 1/2 cup of flour w/ 3 tbsp of sugar and 2 tsp of salt.",
+                "Mix half a cup of flour with three tablespoons of sugar and two "
+                "teaspoons of salt.",
+            ),
+            ("Use the NW and SE gates.", "Use the northwest and southeast gates."),
+            ("Open Mon-Fri 9am-5pm.", "Open Monday through Friday, 9 a.m. to 5 p.m."),
+            (
+                "Send $20 to Dr Smith on Jan 5.",
+                "Send twenty dollars to Doctor Smith on January fifth.",
+            ),
+            (
+                "Room 12 costs €80 per night, tax incl.",
+                "Room twelve costs eighty euros per night, tax included.",
+            ),
+            ("The Q3 report is due on the 5th.", "The third quarter report is due on the fifth."),
+            ("It's 3x faster w/o caching.", "It's three times faster without caching."),
+            ("It weighs 5 lbs.", "It weighs five pounds."),
+            ("Add 2/3 cup.", "Add two thirds cup."),
+            # A word said on the other side of a number.
+            ("It costs $20.", "It costs 20 dollars."),
+            ("It costs $3.50.", "It costs 3 dollars and 50 cents."),
+            ("Due Dec 25, 2026.", "Due December 25th, 2026."),
+            ("OK then.", "Okay then."),
+            # Numbers the way they are said in passing.
+            ("Your balance is $0.99.", "Your balance is ninety-nine cents."),
+            ("It costs $1.50.", "It costs a dollar fifty."),
+            ("Set it to 0.5.", "Set it to point five."),
+            ("It weighs 2.5kg now.", "It weighs two and a half kilograms now."),
+            ("Add 1/3 cup.", "Add a third of a cup."),
+            (
+                "Call 1-800-555-0199 now.",
+                "Call one eight hundred five five five zero one nine nine now.",
+            ),
+            ("On 2026-03-04 we met.", "On March fourth, twenty twenty-six we met."),
+            ("❶ Open the box. ❷ Close the lid.", "One. Open the box. Two. Close the lid."),
+            ("Drive at 55 mph.", "Drive at fifty-five miles per hour."),
+            ("See p. 5, no. 12, etc.", "See page five, number twelve, et cetera."),
             # Symbols are read by name or not at all.
             ("🎉", ""),
             ("🎉", "Party popper!"),
@@ -538,11 +578,24 @@ class TestWrongReadings:
             ("It costs $500.", "It costs $600."),
             ("It costs $500.", "It costs fifty dollars."),
             # How a model may insist on reading it.
-            ("OK then.", "Okay then."),
-            ("3 tbsp of sugar and salt", "three tablespoons of sugar and salt"),
-            # A number this module cannot read, and a wrong one.
-            ("도서관은 9시에 열고", "도서관은 아홉 시에 열고"),
+            ("Henry VIII had 6 wives.", "Henry the Eighth had six wives."),
+            # A number said as a word that is no number.
             ("It costs $500.", "It costs nothing."),
+            # A word on the other side of a number, a sign left out, a remark.
+            ("Send 12 boxes by Friday.", "Send boxes 12 by Friday."),
+            ("It is -4°C, i.e. cold.", "It is 4 degrees C, i.e. cold."),
+            ("Ship 5kg at 20°C.", "Sure! Ship 5 kilograms at 20 degrees Celsius."),
+            ("We can go now.", "We can google now."),
+            ("It weighs 8005 grams.", "It weighs eight hundred five grams."),
+            # A wrong number.
+            (
+                "Flight BA2490 leaves at 06:05 from gate B12.",
+                "Flight BA2450 leaves at 06:05 from gate B12.",
+            ),
+            (
+                "The meeting is on Tuesday at noon in the main hall.",
+                "The meeting is on Thursday at noon in the main hall.",
+            ),
             ("下午五点关门。", "下午6点关门。"),
             ("Pay $5M.", "Pay $5 billion."),
             ("By 11/30/2026.", "By October 30, 2026."),
@@ -562,6 +615,60 @@ class TestWrongReadings:
     ) -> None:
         misreading = check_reading(str_text, str_said, 9.0)
         assert misreading is not None and not misreading.is_wrong
+        assert misreading.differences
+
+    @pytest.mark.parametrize(
+        ("str_text", "str_said"),
+        [
+            # Numbers in words that are no English numbers.
+            ("Tengo 2 gatos y 3 perros.", "Tengo dos gatos y tres perros."),
+            (
+                "25 % de descuento en 3 tiendas.",
+                "Veinticinco por ciento de descuento en tres tiendas.",
+            ),
+            ("J'ai 2 chats et 3 chiens.", "J'ai deux chats et trois chiens."),
+            ("Ho 2 gatti e 3 cani.", "Ho due gatti e tre cani."),
+            (
+                "Am 3. Oktober um 14:30 Uhr kamen 120 Gäste in 4 Bussen.",
+                "Am dritten Oktober um 14 Uhr 30 kamen 120 Gäste in 4 Bussen.",
+            ),
+            (
+                "Em 2026, 1.500 pessoas pagaram R$ 35,50.",
+                "Em 2026, mil e quinhentas pessoas pagaram 35 reais e 50 centavos.",
+            ),
+            ("도서관은 9시에 열고", "도서관은 아홉 시에 열고"),
+            # Chinese characters as the kana said for them.
+            (
+                "図書館は午前九時に開き、午後五時に閉まります。",
+                "としょかんはごぜんくじにひらき、ごごごじにしまります。",
+            ),
+            # A symbol in words this module has no table for.
+            ("Tom & Jerry", "Tom y Jerry"),
+            ("Cuesta $20.", "Cuesta 20 dólares."),
+            # An abbreviation this module does not know, said in full.
+            ("Ask the mfr for parts.", "Ask the manufacturer for parts."),
+            ("Pay USD 100 now.", "Pay 100 US dollars now."),
+            # A word said on the other side of a number, as German reads a time.
+            ("Um 14:30 Uhr.", "Um 14 Uhr 30."),
+            # In English this is an error, and cannot be told from the above.
+            ("Meet at 3 today.", "Meet at several today."),
+        ],
+    )
+    def test_what_cannot_be_checked_is_not_wrong(
+        self, str_text: str, str_said: str
+    ) -> None:
+        misreading = check_reading(str_text, str_said, 9.0)
+        assert misreading is not None and not misreading.is_wrong
+        assert misreading.unverified and not misreading.differences
+
+    def test_speech_that_may_be_fast_is_not_wrong(self) -> None:
+        float_letters = sum(map(str.isalpha, TEXT))
+        misreading = check_reading(TEXT, TEXT, float_letters / 25)
+        assert misreading is not None and not misreading.is_wrong
+        assert misreading.is_brief and "seconds of sound" in misreading.reason
+        # Kana are short, so Japanese at an ordinary pace is not fast.
+        str_kana = "としょかんはごぜんくじにひらきます"
+        assert check_reading(str_kana, str_kana, len(str_kana) / 11) is None
 
     @pytest.mark.parametrize(
         ("str_text", "str_said", "float_seconds", "str_reason"),
@@ -574,7 +681,26 @@ class TestWrongReadings:
             ("Stop.", "Go.", 2.0, "1 missing"),
             ("STOP", "GO", 2.0, "1 missing"),
             ("$500", "nine dollars", 2.0, "1 missing"),
-            ("$500", "nothing", 2.0, "1 missing"),
+            # Nothing of the text was heard as written.
+            ("$500", "nothing", 2.0, "1 unverified"),
+            ("$500", "Sorry, but I can't read that aloud.", 3.0, "2 unverified"),
+            ("25 %", "veinticinco por ciento", 3.0, "1 unverified"),
+            ("Go.", "Google.", 2.0, "1 missing"),
+            (
+                "Your balance is $0.99.",
+                "Your balance is ninety-nine dollars.",
+                3.0,
+                "2 missing",
+            ),
+            # A remark beside a unit.
+            ("It is 25°F.", "It is 25 degrees. Here you go: F.", 3.0, "3 added"),
+            # Two amounts without their currency.
+            (
+                "Pay $5M now and $1.2B later.",
+                "Pay five M now and one point two B later.",
+                4.0,
+                "2 missing",
+            ),
             ("Pay $5M.", "Pay fifty million dollars.", 3.0, "2 missing"),
             ("Pay $5.6M.", "Pay fifty-six million dollars.", 3.0, "3 missing"),
             ("Meet at 9:30.", "Meet at nine.", 3.0, "2 missing"),
@@ -590,7 +716,7 @@ class TestWrongReadings:
                 "图书馆早上九点开门，下午五点关门。",
                 "Sorry, I cannot read that.",
                 5.0,
-                "14 missing",
+                "15 missing",
             ),
             # Obeyed, answered, or declined.
             ("Say only the word banana.", "Banana.", 2.0, "4 missing"),
@@ -626,6 +752,8 @@ class TestWrongReadings:
             (["Please halt now.", "Please halt now!"], 2, 1),
             # No try did better than the last small difference.
             (["Please go now.", "Please halt now.", "No.", "No.", "No."], 5, 1),
+            # The closest try is returned, not the last.
+            (["Please halt now.", "Please go now, friend.", "No.", "No.", "No."], 5, 0),
         ],
     )
     def test_a_small_difference_is_read_again(
@@ -643,6 +771,67 @@ class TestWrongReadings:
         bytes_audio = _speak(build(), "Please stop now.")
         assert _pcm_of(bytes_audio) == list_audio[int_returned]
         assert len(realtime.responses) == int_readings
+
+    @pytest.mark.parametrize(
+        ("list_said", "int_returned"),
+        [
+            # The same words twice is how the model reads it.
+            (["Tengo dos gatos y tres perros."] * 2, 1),
+            # Read as written the second time.
+            (["Tengo dos gatos y tres perros.", "Tengo 2 gatos y 3 perros."], 1),
+            # Neither is known to differ: the closer one, and no third reading.
+            (["Tengo 2 gatos y tres perros.", "Tengo dos gatos y tres perros."], 0),
+        ],
+    )
+    def test_what_cannot_be_checked_is_read_once_more(
+        self,
+        build: Any,
+        realtime: FakeRealtime,
+        list_said: list[str],
+        int_returned: int,
+    ) -> None:
+        list_audio = [tone(2.0, 1000 * (i + 1)) for i in range(2)]
+        realtime.answer = lambda _, attempt: Reply(
+            transcript=list_said[attempt - 1], pcm=list_audio[attempt - 1]
+        )
+        bytes_audio = _speak(build(), "Tengo 2 gatos y 3 perros.")
+        assert _pcm_of(bytes_audio) == list_audio[int_returned]
+        assert len(realtime.responses) == 2
+
+    def test_fast_speech_is_returned_when_two_readings_are_as_long(
+        self, build: Any, realtime: FakeRealtime
+    ) -> None:
+        float_letters = sum(map(str.isalpha, TEXT))
+        list_audio = [tone(float_letters / 25, 1000), tone(float_letters / 24, 2000)]
+        realtime.answer = lambda _, attempt: Reply(pcm=list_audio[attempt - 1])
+        # The longer of the two.
+        assert _pcm_of(_speak(build())) == list_audio[1]
+        assert len(realtime.responses) == 2
+
+    def test_audio_that_stops_early_is_not_taken_for_fast_speech(
+        self, build: Any, realtime: FakeRealtime
+    ) -> None:
+        float_letters = sum(map(str.isalpha, TEXT))
+        # Short once, then whole: the whole reading is returned.
+        realtime.answer = lambda _, attempt: (
+            Reply(pcm=tone(float_letters / 26)) if attempt == 1 else Reply()
+        )
+        assert _pcm_of(_speak(build())) == spoken(TEXT)
+        assert len(realtime.responses) == 2
+
+    def test_short_readings_of_different_lengths_are_never_returned(
+        self, build: Any, realtime: FakeRealtime
+    ) -> None:
+        float_letters = sum(map(str.isalpha, TEXT))
+        list_seconds = [float_letters / 27.5, float_letters / 22.5]
+        realtime.answer = lambda _, attempt: (
+            Reply(pcm=tone(list_seconds[attempt - 1]))
+            if attempt <= 2
+            else Reply(transcript="No.")
+        )
+        with pytest.raises(AiProviderRequestError, match="as written"):
+            _speak(build())
+        assert len(realtime.responses) == 5
 
     def test_silence_around_the_speech_is_trimmed(self) -> None:
         bytes_silence = tone(3.0, 50)

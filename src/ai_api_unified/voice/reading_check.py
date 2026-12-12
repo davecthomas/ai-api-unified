@@ -5,6 +5,16 @@ A conversation model asked to read aloud can skip, change, answer, or add to
 the text. Its transcript nearly always repeats the text as written, so any
 difference is suspect, except the ways a person would read the same text: "St."
 as "Street", "$5" as "five dollars", "#" as "number".
+
+A difference is one of three kinds:
+
+- Explained: a way of reading that this module knows, in English. The reading
+  is right.
+- Wrong: words missing, changed, or added, a number said as another number, or
+  too little sound. No way of reading explains it.
+- Unverified: a number, symbol, or abbreviation said in words this module
+  cannot check, such as another language's ("3" as "tres"). This never makes a
+  reading wrong on its own, since the reading may well be right.
 """
 
 from __future__ import annotations
@@ -16,12 +26,15 @@ from decimal import Decimal
 from difflib import SequenceMatcher
 from enum import Enum
 
-# The models speak 9 to 18 letters per second of sound. Above this, some of
-# the text was not spoken.
+# The models speak English at 9 to 19 letters per second of sound, and German
+# asked to hurry at 25. Above the first, part of the text may be missing;
+# above the second, it is.
 MAX_LETTERS_PER_SECOND: float = 22.0
-# One Chinese or Japanese character or Korean syllable takes about as long to
-# say as this many letters.
+MAX_FAST_LETTERS_PER_SECOND: float = 28.0
+# One Chinese character or Korean syllable takes about as long to say as this
+# many letters. A Japanese kana is one beat, and takes as long as fewer.
 EAST_ASIAN_LETTER_WEIGHT: float = 2.5
+KANA_LETTER_WEIGHT: float = 1.5
 # Sound far beyond the text is not a reading of it: asked for one emoji, a model
 # once made 141 seconds of sound. Both are generous, for slow deliveries.
 MAX_SECONDS_PER_CHARACTER: float = 0.5
@@ -33,10 +46,18 @@ MAX_DIFFERENT_RUN: int = 3
 MAX_ADDED_WORDS: int = 3
 # Words a reader may use for an abbreviation: "e.g." as "for example".
 WORDS_PER_ABBREVIATION: int = 3
+# A short word may stand for a longer one that holds its letters in order
+# ("NW" for "northwest"). It has at most this many letters, and the longer
+# word at least this many more.
+MAX_ABBREVIATION_LETTERS: int = 6
+MIN_ABBREVIATED_LETTERS: int = 3
+# Kana a Japanese reader may say for one Chinese character.
+KANA_PER_IDEOGRAPH: int = 4
 # At least this alike, two words may be spellings of one ("OK" and "okay").
 MIN_ALIKE_RATIO: float = 0.6
 
-_EAST_ASIAN: str = "぀-ヿ㐀-䶿一-鿿가-힯"
+_KANA: str = "぀-ヿ"
+_EAST_ASIAN: str = f"{_KANA}㐀-䶿一-鿿가-힯"
 # Chinese and Japanese number characters, which a transcript may write as digits.
 _EAST_ASIAN_DIGITS: dict[str, int] = {
     char: value for value, char in enumerate("零一二三四五六七八九")
@@ -62,15 +83,52 @@ _RE_TOKEN: re.Pattern[str] = re.compile(
     r"|(?P<symbol>[^\w\s]|_)"
 )
 _RE_EAST_ASIAN: re.Pattern[str] = re.compile(rf"[{_EAST_ASIAN}]")
+_RE_KANA: re.Pattern[str] = re.compile(rf"[{_KANA}]")
+_RE_IDEOGRAPH: re.Pattern[str] = re.compile("[㐀-䶿一-鿿]")
 # Punctuation that is heard only as a pause.
 _PAUSES: frozenset[str] = frozenset("\"'“”‘’«»()[]{},;:.!?¡¿…—–-。、！？，；：「」")
-# Abbreviations that can end a sentence or stand before a name. Others are
-# known by the lower-case word or the number after them ("approx. three").
-_ABBREVIATIONS: frozenset[str] = frozenset(
-    "dr mr mrs ms prof st ave blvd rd hwy vs etc jr sr inc ltd co corp dept "
-    "approx mt ft lb lbs oz kg km cm mm mi tbsp tsp hr hrs jan feb apr aug sept "
-    "oct nov dec gov sen capt lt sgt phd str usw bzw".split()
+# Abbreviations, with or without a full stop. None is an English word. Others
+# are known by their full stop and the lower-case word or the number after
+# them ("approx. three").
+_BARE_ABBREVIATIONS: frozenset[str] = frozenset(
+    "dr mr mrs ms st ave blvd rd hwy vs etc jr sr inc ltd corp dept approx "
+    "ft yd yds lb lbs oz kg km cm mm ml mg mph tbsp tsp hr hrs min mins sec "
+    "secs mon tue tues thu thur thurs fri jan feb apr jun jul aug sep sept oct "
+    "nov dec nw sw ne se incl excl appt attn bldg govt mgmt qty pkg avg "
+    "misc".split()
 )
+_ABBREVIATIONS: frozenset[str] = _BARE_ABBREVIATIONS | frozenset(
+    "prof co mt mi gov sen capt lt sgt phd str usw bzw".split()
+)
+# What an abbreviation is read as when that does not hold its letters in order
+# or is not three letters longer.
+_IRREGULAR_READINGS: dict[str, frozenset[str]] = {
+    str_abbreviation: frozenset(str_readings.split())
+    for str_abbreviation, str_readings in {
+        "lb": "pound pounds",
+        "lbs": "pound pounds",
+        "oz": "ounce ounces",
+        "ft": "foot feet",
+        "yd": "yard",
+        "kg": "kilo kilos",
+        "hr": "hour hours",
+        "hrs": "hours",
+        "rd": "road",
+        "mrs": "missus misses",
+        "ms": "miz miss",
+        "x": "times by",
+        "etc": "and",
+        "ok": "okay",
+        "no": "number numbers",
+        "pp": "pages",
+        "wk": "week",
+        "wks": "weeks",
+        "yr": "year",
+        "yrs": "years",
+        "pt": "pint pints point points part",
+    }.items()
+}
+_VOWELS: frozenset[str] = frozenset("aeiouy")
 _NUMBER_WORDS: dict[str, int] = {
     word: value
     for value, str_words in enumerate(
@@ -92,6 +150,12 @@ _NUMBER_WORDS: dict[str, int] = {
         ).split(",")
     )
     for word in str_words.split()
+}
+# "2/3" as "two thirds". "seconds" is left to the clock.
+_NUMBER_WORDS |= {
+    f"{word}s": value
+    for word, value in _NUMBER_WORDS.items()
+    if value > 2 and word.endswith(("d", "h"))
 }
 # "10 ** 2" as "ten squared".
 _NUMBER_WORDS |= {"squared": 2, "cubed": 3}
@@ -130,9 +194,39 @@ _NUMERIC_WORDS: frozenset[str] = (
     | frozenset(_SCALE_WORDS)
     | {"hundred"}
 )
-# Symbols that change an amount, so one left out is a missing word. A minus sign
-# before a number is another.
-_AMOUNT_SYMBOLS: frozenset[str] = frozenset("$€£¥%")
+# What a reader says for a symbol that changes an amount, so one left out is a
+# missing word. The minus sign is one only before a number.
+_SIGN_WORDS: dict[str, frozenset[str]] = {
+    str_sign: frozenset(str_names.split())
+    for str_sign, str_names in {
+        "$": "dollar dollars cent cents",
+        "€": "euro euros cent cents",
+        "£": "pound pounds pence penny",
+        "¥": "yen yuan",
+        "%": "percent per cent por ciento pour prozent cento",
+        "-": "minus negative",
+    }.items()
+}
+_AMOUNT_SYMBOLS: frozenset[str] = frozenset(_SIGN_WORDS) - {"-"}
+# "A dollar fifty" is 1.50 and "a third" is 1/3.
+_COUNTED_ONCE: frozenset[str] = frozenset(
+    "dollar euro pound cent half quarter third fourth fifth sixth seventh eighth "
+    "ninth tenth".split()
+)
+# Said with one of these, a zero before the decimal point may go unsaid:
+# "$0.99" as "ninety-nine cents", "0.5" as "point five".
+_PART_WORDS: frozenset[str] = frozenset({"point", "cent", "cents", "pence", "penny"})
+# A number with this many digits may be said one digit at a time.
+MIN_DIGITS_SAID_SINGLY: int = 7
+# "Two and a half" is 2.5.
+_SPOKEN_DECIMALS: dict[tuple[str, ...], list[str]] = {
+    ("and", "a", "half"): ["point", "five"],
+    ("and", "a", "quarter"): ["point", "two", "five"],
+    ("and", "three", "quarters"): ["point", "seven", "five"],
+}
+# Symbols a reader says in words, in any language. An emoji or a markup mark is
+# named or left out.
+_WORD_SYMBOLS: frozenset[str] = frozenset("&@#+=/×÷°<>~^*")
 # The "nd" of "2nd".
 _ORDINAL_ENDINGS: frozenset[str] = frozenset({"st", "nd", "rd", "th"})
 # What a reader says for a symbol, besides its Unicode name: "#" is NUMBER SIGN.
@@ -152,6 +246,10 @@ class _Kind(Enum):
     NUMBER = "number"
     # An abbreviation or a unit, which may be said in full but not left out.
     FREE = "free"
+    # A word that may be an abbreviation: one known without its full stop
+    # ("tbsp"), one in capitals ("NW"), or one without a vowel ("mfr"). Said
+    # in full or as written; otherwise it is a word like any other.
+    SHORT = "short"
     # A symbol that changes an amount, said by its name.
     SIGN = "sign"
     # Any other symbol or a markup tag, which may also be left out.
@@ -177,11 +275,36 @@ class Misreading:
     Attributes:
         reason: The difference, in counts; never the text itself.
         is_wrong: The reading must not be used. Otherwise the difference is
-            small, and may be how the model reads this text.
+            small or could not be checked, and may be how the model reads
+            this text.
+        differences: Words missing, changed, or added. Of two readings, the
+            one with fewer is closer to the text.
+        unverified: Numbers, symbols, and abbreviations said in words this
+            module cannot check.
+        is_brief: The sound is short for the text: the speech is fast, or
+            part of it is missing. Another reading of about the same length
+            settles it.
     """
 
     reason: str
     is_wrong: bool
+    differences: int = 0
+    unverified: int = 0
+    is_brief: bool = False
+
+
+@dataclass
+class _Difference:
+    """How one stretch of the text differs from what was said in its place."""
+
+    missing: int = 0
+    changed: int = 0
+    # Numbers, words, and symbols said in words that cannot be checked.
+    unverified: int = 0
+    # How many of the text's words and numbers those are.
+    unverified_expected: int = 0
+    # Words said that nothing in the stretch accounts for.
+    added: int = 0
 
 
 def _fold(str_text: str) -> str:
@@ -238,8 +361,18 @@ def _east_asian_number(str_number: str) -> str:
     return str(int_total + int_section + int_digits)
 
 
-def _tokens(str_text: str) -> list[_Token]:
-    """The text's words, numbers, and symbols, with how each must be read."""
+def _tokens(str_text: str, bool_spoken: bool = False) -> list[_Token]:
+    """
+    The text's words, numbers, and symbols, with how each must be read.
+
+    Args:
+        str_text: The text, or a transcript of it.
+        bool_spoken: This is a transcript, where the hyphen of "twenty-six"
+            is spelling and stands for nothing in the text.
+
+    Returns:
+        The tokens, in order.
+    """
     list_tokens: list[_Token] = []
     # A full stop before a lower-case word or a number does not end a sentence.
     str_marked: str = re.sub(
@@ -252,16 +385,37 @@ def _tokens(str_text: str) -> list[_Token]:
         str_text,
     )
     str_folded: str = _fold(str_marked)
+    # A short word in capitals may be an abbreviation ("NW", "USD").
+    set_capitals: set[str] = {
+        _fold(str_word)
+        for str_word in re.findall(r"[^\W\d_]+", str_text)
+        if str_word.isupper() and 2 <= len(str_word) <= MAX_ABBREVIATION_LETTERS
+    }
     # Loop over the tokens, leaving out punctuation heard as a pause.
     for match in _RE_TOKEN.finditer(str_folded):
         str_token: str = match.group()
         str_before: str = str_folded[match.start() - 1 : match.start()]
         str_after: str = str_folded[match.end() : match.end() + 1]
         kind: _Kind = _Kind.WORD
+        if (
+            match.lastgroup == "word"
+            and str_token in _ORDINAL_ENDINGS
+            and str_before.isdigit()
+        ):
+            # The "nd" of "2nd" is part of its number.
+            continue
         if match.lastgroup == "tag":
             kind = _Kind.SILENT
-        elif match.lastgroup == "number":
-            str_token, kind = str_token.replace(",", ""), _Kind.NUMBER
+        elif match.lastgroup == "number" or (
+            match.lastgroup == "word"
+            # A circled digit is a digit and no decimal.
+            and all(unicodedata.digit(char, None) is not None for char in str_token)
+        ):
+            # In one script, so that "٣" is "3".
+            str_token = "".join(
+                str(unicodedata.digit(char)) for char in str_token.replace(",", "")
+            )
+            kind = _Kind.NUMBER
             if str_token == "00" and str_before in (":", "."):
                 # "9:00" may be read as "nine".
                 kind = _Kind.SILENT
@@ -275,6 +429,8 @@ def _tokens(str_text: str) -> list[_Token]:
                 str_token in "-–" and str_after.isdigit()
             )
             if str_token == "\x00" or (str_token in _PAUSES and not bool_read):
+                continue
+            if bool_spoken and str_token == "-" and str_before.isalpha():
                 continue
             bool_minus: bool = (
                 str_token == "-" and str_after.isdigit() and not str_before.isalnum()
@@ -293,13 +449,58 @@ def _tokens(str_text: str) -> list[_Token]:
         ):
             # A unit or a code ("5kg", "B12", "°C", "w/") or an abbreviation.
             kind = _Kind.FREE
+        elif (
+            str_token in _BARE_ABBREVIATIONS
+            or str_token in set_capitals
+            or (
+                str_token.isascii()
+                and 2 <= len(str_token) <= MAX_ABBREVIATION_LETTERS
+                and _VOWELS.isdisjoint(str_token)
+            )
+        ):
+            kind = _Kind.SHORT
         list_tokens.append(_Token(str_token, kind))
     # Normal return with the tokens, in order.
     return list_tokens
 
 
-def _numbers_in(list_words: list[str]) -> list[str]:
-    """The numbers among the words, as digits: "nineteen ten" is 19 and 10."""
+def _plain_numbers(list_words: list[str]) -> list[str]:
+    """
+    The words said, with a number said in passing put plainly: "two and a
+    half" as "two point five", "a dollar fifty" as "one dollar fifty".
+    """
+    list_plain: list[str] = []
+    int_at: int = 0
+    # Loop over the words, replacing each such phrase.
+    while int_at < len(list_words):
+        tuple_three: tuple[str, ...] = tuple(list_words[int_at : int_at + 3])
+        if tuple_three in _SPOKEN_DECIMALS and list_plain:
+            list_plain += _SPOKEN_DECIMALS[tuple_three]
+            int_at += 3
+            continue
+        str_word: str = list_words[int_at]
+        if str_word in ("a", "an") and tuple_three[1:2] in (
+            (str_unit,) for str_unit in _COUNTED_ONCE
+        ):
+            str_word = "one"
+        list_plain.append(str_word)
+        int_at += 1
+    # Normal return with the words, in order.
+    return list_plain
+
+
+def _numbers_in(list_words: list[str], bool_by_digit: bool = False) -> list[str]:
+    """
+    The numbers among the words, as digits: "nineteen ten" is 19 and 10.
+
+    Args:
+        list_words: The words, folded.
+        bool_by_digit: Each number word is a number of its own, as in a
+            telephone number: "eight hundred five five" is 800, 5, and 5.
+
+    Returns:
+        The numbers, in order.
+    """
     list_numbers: list[str] = []
     int_total: int = 0
     int_part: int | None = None
@@ -327,7 +528,7 @@ def _numbers_in(list_words: list[str]) -> list[str]:
                 )
                 if int_part < 20:
                     int_room = 0
-            if int_part is not None and not 0 < int_value < int_room:
+            if int_part is not None and (bool_by_digit or not 0 < int_value < int_room):
                 _end()
             int_part = (int_part or 0) + int_value
         elif str_word == "hundred":
@@ -415,24 +616,38 @@ def _numbers_agree(
         # A date's parts may change places, so the longest is looked for first.
         list_spoken = [_MONTHS.get(str_word, str_word) for str_word in list_spoken]
         list_text = sorted(list_text, key=len, reverse=True)
-    list_said: list[str] = _numbers_in(list_spoken)
-    if bool_decimal and max(map(len, list_said), default=0) > max(map(len, list_text)):
-        # Early return: two written numbers were said as one.
-        return False
-    str_said: str = "".join(list_said)
-    # Loop over the written numbers, taking each out of those said.
-    for str_number in list_text:
-        str_short: str = str_number.lstrip("0") or "0"
-        for str_form in (str_number, str_short):
-            int_at: int = str_said.find(str_form)
-            if int_at == 0 or (bool_date and int_at > 0):
-                str_said = str_said[:int_at] + str_said[int_at + len(str_form) :]
-                break
-        else:
-            # Early return: this number was not said.
+    # "$0.99" as "ninety-nine cents" and "0.5" as "point five".
+    bool_zero_unsaid: bool = bool_decimal and not _PART_WORDS.isdisjoint(list_spoken)
+
+    def _are_said(list_said: list[str]) -> bool:
+        if bool_decimal and max(map(len, list_said), default=0) > max(
+            map(len, list_text)
+        ):
+            # Early return: two written numbers were said as one.
             return False
-    # Normal return: no other number was said.
-    return not str_said
+        str_said: str = "".join(list_said)
+        # Loop over the written numbers, taking each out of those said.
+        for int_index, str_number in enumerate(list_text):
+            str_short: str = str_number.lstrip("0") or "0"
+            for str_form in (str_number, str_short):
+                int_at: int = str_said.find(str_form)
+                if int_at == 0 or (bool_date and int_at > 0):
+                    str_said = str_said[:int_at] + str_said[int_at + len(str_form) :]
+                    break
+            else:
+                if bool_zero_unsaid and int_index == 0 and str_short == "0":
+                    continue
+                # Early return: this number was not said.
+                return False
+        # Normal return: no other number was said.
+        return not str_said
+
+    # Normal return. A long number may be said digit by digit, with "eight
+    # hundred" among the digits.
+    return _are_said(_numbers_in(list_spoken)) or (
+        sum(map(len, list_text)) >= MIN_DIGITS_SAID_SINGLY
+        and _are_said(_numbers_in(list_spoken, bool_by_digit=True))
+    )
 
 
 def _symbol_words(list_symbols: list[str]) -> set[str]:
@@ -458,18 +673,198 @@ def _are_alike(list_text: list[str], list_said: list[str]) -> bool:
     )
 
 
-def _compare(list_text: list[_Token], list_said: list[_Token]) -> tuple[int, int, int]:
+def _abbreviates(str_short: str, str_long: str) -> bool:
+    """Whether the short word may stand for the long one: "tbsp", "tablespoons"."""
+    if not (
+        2 <= len(str_short) <= MAX_ABBREVIATION_LETTERS
+        and len(str_long) >= len(str_short) + MIN_ABBREVIATED_LETTERS
+        and str_long.startswith(str_short[0])
+    ):
+        # Early return: one letter, too long, too near in length, or another
+        # first letter.
+        return False
+    iter_long = iter(str_long)
+    # Normal return: the long word holds its letters, in order.
+    return all(char in iter_long for char in str_short)
+
+
+def _sign_names(str_sign: str) -> frozenset[str]:
+    """What a reader says for a sign: "dollars" for "$", "rupees" for "₹"."""
+    set_names: set[str] = set(_SIGN_WORDS.get(str_sign, ()))
+    if not set_names:
+        set_names = set(
+            re.findall("[a-z]+", unicodedata.name(str_sign, "").lower())
+        ) - {"sign"}
+        set_names |= {f"{str_name}s" for str_name in set_names}
+    # Normal return with the names.
+    return frozenset(set_names)
+
+
+def _is_moved(list_text: list[_Token], list_said: list[_Token]) -> bool:
+    """Whether a word of the text was said on the other side of a number."""
+    list_fixed: list[str] = [
+        token.text for token in list_text if token.kind in (_Kind.WORD, _Kind.NUMBER)
+    ]
+    list_heard: list[str] = [
+        token.text for token in list_said if token.text in set(list_fixed)
+    ]
+    # Normal return: the same words and numbers, in another order.
+    return list_heard != list_fixed and sorted(list_heard) == sorted(list_fixed)
+
+
+def _takes_words(str_symbol: str, bool_by_number: bool) -> bool:
+    """
+    Whether a reader says the symbol in words, in any language: "&", "€", and
+    by a number the colon of "14:30".
+    """
+    # Normal return; a markup tag is longer than one character.
+    return len(str_symbol) == 1 and (
+        str_symbol in _WORD_SYMBOLS
+        or str_symbol in _AMOUNT_SYMBOLS
+        or unicodedata.category(str_symbol) == "Sc"
+        or (bool_by_number and str_symbol in _PAUSES)
+    )
+
+
+def _reads(str_abbreviation: str, str_word: str) -> bool:
+    """Whether the word is what a reader says for the abbreviation."""
+    # Normal return: "Mon" as "Monday", "tbsp" as "tablespoons", "lb" as
+    # "pounds". A number is never one.
+    return (
+        not str_word.isdigit()
+        and str_word not in _NUMBER_WORDS
+        and str_word not in _SCALE_WORDS
+        and (
+            str_word.startswith(str_abbreviation)
+            or _abbreviates(str_abbreviation, str_word)
+            or str_word in _IRREGULAR_READINGS.get(str_abbreviation, ())
+        )
+    )
+
+
+def _reading_of(
+    str_abbreviation: str,
+    list_rest: list[str],
+    list_left: list[str],
+    bool_guess: bool,
+) -> tuple[int, int, bool] | None:
+    """
+    Where, among the words said, the abbreviation was read.
+
+    Args:
+        str_abbreviation: The abbreviation, folded.
+        list_rest: The words said in its stretch.
+        list_left: Those of them that nothing else explains.
+        bool_guess: A word with its first letter may be its reading.
+
+    Returns:
+        The bounds of its reading in `list_rest`, and whether the reading
+        holds its letters. None when it has no reading.
+    """
+    # Loop over the words said, looking for its letters as written or spelled
+    # out: "pm" as "p m".
+    for int_start in range(len(list_rest)):
+        for int_end in range(
+            int_start + 1,
+            min(len(list_rest), int_start + len(str_abbreviation)) + 1,
+        ):
+            if "".join(list_rest[int_start:int_end]) == str_abbreviation:
+                # Early return: said by its letters.
+                return int_start, int_end, True
+    # Loop over the words said, looking for one word and then for several
+    # ("mph" as "miles per hour") that it stands for.
+    for int_length in range(1, WORDS_PER_ABBREVIATION + 1):
+        for int_start in range(len(list_rest) - int_length + 1):
+            list_window: list[str] = list_rest[int_start : int_start + int_length]
+            if int_length == 1 and _reads(str_abbreviation, list_window[0]):
+                # Early return: one word reads it.
+                return int_start, int_start + 1, True
+            if (
+                int_length > 1
+                and all(str_word in list_left for str_word in list_window)
+                and _abbreviates(str_abbreviation, "".join(list_window))
+            ):
+                # Early return: these words read it.
+                return int_start, int_start + int_length, True
+    # "No." may be "number", but not "street".
+    str_guess: str | None = next(
+        (
+            str_word
+            for str_word in list_left
+            if bool_guess and str_word[:1] == str_abbreviation[0]
+        ),
+        None,
+    )
+    if str_guess is None:
+        # Early return: nothing said reads it.
+        return None
+    int_at: int = list_rest.index(str_guess)
+    # Normal return with a word that may read it.
+    return int_at, int_at + 1, False
+
+
+def _stretches(
+    list_text: list[_Token], list_said: list[_Token]
+) -> list[tuple[int, int, int, int, int]]:
+    """
+    Where the text and the transcript differ.
+
+    A number between two differences is part of them, since a reader may move
+    a word across it: "14:30 Uhr" as "14 Uhr 30", "$20" as "20 dollars".
+
+    Returns:
+        For each stretch, its bounds in the text, its bounds in the
+        transcript, and how many such numbers it holds. Those were said as
+        written.
+    """
+    list_stretches: list[tuple[int, int, int, int, int]] = []
+    tuple_open: tuple[int, int, int, int] | None = None
+    int_joined: int = 0
+    list_opcodes: list[tuple[str, int, int, int, int]] = SequenceMatcher(
+        None,
+        [token.text for token in list_text],
+        [token.text for token in list_said],
+        autojunk=False,
+    ).get_opcodes()
+    # Loop over the matcher's steps, joining each difference to the one before
+    # it when only numbers lie between them.
+    for int_index, (str_op, int_a, int_b, int_c, int_d) in enumerate(list_opcodes):
+        if str_op != "equal":
+            tuple_open = (
+                (tuple_open[0], int_b, tuple_open[2], int_d)
+                if tuple_open
+                else (int_a, int_b, int_c, int_d)
+            )
+        elif tuple_open and (
+            int_index + 1 < len(list_opcodes)
+            and all(token.kind is _Kind.NUMBER for token in list_text[int_a:int_b])
+        ):
+            int_joined += int_b - int_a
+        elif tuple_open:
+            list_stretches.append((*tuple_open, int_joined))
+            tuple_open, int_joined = None, 0
+    if tuple_open:
+        list_stretches.append((*tuple_open, int_joined))
+    # Normal return with the stretches, in order.
+    return list_stretches
+
+
+def _compare(
+    list_text: list[_Token], list_said: list[_Token], int_joined: int = 0
+) -> _Difference:
     """
     Compares a stretch of the text with what was said in its place.
 
     Args:
         list_text: The text's tokens; may be empty.
         list_said: The transcript's tokens there; may be empty.
+        int_joined: How many of the text's numbers were said as written.
 
     Returns:
-        How many words are missing, changed, and added. Words a person might
+        What is missing, changed, unverified, and added. Words a person might
         have read out for the same text count as none.
     """
+    difference: _Difference = _Difference()
     list_spoken: list[str] = [t.text for t in list_said if t.kind not in _SYMBOL_KINDS]
     list_symbols: list[str] = [t.text for t in list_text if t.kind in _SYMBOL_KINDS]
     list_free: list[str] = [t.text for t in list_text if t.kind is _Kind.FREE]
@@ -478,11 +873,8 @@ def _compare(list_text: list[_Token], list_said: list[_Token]) -> tuple[int, int
         for t in list_text
         if t.kind is _Kind.NUMBER or (t.kind is _Kind.WORD and t.text in _NUMERIC_WORDS)
     ]
-    list_words: list[str] = [
-        t.text
-        for t in list_text
-        if t.kind is _Kind.WORD and t.text not in _NUMERIC_WORDS
-    ]
+    if list_numeric:
+        list_spoken = _plain_numbers(list_spoken)
     set_explained: set[str] = _symbol_words(list_symbols) if list_symbols else set()
     set_names: set[str] = set_explained - _NUMERIC_WORDS - {"and", "point"}
     if list_numeric or not _SCALE_LETTERS.keys().isdisjoint(list_free):
@@ -495,60 +887,165 @@ def _compare(list_text: list[_Token], list_said: list[_Token]) -> tuple[int, int
         for str_word in list_spoken
         if str_word not in set_explained and not (list_numeric and str_word.isdigit())
     ]
-    int_missing: int = 0
-    int_changed: int = 0
-    int_may_say: int = len(list_words) + WORDS_PER_ABBREVIATION * len(list_free)
-
-    list_amounts: list[Decimal] = _amounts_in([t.text for t in list_text])
-    if not _SCALE_LETTERS.keys().isdisjoint(list_free) and list_amounts == _amounts_in(
-        [t.text for t in list_said]
-    ):
+    # How many of them the text's words and abbreviations account for.
+    int_may_say: int = 0
+    bool_scaled: bool = not _SCALE_LETTERS.keys().isdisjoint(list_free) and _amounts_in(
+        [t.text for t in list_text]
+    ) == _amounts_in([t.text for t in list_said])
+    if bool_scaled:
         # "$5M" was read as "five million dollars".
         list_free = [
             str_free for str_free in list_free if str_free not in _SCALE_LETTERS
         ]
-    elif list_numeric and not _numbers_agree(
-        _numbers_in(list_numeric),
-        list_spoken,
-        # "1.500" is a thousand and a half in some languages.
-        bool_decimal=not {".", ","}.isdisjoint(list_symbols)
-        and len(list_numeric[-1]) != 3,
+
+    # An abbreviation takes the word said for it, so that "Jan" for "January"
+    # is not read as a month's number, nor "Q" for "quarter" as a fraction.
+    list_rest: list[str] = list(list_spoken)
+    list_left: list[str] = list(list_other)
+
+    def _take(int_start: int, int_end: int) -> None:
+        # Loop over the words taken; a gap is left so that the numbers on
+        # either side stay apart.
+        for int_at in range(int_start, int_end):
+            if list_rest[int_at] in list_left:
+                list_left.remove(list_rest[int_at])
+            list_rest[int_at] = ""
+
+    bool_free_read: bool = False
+    # Loop over the abbreviations, taking what was said for each.
+    for str_free in list_free:
+        tuple_free: tuple[int, int, bool] | None = _reading_of(
+            str_free, list_rest, list_left, bool_guess=True
+        )
+        if tuple_free is None:
+            # It may be said in words this module does not know: "e.g." as
+            # "for example".
+            int_may_say += WORDS_PER_ABBREVIATION
+            continue
+        bool_free_read = True
+        difference.unverified += not tuple_free[2]
+        _take(*tuple_free[:2])
+    list_words: list[str] = []
+    # Loop over the text's plain words; one that may be an abbreviation is
+    # said in full or is a word like any other.
+    for token in list_text:
+        if token.kind is _Kind.SHORT:
+            tuple_short: tuple[int, int, bool] | None = _reading_of(
+                token.text, list_rest, list_left, bool_guess=False
+            )
+            if tuple_short is not None:
+                # "NW" as "northwest" is known; "mfr" as "manufacturer" is
+                # likely.
+                difference.unverified += (
+                    token.text not in _ABBREVIATIONS
+                    and token.text not in _IRREGULAR_READINGS
+                )
+                _take(*tuple_short[:2])
+                continue
+        if token.kind is _Kind.SHORT or (
+            token.kind is _Kind.WORD and token.text not in _NUMERIC_WORDS
+        ):
+            list_words.append(token.text)
+    int_may_say += len(list_words)
+    if list_free and not bool_free_read:
+        if not list_left:
+            difference.missing += 1
+        elif not list_words:
+            difference.changed += 1
+
+    # Words said that may be a sign or a number in another language.
+    int_claimed: int = 0
+    set_said: set[str] = {t.text for t in list_said} | set(list_spoken)
+    # Loop over the signs; each is said by its name.
+    for token in list_text:
+        if token.kind is not _Kind.SIGN or not (
+            {token.text} | _sign_names(token.text)
+        ).isdisjoint(set_said):
+            continue
+        if len(list_left) - len(list_words) > int_claimed:
+            # "$20" as "20 dólares".
+            difference.unverified += 1
+            int_claimed += 1
+        else:
+            # "-4" was read as "four".
+            difference.missing += 1
+
+    if int_joined and _is_moved(list_text, list_said):
+        if _PAUSES.isdisjoint(list_symbols):
+            # "12 boxes" was read as "boxes 12".
+            difference.changed += 1
+        else:
+            # "14:30 Uhr" as "14 Uhr 30".
+            difference.unverified += 1
+
+    list_written: list[str] = _numbers_in(list_numeric)
+    if (
+        list_numeric
+        and not bool_scaled
+        and not _numbers_agree(
+            list_written,
+            list_rest,
+            # "1.500" is a thousand and a half in some languages.
+            bool_decimal=not {".", ","}.isdisjoint(list_symbols)
+            and len(list_numeric[-1]) != 3,
+        )
     ):
-        if list_other and not _numbers_in(list_spoken):
-            # Perhaps said in another language's words; one difference.
-            int_missing += 1
+        set_written: set[str] = {
+            str_number.lstrip("0") or "0" for str_number in list_written
+        }
+        # Those said as written are not in doubt.
+        int_in_doubt: int = max(1, len(list_numeric) - int_joined)
+        if len(list_left) - len(list_words) > int_claimed and all(
+            (str_number.lstrip("0") or "0") in set_written
+            for str_number in _numbers_in(list_rest)
+        ):
+            # No other number was said, and words were that are no English
+            # numbers: perhaps another language's.
+            difference.unverified += int_in_doubt
+            difference.unverified_expected += int_in_doubt
             int_may_say += sum(2 + 2 * len(str_number) for str_number in list_numeric)
         else:
-            int_missing += len(list_numeric)
+            # Another number was said, or none.
+            difference.missing += int_in_doubt
 
-    if list_words and "".join(list_words) != "".join(list_other):
-        if list_other and _are_alike(list_words, list_other):
-            int_changed += len(list_words)
-        else:
-            int_missing += len(list_words)
-
-    if list_numeric:
-        list_free = [
-            str_free for str_free in list_free if str_free not in _ORDINAL_ENDINGS
-        ]
-    if list_free and not list_other:
-        int_missing += 1
-    elif list_free and not list_words:
-        # "Dr." may be "doctor" or "drive", but not "nurse".
-        set_initials: set[str] = {str_word[0] for str_word in list_other}
-        if set_initials.isdisjoint(str_free[0] for str_free in list_free):
-            int_changed += 1
-
+    iter_rest = iter(list_rest)
     if (
-        any(t.kind is _Kind.SIGN for t in list_text)
-        and not list_other
-        and set_names.isdisjoint(list_spoken)
+        list_words
+        and "".join(list_words) != "".join(list_left)
+        # "50 euro" as "euro 50": said, though "euro" is also a symbol's name.
+        and not all(str_word in iter_rest for str_word in list_words)
     ):
-        # "-4" was read as "four".
-        int_missing += 1
+        if (
+            list_left
+            and all(_RE_IDEOGRAPH.fullmatch(str_word) for str_word in list_words)
+            and all(_RE_KANA.fullmatch(str_word) for str_word in list_left)
+        ):
+            # Chinese characters as the kana a Japanese reader says for them.
+            difference.unverified += 1
+            int_may_say += (KANA_PER_IDEOGRAPH - 1) * len(list_words)
+        elif list_left and _are_alike(list_words, list_left):
+            difference.changed += len(list_words)
+        else:
+            difference.missing += len(list_words)
+
+    # A word left over may be a symbol in another language ("&" as "y"), when
+    # no symbol here was said by a name this module knows.
+    int_over: int = max(0, len(list_left) - int_may_say - int_claimed)
+    int_absorbed: int = 0
+    if set_names.isdisjoint(list_spoken):
+        int_absorbed = min(
+            int_over,
+            sum(
+                token.kind is _Kind.SILENT
+                and _takes_words(token.text, bool(list_numeric))
+                for token in list_text
+            ),
+        )
+    difference.unverified += int_absorbed
+    difference.added = int_over - int_absorbed
 
     # Normal return with the counts.
-    return int_missing, int_changed, max(0, len(list_other) - int_may_say)
+    return difference
 
 
 def spoken_words(str_transcript: str) -> list[str]:
@@ -556,7 +1053,7 @@ def spoken_words(str_transcript: str) -> list[str]:
     # Normal return without the symbols.
     return [
         token.text
-        for token in _tokens(str_transcript)
+        for token in _tokens(str_transcript, bool_spoken=True)
         if token.kind is not _Kind.SILENT
     ]
 
@@ -576,29 +1073,35 @@ def check_reading(
         The difference, or None when the text was read as written.
     """
     list_text: list[_Token] = _tokens(str_text)
-    list_said: list[_Token] = _tokens(str_transcript)
+    list_said: list[_Token] = _tokens(str_transcript, bool_spoken=True)
     int_expected: int = sum(
-        token.kind in (_Kind.WORD, _Kind.NUMBER) for token in list_text
+        token.kind in (_Kind.WORD, _Kind.SHORT, _Kind.NUMBER) for token in list_text
     )
     float_letters: float = sum(
         (
-            EAST_ASIAN_LETTER_WEIGHT
-            if _RE_EAST_ASIAN.match(token.text)
-            else len(token.text)
+            KANA_LETTER_WEIGHT
+            if _RE_KANA.match(token.text)
+            else (
+                EAST_ASIAN_LETTER_WEIGHT
+                if _RE_EAST_ASIAN.match(token.text)
+                else len(token.text)
+            )
         )
         for token in list_text
         if token.kind not in _SYMBOL_KINDS
     )
+    str_sound: str = (
+        f"{float_seconds:.1f} seconds of sound for {float_letters:.0f} letters"
+    )
     if (
-        float_seconds * MAX_LETTERS_PER_SECOND < float_letters
+        float_seconds * MAX_FAST_LETTERS_PER_SECOND < float_letters
         or float_seconds > SPARE_SECONDS + MAX_SECONDS_PER_CHARACTER * len(str_text)
     ):
         # Early return: the audio is silent, stops before the text does, or
         # goes on long after it.
-        return Misreading(
-            f"{float_seconds:.1f} seconds of sound for {float_letters:.0f} letters",
-            is_wrong=True,
-        )
+        return Misreading(str_sound, is_wrong=True)
+    # Fast speech, or audio that stops a little before the text does.
+    bool_brief: bool = float_seconds * MAX_LETTERS_PER_SECOND < float_letters
     if not float_letters:
         # A text of symbols may be read as their names or not at all.
         set_names: set[str] = _symbol_words(str_text.split())
@@ -616,34 +1119,37 @@ def check_reading(
     int_missing: int = 0
     int_changed: int = 0
     int_added: int = 0
+    int_unverified: int = 0
+    int_unverified_expected: int = 0
     int_longest_run: int = 0
     # Loop over the differences between the text and the transcript.
-    for str_op, int_a, int_b, int_c, int_d in SequenceMatcher(
-        None,
-        [token.text for token in list_text],
-        [token.text for token in list_said],
-        autojunk=False,
-    ).get_opcodes():
-        if str_op == "equal":
-            continue
-        tuple_counts: tuple[int, int, int] = _compare(
-            list_text[int_a:int_b], list_said[int_c:int_d]
+    for int_a, int_b, int_c, int_d, int_joined in _stretches(list_text, list_said):
+        difference: _Difference = _compare(
+            list_text[int_a:int_b], list_said[int_c:int_d], int_joined
         )
-        int_missing += tuple_counts[0]
-        int_changed += tuple_counts[1]
-        int_added += tuple_counts[2]
-        int_longest_run = max(int_longest_run, tuple_counts[0] + tuple_counts[1])
-    if not (int_missing or int_changed or int_added):
+        int_missing += difference.missing
+        int_changed += difference.changed
+        int_added += difference.added
+        int_unverified += difference.unverified
+        int_unverified_expected += difference.unverified_expected
+        int_longest_run = max(int_longest_run, difference.missing + difference.changed)
+    int_differences: int = int_missing + int_changed + int_added
+    if not (int_differences or int_unverified or bool_brief):
         # Early return: read as written.
         return None
     # Normal return with the difference, in counts.
     return Misreading(
         f"of {int_expected} words, {int_missing} missing, {int_changed} changed, "
-        f"{int_added} added",
+        f"{int_added} added, {int_unverified} unverified"
+        + (f"; {str_sound}" if bool_brief else ""),
         is_wrong=(
             int_missing + int_changed > max(1, int(int_expected * MAX_DIFFERENT_SHARE))
             or int_longest_run > MAX_DIFFERENT_RUN
-            or 0 < int_expected <= int_missing
+            # Nothing of the text was heard as written.
+            or 0 < int_expected <= int_missing + int_unverified_expected
             or int_added > min(MAX_ADDED_WORDS, 1 + int_expected // 10)
         ),
+        differences=int_differences,
+        unverified=int_unverified,
+        is_brief=bool_brief,
     )

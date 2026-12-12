@@ -1666,7 +1666,10 @@ extra installs the `websockets` package it needs.
   accepts a small difference when the model repeats it or no try does better:
   one word, or up to a tenth of the words in a longer piece. It logs a warning
   for each try that differs. If every try is worse than that, the call raises
-  `AiProviderRequestError`. The retry policy `none` allows one try.
+  `AiProviderRequestError`. The retry policy `none` allows one try. The check
+  knows number words only in English. In other languages it reads a piece with
+  spelled-out numbers once more and returns the closer reading, so it can miss
+  a wrong number there.
 - **Formats.** The models return raw audio. WAV is the default format and
   needs nothing more. MP3, Opus, AAC, and FLAC need the `voice` extra and
   `ffmpeg`; without them `list_output_formats` holds only WAV.

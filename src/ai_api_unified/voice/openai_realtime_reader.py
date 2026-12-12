@@ -14,8 +14,14 @@ conversation models, so reading a text word for word takes care:
   text, and its audio must hold enough sound to have spoken it, since the model
   can report a full transcript for audio that stops early or is silent.
 - A piece that differs is read again. A small difference is accepted when the
-  model reads it the same way twice, or when no attempt does better. Anything
-  worse is never returned: the call raises.
+  model reads it the same way twice, or when no attempt does better; then the
+  closest attempt is returned. A wrong reading is never returned: the call
+  raises.
+- What cannot be checked is not held to be wrong: a number said in another
+  language's words, an abbreviation said in full, speech that is fast. Such a
+  piece is read once more, and the closer of the two is returned. Fast speech
+  is returned only when both readings are of the same length, since audio
+  that stops early is also short.
 """
 
 from __future__ import annotations
@@ -64,6 +70,9 @@ PIECE_TIMEOUT_SECONDS: float = 120.0
 SOUND_FRAME_SAMPLES: int = OPENAI_REALTIME_SAMPLE_RATE // 50
 SOUND_MIN_PEAK: int = 300
 MAX_EDGE_SILENCE_SECONDS: float = 0.3
+# Two attempts whose seconds of sound differ by no more than this share are of
+# the same length.
+MAX_LENGTH_DIFFERENCE: float = 0.15
 # Places a piece may end, best first: a line, a sentence, a clause, a word.
 TUPLE_RE_PIECE_ENDS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\n+"),
@@ -94,11 +103,58 @@ class RealtimeReading:
 
 @dataclass(frozen=True)
 class _PieceReading:
-    """One attempt at a piece: its audio, and how it differs from the text."""
+    """
+    One attempt at a piece: its audio, its seconds of sound, and how it
+    differs from the text.
+    """
 
     pcm: bytes
     misreading: Misreading | None
     list_said: list[str]
+    seconds: float = 0.0
+
+
+def _same_reading(first: _PieceReading, second: _PieceReading) -> bool:
+    """
+    Whether two attempts read the text the same way: in the same words and,
+    when the sound of either is short for the text, in about the same time.
+    """
+    if first.list_said != second.list_said:
+        # Early return: other words.
+        return False
+    bool_brief: bool = any(
+        reading.misreading is not None and reading.misreading.is_brief
+        for reading in (first, second)
+    )
+    float_longer: float = max(first.seconds, second.seconds)
+    # Normal return; audio that stops early rarely stops at the same place twice.
+    return not bool_brief or (
+        float_longer - min(first.seconds, second.seconds)
+        <= MAX_LENGTH_DIFFERENCE * float_longer
+    )
+
+
+def _closest(list_readings: list[_PieceReading]) -> _PieceReading | None:
+    """
+    The attempt closest to the text, of those that are not wrong. One whose
+    sound is short for the text is never it: only a second like it settles
+    whether that is fast speech.
+    """
+    # Normal return: fewest differences, then fewest unverified, then longest,
+    # then latest.
+    return min(
+        (
+            reading
+            for reading in reversed(list_readings)
+            if reading.misreading is not None and not reading.misreading.is_brief
+        ),
+        key=lambda reading: (
+            reading.misreading.differences if reading.misreading else 0,
+            reading.misreading.unverified if reading.misreading else 0,
+            -reading.seconds,
+        ),
+        default=None,
+    )
 
 
 def split_into_pieces(str_text: str, int_max: int = PIECE_MAX_CHARS) -> list[str]:
@@ -303,10 +359,10 @@ class OpenAIRealtimeReader:
     def _read_until_right(self, str_piece: str) -> bytes:
         """
         The audio of one piece: the first attempt that matches the text, or
-        one with a small difference that repeats or that no attempt improves.
+        the closest of those that differ a little or could not be checked.
         """
         error: AiProviderRequestError | None = None
-        usable: _PieceReading | None = None
+        list_usable: list[_PieceReading] = []
         # Loop over the attempts; only the last failure is raised.
         for int_attempt in range(self._int_attempts):
             if self._stopped.is_set():
@@ -333,10 +389,29 @@ class OpenAIRealtimeReader:
                     # Early return: read as written.
                     return reading.pcm
                 if not reading.misreading.is_wrong:
-                    if usable is not None and usable.list_said == reading.list_said:
+                    twin: _PieceReading | None = next(
+                        (
+                            other
+                            for other in list_usable
+                            if _same_reading(other, reading)
+                        ),
+                        None,
+                    )
+                    list_usable.append(reading)
+                    if twin is not None:
                         # Early return: this is how the model reads this text.
-                        return reading.pcm
-                    usable = reading
+                        return max(reading, twin, key=lambda r: r.seconds).pcm
+                    closest: _PieceReading | None = _closest(list_usable)
+                    if (
+                        closest is not None
+                        and closest.misreading is not None
+                        and not closest.misreading.differences
+                        and len(list_usable) > 1
+                    ):
+                        # Early return: nothing in it is known to differ, and
+                        # reading it once more did not settle what could not
+                        # be checked.
+                        return self._accepted(closest)
                 error = AiProviderRequestError(
                     f"OpenAI speech model {self._str_model} did not read the "
                     f"text as written ({reading.misreading.reason}).",
@@ -350,15 +425,26 @@ class OpenAIRealtimeReader:
                 self._int_attempts,
                 describe_exception(error),
             )
-        if usable is not None:
+        closest = _closest(list_usable)
+        if closest is not None:
             # Early return: no attempt was closer to the text.
-            return usable.pcm
+            return self._accepted(closest)
         # Only a stopped text gets here with no failure of its own.
         raise error or AiProviderRequestError(
             "Another part of the text failed.",
             provider_engine=self._str_engine,
             fallback_reason=None,
         )
+
+    def _accepted(self, reading: _PieceReading) -> bytes:
+        """The audio of an attempt that is returned though it is not clean."""
+        _LOGGER.warning(
+            "OpenAI speech model %s: returning the closest reading (%s).",
+            self._str_model,
+            reading.misreading.reason if reading.misreading else "",
+        )
+        # Normal return with the attempt's audio.
+        return reading.pcm
 
     def _attempt(self, str_piece: str) -> _PieceReading:
         """
@@ -455,6 +541,7 @@ class OpenAIRealtimeReader:
                 float_sound * self._float_speed,
             ),
             list_said=spoken_words(str_transcript),
+            seconds=float_sound,
         )
 
     def _incomplete(self, response: Any) -> Misreading | None:
