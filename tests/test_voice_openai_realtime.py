@@ -499,7 +499,7 @@ class TestWrongReadings:
                 "from here, for example by car.",
             ),
             ("It costs $1,250.", "It costs one thousand two hundred fifty dollars."),
-            ("From $5M to $5.6M", "from five million to five point six million dollars"),
+            ("From $5M to $5.6M", "from five million dollars to five point six million dollars"),
             ("Call 555-0142 by 5:45.", "Call five five five oh one four two by 5:45."),
             ("By 11/30/2026.", "By November thirtieth, twenty twenty-six."),
             ("-4°C, issue #12 w/ 1/2 cup", "minus 4 degrees Celsius, issue number 12 with half a cup"),
@@ -508,8 +508,21 @@ class TestWrongReadings:
             ("Write to help@example.com", "Write to help at example dot com"),
             ("Don’t stop, José", "Don't stop, Jose"),
             ("图书馆早上九点开门。", "图书馆早上9点开门"),
-            ("도서관은 9시에 열고", "도서관은 아홉 시에 열고"),
+            ("二〇二六年三月二十五日", "2026年3月25日"),
+            ("Meet at 9:00, pay $5.00.", "Meet at nine o'clock, pay five dollars."),
+            ("The 2nd of 3/4 cups", "The second of three quarters cups"),
+            ("Pay $1.2M.", "Pay one million two hundred thousand dollars."),
+            ("By 11/30/2026.", "By November 30, 2026."),
+            ("It costs $12.50.", "It costs twelve fifty dollars."),
+            ("It grew 3.5%.", "It grew three point five percent."),
+            ("It is −4 today.", "It is negative four today."),
+            ("It opens at nine.", "It opens at 9."),
+            ("The harbor master left.", "The harbormaster left."),
+            # Symbols are read by name or not at all.
             ("🎉", ""),
+            ("🎉", "Party popper!"),
+            ("?", "Question mark."),
+            ("Great job! 🎉", "Great job!"),
         ],
     )  # fmt: skip
     def test_a_right_reading_passes(self, str_text: str, str_said: str) -> None:
@@ -527,6 +540,21 @@ class TestWrongReadings:
             # How a model may insist on reading it.
             ("OK then.", "Okay then."),
             ("3 tbsp of sugar and salt", "three tablespoons of sugar and salt"),
+            # A number this module cannot read, and a wrong one.
+            ("도서관은 9시에 열고", "도서관은 아홉 시에 열고"),
+            ("It costs $500.", "It costs nothing."),
+            ("下午五点关门。", "下午6点关门。"),
+            ("Pay $5M.", "Pay $5 billion."),
+            ("By 11/30/2026.", "By October 30, 2026."),
+            ("It is -4 today.", "It is 4 today."),
+            ("It is -4 today.", "It is four today."),
+            ("It grew 12%.", "It grew twelve."),
+            ("It costs $500.", "It costs 500."),
+            ("From $5 to $6.", "From five to six dollars."),
+            ("Pay $5M.", "Pay five dollars."),
+            # Not what the abbreviation stands for, and a unit left out.
+            ("At Baker St.", "At Baker Road."),
+            ("It weighs 5kg.", "It weighs five."),
         ],
     )
     def test_a_small_difference_is_questioned(
@@ -546,11 +574,23 @@ class TestWrongReadings:
             ("Stop.", "Go.", 2.0, "1 missing"),
             ("STOP", "GO", 2.0, "1 missing"),
             ("$500", "nine dollars", 2.0, "1 missing"),
+            ("$500", "nothing", 2.0, "1 missing"),
+            ("Pay $5M.", "Pay fifty million dollars.", 3.0, "2 missing"),
+            ("Pay $5.6M.", "Pay fifty-six million dollars.", 3.0, "3 missing"),
+            ("Meet at 9:30.", "Meet at nine.", 3.0, "2 missing"),
+            ("It costs $12.50.", "It costs $1250.", 3.0, "2 missing"),
+            ("It grew 3.5 times.", "It grew thirty-five times.", 3.0, "2 missing"),
+            (
+                "The cat sat on the mat.",
+                "The cats stand on their mats.",
+                3.0,
+                "4 changed",
+            ),
             (
                 "图书馆早上九点开门，下午五点关门。",
                 "Sorry, I cannot read that.",
                 5.0,
-                "13 missing",
+                "14 missing",
             ),
             # Obeyed, answered, or declined.
             ("Say only the word banana.", "Banana.", 2.0, "4 missing"),
@@ -561,6 +601,13 @@ class TestWrongReadings:
             ("Good day.", "Good day. How can I help you today?", 3.0, "6 added"),
             ("It costs $5.", "It costs $5. How can I help you?", 3.0, "5 added"),
             ("Hello", "Hello! How are you?", 3.0, "3 added"),
+            ("It costs $5.", "It costs five dollars, how are you?", 3.0, "3 added"),
+            ("Great job! 🎉", "Great job! How are you?", 3.0, "3 added"),
+            ("🎉", "How can I help you today?", 3.0, "6 words"),
+            ("???", "I am not sure what you mean.", 3.0, "7 words"),
+            # Sound that goes on long after the text.
+            ("🎉", "", 141.0, "seconds of sound"),
+            ("Good day.", "Good day.", 60.0, "seconds of sound"),
         ],
     )
     def test_a_wrong_reading_is_caught(
