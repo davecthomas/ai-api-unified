@@ -15,11 +15,14 @@ conversation models, so reading a text word for word takes care:
   can report a full transcript for audio that stops early or is silent.
 - A piece that differs is read again. A small difference is accepted when the
   model reads it the same way twice, or when no attempt does better; then the
-  closest attempt is returned. A wrong reading is never returned: the call
-  raises.
+  closest attempt is returned. So one changed word can be returned, with a
+  warning. A number known to be wrong, or more differences than that, never
+  is: the call raises.
 - What cannot be checked is not held to be wrong: a number said in another
   language's words, an abbreviation said in full, speech that is fast. Such a
-  piece is read once more, and the closer of the two is returned. Fast speech
+  piece is read once more, and the closer of the two is returned. A number
+  that cannot be checked is returned only when two readings say it in the same
+  words. Fast speech
   is returned only when both readings are of the same length, since audio
   that stops early is also short.
 """
@@ -137,8 +140,8 @@ def _same_reading(first: _PieceReading, second: _PieceReading) -> bool:
 def _closest(list_readings: list[_PieceReading]) -> _PieceReading | None:
     """
     The attempt closest to the text, of those that are not wrong. One whose
-    sound is short for the text is never it: only a second like it settles
-    whether that is fast speech.
+    sound is short for the text, or with a number that could not be checked,
+    is never it: only a second like it settles those.
     """
     # Normal return: fewest differences, then fewest unverified, then longest,
     # then latest.
@@ -146,7 +149,9 @@ def _closest(list_readings: list[_PieceReading]) -> _PieceReading | None:
         (
             reading
             for reading in reversed(list_readings)
-            if reading.misreading is not None and not reading.misreading.is_brief
+            if reading.misreading is not None
+            and not reading.misreading.is_brief
+            and not reading.misreading.unverified_numbers
         ),
         key=lambda reading: (
             reading.misreading.differences if reading.misreading else 0,

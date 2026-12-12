@@ -227,6 +227,8 @@ _SPOKEN_DECIMALS: dict[tuple[str, ...], list[str]] = {
 # Symbols a reader says in words, in any language. An emoji or a markup mark is
 # named or left out.
 _WORD_SYMBOLS: frozenset[str] = frozenset("&@#+=/×÷°<>~^*")
+# Marks that join two numbers into one: "12.50", "1/2".
+_NUMBER_MARKS: frozenset[str] = frozenset(".,/")
 # The "nd" of "2nd".
 _ORDINAL_ENDINGS: frozenset[str] = frozenset({"st", "nd", "rd", "th"})
 # What a reader says for a symbol, besides its Unicode name: "#" is NUMBER SIGN.
@@ -281,6 +283,8 @@ class Misreading:
             one with fewer is closer to the text.
         unverified: Numbers, symbols, and abbreviations said in words this
             module cannot check.
+        unverified_numbers: How many of those are numbers. Only another
+            reading in the same words settles one.
         is_brief: The sound is short for the text: the speech is fast, or
             part of it is missing. Another reading of about the same length
             settles it.
@@ -290,6 +294,7 @@ class Misreading:
     is_wrong: bool
     differences: int = 0
     unverified: int = 0
+    unverified_numbers: int = 0
     is_brief: bool = False
 
 
@@ -301,8 +306,10 @@ class _Difference:
     changed: int = 0
     # Numbers, words, and symbols said in words that cannot be checked.
     unverified: int = 0
-    # How many of the text's words and numbers those are.
-    unverified_expected: int = 0
+    # How many of those are numbers.
+    unverified_numbers: int = 0
+    # A number was said as another number, or without its minus sign.
+    is_wrong_number: bool = False
     # Words said that nothing in the stretch accounts for.
     added: int = 0
 
@@ -437,7 +444,9 @@ def _tokens(str_text: str, bool_spoken: bool = False) -> list[_Token]:
             )
             kind = (
                 _Kind.SIGN
-                if bool_minus or str_token in _AMOUNT_SYMBOLS
+                if bool_minus
+                or str_token in _AMOUNT_SYMBOLS
+                or unicodedata.category(str_token) == "Sc"
                 else _Kind.SILENT
             )
         elif (
@@ -464,7 +473,7 @@ def _tokens(str_text: str, bool_spoken: bool = False) -> list[_Token]:
     return list_tokens
 
 
-def _plain_numbers(list_words: list[str]) -> list[str]:
+def _plain_numbers(list_words: list[str], bool_decimal: bool) -> list[str]:
     """
     The words said, with a number said in passing put plainly: "two and a
     half" as "two point five", "a dollar fifty" as "one dollar fifty".
@@ -474,7 +483,7 @@ def _plain_numbers(list_words: list[str]) -> list[str]:
     # Loop over the words, replacing each such phrase.
     while int_at < len(list_words):
         tuple_three: tuple[str, ...] = tuple(list_words[int_at : int_at + 3])
-        if tuple_three in _SPOKEN_DECIMALS and list_plain:
+        if bool_decimal and tuple_three in _SPOKEN_DECIMALS and list_plain:
             list_plain += _SPOKEN_DECIMALS[tuple_three]
             int_at += 3
             continue
@@ -604,13 +613,33 @@ def _amounts_in(list_words: list[str]) -> list[Decimal]:
 
 
 def _numbers_agree(
-    list_text: list[str], list_spoken: list[str], *, bool_decimal: bool
+    list_text: list[str],
+    list_spoken: list[str],
+    *,
+    bool_decimal: bool,
+    bool_apart: bool,
 ) -> bool:
     """
     Whether the numbers spoken are the numbers written. They may be grouped
-    another way: "2026" as "twenty twenty-six". With `bool_decimal` there is a
-    decimal point between them, so "12.50" is not "1250".
+    another way: "2026" as "twenty twenty-six".
+
+    Args:
+        list_text: The numbers written, as digits.
+        list_spoken: The words said.
+        bool_decimal: The numbers written are the parts of a decimal.
+        bool_apart: No number said may span two of those written: "1.23" is
+            not "twelve point three", nor "1/2" "twelve".
     """
+    if bool_decimal and len(list_text) == 2 and list_spoken.count("point") == 1:
+        int_point: int = list_spoken.index("point")
+        str_whole: str = "".join(_numbers_in(list_spoken[:int_point]))
+        str_part: str = "".join(_numbers_in(list_spoken[int_point + 1 :]))
+        # Early return: "12.50" may be "twelve point five", and "0.05" is not
+        # "point five".
+        return (str_whole.lstrip("0"), str_part.rstrip("0")) == (
+            list_text[0].lstrip("0"),
+            list_text[1].rstrip("0"),
+        )
     bool_date: bool = not _MONTHS.keys().isdisjoint(list_spoken)
     if bool_date:
         # A date's parts may change places, so the longest is looked for first.
@@ -620,17 +649,24 @@ def _numbers_agree(
     bool_zero_unsaid: bool = bool_decimal and not _PART_WORDS.isdisjoint(list_spoken)
 
     def _are_said(list_said: list[str]) -> bool:
-        if bool_decimal and max(map(len, list_said), default=0) > max(
-            map(len, list_text)
-        ):
-            # Early return: two written numbers were said as one.
-            return False
         str_said: str = "".join(list_said)
+        int_all: int = len(str_said)
+        # Where one number said ends and the next starts.
+        set_ends: set[int] = {
+            sum(map(len, list_said[:int_count]))
+            for int_count in range(len(list_said) + 1)
+        }
         # Loop over the written numbers, taking each out of those said.
         for int_index, str_number in enumerate(list_text):
             str_short: str = str_number.lstrip("0") or "0"
             for str_form in (str_number, str_short):
                 int_at: int = str_said.find(str_form)
+                if (
+                    bool_apart
+                    and not bool_date
+                    and int_all - len(str_said) + len(str_form) not in set_ends
+                ):
+                    continue
                 if int_at == 0 or (bool_date and int_at > 0):
                     str_said = str_said[:int_at] + str_said[int_at + len(str_form) :]
                     break
@@ -803,6 +839,41 @@ def _reading_of(
     return int_at, int_at + 1, False
 
 
+def _in_number(token: _Token) -> bool:
+    """Whether the token is a number, or the mark inside "12.50" or "1/2"."""
+    # Normal return.
+    return token.kind is _Kind.NUMBER or token.text in _NUMBER_MARKS
+
+
+def _widened(
+    list_text: list[_Token], int_a: int, int_b: int, int_c: int, int_d: int, int_n: int
+) -> tuple[int, int, int, int, int]:
+    """
+    The stretch with the rest of the decimal or fraction it starts or ends in,
+    which was said as written: "12.50" when only its "50" differs.
+    """
+    # Loop over the tokens before it, then over those after it, while they
+    # belong to one number with the token next to them.
+    while (
+        0 < int_a < len(list_text)
+        and _in_number(list_text[int_a - 1])
+        and _in_number(list_text[int_a])
+        and (list_text[int_a - 1].kind, list_text[int_a].kind).count(_Kind.NUMBER) == 1
+    ):
+        int_a, int_c = int_a - 1, int_c - 1
+        int_n += list_text[int_a].kind is _Kind.NUMBER
+    while (
+        0 < int_b < len(list_text)
+        and _in_number(list_text[int_b - 1])
+        and _in_number(list_text[int_b])
+        and (list_text[int_b - 1].kind, list_text[int_b].kind).count(_Kind.NUMBER) == 1
+    ):
+        int_n += list_text[int_b].kind is _Kind.NUMBER
+        int_b, int_d = int_b + 1, int_d + 1
+    # Normal return with the wider bounds.
+    return int_a, int_b, int_c, int_d, int_n
+
+
 def _stretches(
     list_text: list[_Token], list_said: list[_Token]
 ) -> list[tuple[int, int, int, int, int]]:
@@ -837,16 +908,18 @@ def _stretches(
             )
         elif tuple_open and (
             int_index + 1 < len(list_opcodes)
-            and all(token.kind is _Kind.NUMBER for token in list_text[int_a:int_b])
+            and all(_in_number(token) for token in list_text[int_a:int_b])
         ):
-            int_joined += int_b - int_a
+            int_joined += sum(
+                token.kind is _Kind.NUMBER for token in list_text[int_a:int_b]
+            )
         elif tuple_open:
             list_stretches.append((*tuple_open, int_joined))
             tuple_open, int_joined = None, 0
     if tuple_open:
         list_stretches.append((*tuple_open, int_joined))
     # Normal return with the stretches, in order.
-    return list_stretches
+    return [_widened(list_text, *tuple_stretch) for tuple_stretch in list_stretches]
 
 
 def _compare(
@@ -865,7 +938,17 @@ def _compare(
         have read out for the same text count as none.
     """
     difference: _Difference = _Difference()
-    list_spoken: list[str] = [t.text for t in list_said if t.kind not in _SYMBOL_KINDS]
+    list_spoken: list[str] = [
+        "point" if t.text == "." else t.text
+        for i, t in enumerate(list_said)
+        if t.kind not in _SYMBOL_KINDS
+        # The point of "12.5", not that of "a.m."
+        or (
+            t.text == "."
+            and 0 < i < len(list_said) - 1
+            and list_said[i - 1].kind is list_said[i + 1].kind is _Kind.NUMBER
+        )
+    ]
     list_symbols: list[str] = [t.text for t in list_text if t.kind in _SYMBOL_KINDS]
     list_free: list[str] = [t.text for t in list_text if t.kind is _Kind.FREE]
     list_numeric: list[str] = [
@@ -873,8 +956,14 @@ def _compare(
         for t in list_text
         if t.kind is _Kind.NUMBER or (t.kind is _Kind.WORD and t.text in _NUMERIC_WORDS)
     ]
+    # "1.500" is a thousand and a half in some languages.
+    bool_decimal: bool = (
+        bool(list_numeric)
+        and not {".", ","}.isdisjoint(list_symbols)
+        and len(list_numeric[-1]) != 3
+    )
     if list_numeric:
-        list_spoken = _plain_numbers(list_spoken)
+        list_spoken = _plain_numbers(list_spoken, bool_decimal)
     set_explained: set[str] = _symbol_words(list_symbols) if list_symbols else set()
     set_names: set[str] = set_explained - _NUMERIC_WORDS - {"and", "point"}
     if list_numeric or not _SCALE_LETTERS.keys().isdisjoint(list_free):
@@ -967,8 +1056,9 @@ def _compare(
             difference.unverified += 1
             int_claimed += 1
         else:
-            # "-4" was read as "four".
+            # "-4" was read as "four", or "$5" as "five".
             difference.missing += 1
+            difference.is_wrong_number |= token.text == "-"
 
     if int_joined and _is_moved(list_text, list_said):
         if _PAUSES.isdisjoint(list_symbols):
@@ -985,9 +1075,8 @@ def _compare(
         and not _numbers_agree(
             list_written,
             list_rest,
-            # "1.500" is a thousand and a half in some languages.
-            bool_decimal=not {".", ","}.isdisjoint(list_symbols)
-            and len(list_numeric[-1]) != 3,
+            bool_decimal=bool_decimal,
+            bool_apart=bool_decimal or "/" in list_symbols,
         )
     ):
         set_written: set[str] = {
@@ -1002,11 +1091,12 @@ def _compare(
             # No other number was said, and words were that are no English
             # numbers: perhaps another language's.
             difference.unverified += int_in_doubt
-            difference.unverified_expected += int_in_doubt
+            difference.unverified_numbers += int_in_doubt
             int_may_say += sum(2 + 2 * len(str_number) for str_number in list_numeric)
         else:
             # Another number was said, or none.
             difference.missing += int_in_doubt
+            difference.is_wrong_number = True
 
     iter_rest = iter(list_rest)
     if (
@@ -1120,7 +1210,8 @@ def check_reading(
     int_changed: int = 0
     int_added: int = 0
     int_unverified: int = 0
-    int_unverified_expected: int = 0
+    int_unverified_numbers: int = 0
+    bool_wrong_number: bool = False
     int_longest_run: int = 0
     # Loop over the differences between the text and the transcript.
     for int_a, int_b, int_c, int_d, int_joined in _stretches(list_text, list_said):
@@ -1131,7 +1222,8 @@ def check_reading(
         int_changed += difference.changed
         int_added += difference.added
         int_unverified += difference.unverified
-        int_unverified_expected += difference.unverified_expected
+        int_unverified_numbers += difference.unverified_numbers
+        bool_wrong_number |= difference.is_wrong_number
         int_longest_run = max(int_longest_run, difference.missing + difference.changed)
     int_differences: int = int_missing + int_changed + int_added
     if not (int_differences or int_unverified or bool_brief):
@@ -1143,13 +1235,16 @@ def check_reading(
         f"{int_added} added, {int_unverified} unverified"
         + (f"; {str_sound}" if bool_brief else ""),
         is_wrong=(
-            int_missing + int_changed > max(1, int(int_expected * MAX_DIFFERENT_SHARE))
+            bool_wrong_number
+            or int_missing + int_changed
+            > max(1, int(int_expected * MAX_DIFFERENT_SHARE))
             or int_longest_run > MAX_DIFFERENT_RUN
             # Nothing of the text was heard as written.
-            or 0 < int_expected <= int_missing + int_unverified_expected
+            or 0 < int_expected <= int_missing + int_unverified_numbers
             or int_added > min(MAX_ADDED_WORDS, 1 + int_expected // 10)
         ),
         differences=int_differences,
         unverified=int_unverified,
+        unverified_numbers=int_unverified_numbers,
         is_brief=bool_brief,
     )

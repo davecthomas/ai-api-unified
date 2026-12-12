@@ -1,4 +1,4 @@
-# ai-api-unified 4.14.0
+# ai-api-unified 5.0.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -1666,10 +1666,10 @@ extra installs the `websockets` package it needs.
   accepts a small difference when the model repeats it or no try does better:
   one word, or up to a tenth of the words in a longer piece. It logs a warning
   for each try that differs. If every try is worse than that, the call raises
-  `AiProviderRequestError`. The retry policy `none` allows one try. The check
-  knows number words only in English. In other languages it reads a piece with
-  spelled-out numbers once more and returns the closer reading, so it can miss
-  a wrong number there.
+  `AiProviderRequestError`. The retry policy `none` allows one try. A number said
+  as another number is never accepted. The check knows number words only in
+  English; in another language, a number spelled out is accepted when two tries
+  say it the same way, so it can still be wrong.
 - **Formats.** The models return raw audio. WAV is the default format and
   needs nothing more. MP3, Opus, AAC, and FLAC need the `voice` extra and
   `ffmpeg`; without them `list_output_formats` holds only WAV.

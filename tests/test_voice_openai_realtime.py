@@ -27,6 +27,7 @@ import pytest
 pytest.importorskip("openai")
 pytest.importorskip("websockets")
 
+from ai_api_unified.voice.audio_models import AudioFormat
 from ai_api_unified.ai_factory import AIFactory  # noqa: E402
 from ai_api_unified.ai_provider_exceptions import (  # noqa: E402
     AiProviderDependencyUnavailableError,
@@ -545,6 +546,10 @@ class TestWrongReadings:
             ("Due Dec 25, 2026.", "Due December 25th, 2026."),
             ("OK then.", "Okay then."),
             # Numbers the way they are said in passing.
+            ("It costs $12.50.", "It costs twelve point five dollars."),
+            ("Set it to 0.05.", "Set it to zero point zero five."),
+            ("Add 1 1/2 cups.", "Add one and a half cups."),
+            ("Pay ₹500.", "Pay five hundred rupees."),
             ("Your balance is $0.99.", "Your balance is ninety-nine cents."),
             ("It costs $1.50.", "It costs a dollar fifty."),
             ("Set it to 0.5.", "Set it to point five."),
@@ -575,32 +580,20 @@ class TestWrongReadings:
             ("Do not stop.", "Do stop."),
             ("I can't go.", "I can go."),
             ("He sat.", "He stood."),
-            ("It costs $500.", "It costs $600."),
-            ("It costs $500.", "It costs fifty dollars."),
             # How a model may insist on reading it.
             ("Henry VIII had 6 wives.", "Henry the Eighth had six wives."),
-            # A number said as a word that is no number.
-            ("It costs $500.", "It costs nothing."),
-            # A word on the other side of a number, a sign left out, a remark.
+            # A word on the other side of a number, and a remark.
             ("Send 12 boxes by Friday.", "Send boxes 12 by Friday."),
-            ("It is -4°C, i.e. cold.", "It is 4 degrees C, i.e. cold."),
             ("Ship 5kg at 20°C.", "Sure! Ship 5 kilograms at 20 degrees Celsius."),
             ("We can go now.", "We can google now."),
-            ("It weighs 8005 grams.", "It weighs eight hundred five grams."),
-            # A wrong number.
-            (
-                "Flight BA2490 leaves at 06:05 from gate B12.",
-                "Flight BA2450 leaves at 06:05 from gate B12.",
-            ),
             (
                 "The meeting is on Tuesday at noon in the main hall.",
                 "The meeting is on Thursday at noon in the main hall.",
             ),
-            ("下午五点关门。", "下午6点关门。"),
             ("Pay $5M.", "Pay $5 billion."),
-            ("By 11/30/2026.", "By October 30, 2026."),
-            ("It is -4 today.", "It is 4 today."),
-            ("It is -4 today.", "It is four today."),
+            # A currency left out.
+            ("Pay ₹500.", "Pay 500."),
+            ("Pay ₩500.", "Pay 500."),
             ("It grew 12%.", "It grew twelve."),
             ("It costs $500.", "It costs 500."),
             ("From $5 to $6.", "From five to six dollars."),
@@ -673,6 +666,38 @@ class TestWrongReadings:
     @pytest.mark.parametrize(
         ("str_text", "str_said", "float_seconds", "str_reason"),
         [
+            # A number said as another number, or without its sign.
+            ("It costs $500.", "It costs $600.", 9.0, "1 missing"),
+            ("It costs $500.", "It costs fifty dollars.", 9.0, "1 missing"),
+            ("It costs $500.", "It costs nothing.", 9.0, "1 missing"),
+            ("Call 415-555-0130 now.", "Call 415-555-0131 now.", 9.0, "1 missing"),
+            (
+                "It weighs 8005 grams.",
+                "It weighs eight hundred five grams.",
+                9.0,
+                "1 missing",
+            ),
+            (
+                "Flight BA2490 leaves at 06:05 from gate B12.",
+                "Flight BA2450 leaves at 06:05 from gate B12.",
+                9.0,
+                "1 missing",
+            ),
+            ("下午五点关门。", "下午6点关门。", 9.0, "1 missing"),
+            ("By 11/30/2026.", "By October 30, 2026.", 9.0, "missing"),
+            ("It is -4 today.", "It is 4 today.", 9.0, "1 missing"),
+            ("It is -4 today.", "It is four today.", 9.0, "1 missing"),
+            (
+                "It is -4°C, i.e. cold.",
+                "It is 4 degrees C, i.e. cold.",
+                9.0,
+                "1 missing",
+            ),
+            # The parts of a decimal or a fraction, run together.
+            ("It costs $1.23.", "It costs twelve point three dollars.", 9.0, "missing"),
+            ("It costs $1.23.", "It costs $12.3.", 9.0, "missing"),
+            ("Add 1/2 cup.", "Add 12 cup.", 9.0, "missing"),
+            ("Set it to 0.05.", "Set it to point five.", 9.0, "missing"),
             # The transcript is complete and the audio is not.
             (TEXT, TEXT, 0.0, "seconds of sound"),
             (LONG_TEXT, LONG_TEXT, len(LONG_TEXT) / 40, "seconds of sound"),
@@ -779,8 +804,6 @@ class TestWrongReadings:
             (["Tengo dos gatos y tres perros."] * 2, 1),
             # Read as written the second time.
             (["Tengo dos gatos y tres perros.", "Tengo 2 gatos y 3 perros."], 1),
-            # Neither is known to differ: the closer one, and no third reading.
-            (["Tengo 2 gatos y tres perros.", "Tengo dos gatos y tres perros."], 0),
         ],
     )
     def test_what_cannot_be_checked_is_read_once_more(
@@ -797,6 +820,35 @@ class TestWrongReadings:
         bytes_audio = _speak(build(), "Tengo 2 gatos y 3 perros.")
         assert _pcm_of(bytes_audio) == list_audio[int_returned]
         assert len(realtime.responses) == 2
+
+    def test_numbers_that_cannot_be_checked_must_be_said_twice(
+        self, build: Any, realtime: FakeRealtime
+    ) -> None:
+        # One of them is wrong, and nothing here can tell which.
+        list_said = ["tres", "cuatro", "cinco", "seis", "siete"]
+        realtime.answer = lambda _, attempt: Reply(
+            transcript=f"Tengo {list_said[attempt - 1]} gatos.", pcm=tone(2.0)
+        )
+        with pytest.raises(AiProviderRequestError, match="as written"):
+            _speak(build(), "Tengo 30 gatos.")
+        assert len(realtime.responses) == 5
+
+    def test_another_engines_format_is_refused(
+        self, build: Any, realtime: FakeRealtime
+    ) -> None:
+        voice = build()
+        with pytest.raises(ValueError, match="wav_linear16_48000"):
+            voice.text_to_voice(
+                text_to_convert="Hello.",
+                voice=voice.list_available_voices[0],
+                audio_format=AudioFormat(
+                    key="wav_linear16_48000",
+                    description="WAV at 48 kHz",
+                    file_extension=".wav",
+                    sample_rate_hz=48_000,
+                ),
+            )
+        assert not realtime.responses
 
     def test_fast_speech_is_returned_when_two_readings_are_as_long(
         self, build: Any, realtime: FakeRealtime

@@ -72,6 +72,9 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
     # The Realtime models return raw audio. WAV needs only a header; the
     # others are encoded with ffmpeg, named here as pydub takes them.
     REALTIME_AUDIO_FORMAT_KEY: ClassVar[str] = "wav_linear16_24000"
+    REALTIME_FORMAT_KEYS: ClassVar[frozenset[str]] = frozenset(
+        {"mp3_24000", "opus_24000", "aac_24000", "flac_24000", "wav_linear16_24000"}
+    )
     # The older models' default.
     DEFAULT_AUDIO_FORMAT_KEY: ClassVar[str] = "flac_24000"
     REALTIME_SAMPLE_RATE_HZ: ClassVar[int] = 24_000
@@ -544,6 +547,13 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
                 f"{self.MIN_SPEED} to {self.REALTIME_MAX_SPEED}, not {speaking_rate}."
             )
         str_format: str = self._format_to_response_key(audio_format)
+        if audio_format.key not in self.REALTIME_FORMAT_KEYS:
+            # Another engine's format, such as WAV at 48 kHz.
+            raise ValueError(
+                f"OpenAI speech model {str_model!r} has no audio format "
+                f"{audio_format.key!r}. Its formats: "
+                f"{', '.join(sorted(self.REALTIME_FORMAT_KEYS))}."
+            )
         if str_format != "wav" and not self._can_encode_audio():
             raise ValueError(
                 f"OpenAI speech model {str_model!r} returns raw audio, and "
