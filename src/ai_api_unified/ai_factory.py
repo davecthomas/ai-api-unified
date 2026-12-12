@@ -40,6 +40,7 @@ from .ai_provider_exceptions import (
     AiFallbackReason,
     AiProviderCapabilityUnsupportedError,
     AiProviderConfigurationError,
+    AiModelRequiredError,
     AiProviderConfigurationValueError,
     AiProviderDependencyUnavailableError,
     AiProviderRuntimeError,
@@ -536,19 +537,24 @@ class AIFactory:
     @staticmethod
     def _construction_config_error(
         exception: AiProviderConfigurationError, str_capability: str, str_engine: str
-    ) -> AiProviderConfigurationValueError:
+    ) -> AiModelRequiredError | AiProviderConfigurationValueError:
         """
         The error for a configuration problem a provider class raised while
         it was built (a retired model, a missing key, a bad base URL). Its
         own message is kept, naming what to fix, and the engine is added for
         context. It is still a ValueError, as this path always raised, and
-        also an AiProviderConfigurationError.
+        also an AiProviderConfigurationError. A missing model keeps its own
+        type, AiModelRequiredError.
         """
-        # Normal return with the provider's message and the engine.
-        return AiProviderConfigurationValueError(
+        str_message: str = (
             f"{exception} (building the {str_capability} client for engine "
             f"{str_engine!r})"
         )
+        if isinstance(exception, AiModelRequiredError):
+            # Early return: no model was named, rather than a wrong value.
+            return AiModelRequiredError(str_message)
+        # Normal return with the provider's message and the engine.
+        return AiProviderConfigurationValueError(str_message)
 
     @staticmethod
     def _translate_config_exception(
@@ -1076,6 +1082,9 @@ class AIFactory:
             AiModelDeniedError: The policy denies the resolved model.
         """
         object_model: object = getattr(client, "model_name", None)
+        if callable(object_model):
+            # A property on most clients, a method on images and videos.
+            object_model = object_model()
         if isinstance(object_model, str) and object_model:
             AIFactory._require_allowed(policy, str_engine, object_model, str_what)
         # Normal return: permitted, or a client that names no model.
@@ -1945,8 +1954,8 @@ class AIFactory:
         another engine's model.
 
         Raises:
-            AiProviderConfigurationError: The configured model is another
-                engine's and this engine has no default model.
+            AiModelRequiredError: No model is configured for this engine and
+                it has no default.
         """
         str_model: str = AIFactory._configured_model(
             env_settings=env_settings,
@@ -1954,13 +1963,20 @@ class AIFactory:
             str_engine_key=COMPLETIONS_ENGINE_KEY,
             str_model_key=COMPLETIONS_MODEL_NAME_KEY,
         ) or str(getattr(class_client, "DEFAULT_COMPLETIONS_MODEL", "") or "")
-        if not str_model and env_settings.get_setting(COMPLETIONS_MODEL_NAME_KEY, ""):
-            raise AiProviderConfigurationError(
-                f"Engine {str_engine!r} needs a model: it has no default, and the "
-                "configured completions.model belongs to another engine. Pass "
-                "model_name."
+        if not str_model:
+            # Raised here, whatever is configured: given a blank, the
+            # constructor would read the process's COMPLETIONS_MODEL_NAME even
+            # when the call came with its own config.
+            str_reason: str = (
+                "the configured completions.model belongs to another engine"
+                if env_settings.get_setting(COMPLETIONS_MODEL_NAME_KEY, "")
+                else "no completions.model is configured"
             )
-        # Normal return; blank only when nothing is configured either.
+            raise AiModelRequiredError(
+                f"Engine {str_engine!r} needs a model: it has no default, and "
+                f"{str_reason}. Pass model_name."
+            )
+        # Normal return with the engine's model.
         return str_model
 
     @staticmethod
@@ -1994,8 +2010,8 @@ class AIFactory:
             Concrete AIBaseCompletions implementation for the engine.
 
         Raises:
-            AiProviderConfigurationError: No model was named, the configured
-                one is another engine's, and this engine has no default.
+            AiModelRequiredError: No model was named, none is configured for
+                this engine, and it has no default.
         """
         try:
             # Resolve provider metadata first so engine-to-module mapping is centralized
@@ -2569,6 +2585,12 @@ class AIFactory:
             ):
                 # The classifier otherwise reads its level from the process.
                 dict_client_kwargs["thinking"] = document.classifier.thinking
+            if document is not None and _accepts_argument(
+                class_classifier_client, "env_settings"
+            ):
+                # So a model or level the document leaves unset is never
+                # answered by the process's settings.
+                dict_client_kwargs["env_settings"] = env_settings
             classifier_client: AIBaseClassifier = class_classifier_client(
                 **dict_client_kwargs
             )

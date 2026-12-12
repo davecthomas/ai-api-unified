@@ -4,6 +4,35 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.12.0
+
+### Added
+
+- `AiModelRequiredError`: no model was named for an engine that has no
+  default (`azure-openai`, `openai-compatible`), and none is configured for
+  it. A server can answer it as a bad request, apart from a broken
+  deployment.
+
+### Changed
+
+- That case raised `AiProviderConfigurationValueError`. The new type is also
+  an `AiProviderConfigurationError` and a `ValueError`, so handlers for those
+  two keep working. A handler that names `AiProviderConfigurationValueError`
+  needs the new type to catch a missing model.
+
+### Fixed
+
+- Cases the 4.11.1 fixes missed:
+  - A `deny` pattern that names a model now also applies to the default model
+    of an image or video engine.
+  - `azure-openai` and `openai-compatible` never take the process's
+    `COMPLETIONS_MODEL_NAME` when a per-call `config` names no model.
+  - A classifier built with a per-call `config` never takes the process's
+    completions model or `classifier.thinking` for what the config leaves
+    unset.
+  - Claude's structured output accepts nullable objects, nullable strings
+    with an unlisted `format`, and nodes that hold both `oneOf` and `anyOf`.
+
 ## 4.11.1
 
 ### Fixed

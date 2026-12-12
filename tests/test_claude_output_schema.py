@@ -125,6 +125,26 @@ class TestRewrite:
             "description": "{minLength: 2}",
         }
 
+    def test_a_nullable_object_is_closed(self) -> None:
+        schema = _rewrite({"type": ["object", "null"], "properties": {}})
+        assert schema["additionalProperties"] is False
+
+    def test_a_nullable_string_loses_an_unlisted_format(self) -> None:
+        schema = _rewrite({"type": ["string", "null"], "format": "binary"})
+        assert schema == {
+            "type": ["string", "null"],
+            "description": '{format: "binary"}',
+        }
+
+    def test_one_of_beside_any_of_moves(self) -> None:
+        """Claude takes neither the pair nor an allOf of two anyOf."""
+        any_of = [{"type": "string"}, {"type": "null"}]
+        schema = _rewrite({"anyOf": any_of, "oneOf": [{"type": "string"}]})
+        assert schema == {
+            "anyOf": any_of,
+            "description": '{oneOf: [{"type": "string"}]}',
+        }
+
     def test_a_discriminated_union_becomes_any_of(self) -> None:
         class _Cat(BaseModel):
             kind: Literal["cat"]

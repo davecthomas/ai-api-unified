@@ -108,6 +108,7 @@ from .ai_provider_exceptions import (
     AiGuardrailBlockedError,
     AiModelDeniedError,
     AiModelUnreachableError,
+    AiModelRequiredError,
     AiProviderConfigurationValueError,
 )
 from .middleware.guardrails import reset_guardrails, set_guardrail_classifier
@@ -204,6 +205,7 @@ __all__: list[str] = [
     "AiGuardrailBlockedError",
     "AiModelDeniedError",
     "AiModelUnreachableError",
+    "AiModelRequiredError",
     "AiProviderConfigurationValueError",
     "CacheStore",
     "GuardrailsSettingsModel",

@@ -1,4 +1,4 @@
-# ai-api-unified 4.11.1
+# ai-api-unified 4.12.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -1378,7 +1378,8 @@ another engine and no model, it gets that engine's default model. This holds
 for completions, embeddings, classifiers, videos, and speech-to-speech.
 `openai` and `openai-responses` share a configured model, as do the Bedrock
 engines. `azure-openai` and `openai-compatible` have no default, so pass
-`model_name` with them.
+`model_name` with them. Without one, the factory raises
+`AiModelRequiredError`.
 
 The `voyage` engine (extra: `voyage`, auth: `VOYAGE_API_KEY`) serves Voyage
 AI's embeddings specialist models — `voyage-4-large`, `voyage-4`,

@@ -42,6 +42,8 @@ FROZENSET_UNSUPPORTED_KEYWORDS: frozenset[str] = frozenset(
         # Any type
         "not",
         "discriminator",
+        # Only beside an `anyOf`; on its own it has become one by then.
+        "oneOf",
     }
 )
 
@@ -76,7 +78,8 @@ def build_claude_output_schema(
 
     Every object node gets `additionalProperties: false`, which Claude
     requires, unless the caller set it. Keywords Claude rejects move into
-    the node's `description`, and `oneOf` becomes `anyOf`. Claude reads the
+    the node's `description`. `oneOf` becomes `anyOf`, or moves too when the
+    node already has an `anyOf`. Claude reads the
     moved constraints but is not held to them: a `response_model` still
     enforces them when the answer is parsed, and a caller who passes a raw
     schema checks the answer.
@@ -111,7 +114,7 @@ def _rewrite_node(node: Any, frozenset_rejected: frozenset[str]) -> None:
     if not isinstance(node, dict):
         # Early return: a boolean schema or an absent keyword.
         return None
-    if node.get("type") == "object":
+    if _allows_type(node, "object"):
         node.setdefault("additionalProperties", False)
     if isinstance(node.get("oneOf"), list) and "anyOf" not in node:
         node["anyOf"] = node.pop("oneOf")
@@ -127,13 +130,22 @@ def _rewrite_node(node: Any, frozenset_rejected: frozenset[str]) -> None:
                 _rewrite_node(child_schema, frozenset_rejected)
     for schema_key in ("items", "additionalProperties"):
         _rewrite_node(node.get(schema_key), frozenset_rejected)
-    for list_key in ("anyOf", "allOf", "oneOf", "prefixItems"):
+    for list_key in ("anyOf", "allOf", "prefixItems"):
         list_schemas: Any = node.get(list_key)
         if isinstance(list_schemas, list):
             for child_schema in list_schemas:
                 _rewrite_node(child_schema, frozenset_rejected)
     # Normal return after rewriting the node and its children.
     return None
+
+
+def _allows_type(node: dict[str, Any], str_type: str) -> bool:
+    """Whether the node's `type` is, or its list of types includes, a type."""
+    object_type: Any = node.get("type")
+    # Normal return for either spelling, such as ["string", "null"].
+    return object_type == str_type or (
+        isinstance(object_type, list) and str_type in object_type
+    )
 
 
 def _move_unsupported_keywords(
@@ -173,7 +185,7 @@ def _is_unsupported(
     if str_key == "format":
         # Early return: the format list applies to strings.
         return (
-            node.get("type") == "string"
+            _allows_type(node, "string")
             and node[str_key] not in FROZENSET_SUPPORTED_STRING_FORMATS
         )
     # Normal return for the keywords rejected at any value.

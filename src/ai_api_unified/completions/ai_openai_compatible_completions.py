@@ -45,7 +45,10 @@ from ..ai_base import (
     resolve_base_url_override,
     validate_base_url_override,
 )
-from ..ai_provider_exceptions import AiProviderConfigurationError
+from ..ai_provider_exceptions import (
+    AiModelRequiredError,
+    AiProviderConfigurationError,
+)
 from ..pricing.pricing_registry import get_model_pricing
 from ..thinking import (
     FROZENSET_COMPATIBLE_THINKING_CONTROLS,
@@ -135,12 +138,13 @@ class AiOpenAICompatibleCompletions(AiOpenAICompletions):
             **kwargs: Passed through (base_url, retry_policy, and so on).
 
         Raises:
-            AiProviderConfigurationError: When no base URL or model resolves.
+            AiModelRequiredError: When no model resolves.
+            AiProviderConfigurationError: When no base URL resolves.
             ValueError: When a required API key is missing.
         """
         AiOpenAICompletions.__init__(self, model=model, **kwargs)
         if not str(self.completions_model or "").strip():
-            raise AiProviderConfigurationError(
+            raise AiModelRequiredError(
                 f"{self.PROVIDER_DISPLAY_NAME} needs a model: pass model= or "
                 "set COMPLETIONS_MODEL_NAME."
             )

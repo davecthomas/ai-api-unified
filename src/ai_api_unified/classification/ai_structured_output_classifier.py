@@ -38,6 +38,7 @@ from ..ai_provider_exceptions import (
     AiProviderCapabilityUnsupportedError,
     AiProviderConfigurationError,
 )
+from ..util.env_settings import EnvSettings
 from ..middleware.observability_runtime import (
     TOKEN_COUNT_SOURCE_NONE,
     TOKEN_COUNT_SOURCE_PROVIDER,
@@ -105,12 +106,15 @@ class AiStructuredOutputClassifier(AIBaseClassifier):
         api_key: str | None = None,
         aws_credentials: AIAwsCredentials | None = None,
         credential_id: str | None = None,
+        env_settings: EnvSettings | None = None,
     ) -> None:
         """
         Args:
             api_key: Per-call key for the completions engine.
             aws_credentials: Per-call AWS credentials, for a Bedrock engine.
             credential_id: Non-secret label of the per-call credentials.
+            env_settings: The call's settings, which answer for a model or a
+                thinking level not passed here; the process's when omitted.
         """
         super().__init__(model=model)
         level_explicit: AIThinkingLevel | None = parse_thinking_level(thinking)
@@ -132,6 +136,7 @@ class AiStructuredOutputClassifier(AIBaseClassifier):
                 api_key=api_key,
                 aws_credentials=aws_credentials,
                 credential_id=credential_id,
+                env_settings=env_settings,
             )
         if not completions_client.capabilities.supports_structured_output:
             raise AiProviderCapabilityUnsupportedError(
@@ -144,21 +149,23 @@ class AiStructuredOutputClassifier(AIBaseClassifier):
             # A client built here classifies at the classifier's level (default
             # off); a caller's client keeps its own unless one was passed.
             completions_client.thinking_level = (
-                level_explicit or self._configured_thinking_level()
+                level_explicit or self._configured_thinking_level(env_settings)
             )
         self.str_engine: str = engine or ""
         self._completions: AIBaseCompletions = completions_client
         self.model = completions_client.model_name
 
     @staticmethod
-    def _configured_thinking_level() -> AIThinkingLevel:
-        """`classifier.thinking` in models.json, else off."""
-        from ..util.env_settings import EnvSettings
-
+    def _configured_thinking_level(
+        env_settings: EnvSettings | None = None,
+    ) -> AIThinkingLevel:
+        """`classifier.thinking` in the settings given or models.json, else off."""
         # Normal return with the configured level, or the classifier default.
         return (
             parse_thinking_level(
-                EnvSettings().get_setting(CLASSIFIER_THINKING_KEY, None)
+                (
+                    env_settings if env_settings is not None else EnvSettings()
+                ).get_setting(CLASSIFIER_THINKING_KEY, None)
             )
             or DEFAULT_CLASSIFIER_THINKING_LEVEL
         )
