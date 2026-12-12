@@ -69,6 +69,8 @@ class TestSpeechToSpeech:
         assert client.model == DEFAULT_OPENAI_REALTIME_MODEL
 
     def test_naming_the_configured_engine_keeps_its_model(self) -> None:
+        # The Nova Sonic SDK needs Python 3.12 or later.
+        pytest.importorskip("aws_sdk_bedrock_runtime")
         config = {
             **self.CONFIG,
             "speech_to_speech": {"engine": "nova-sonic", "model": "custom-sonic"},
