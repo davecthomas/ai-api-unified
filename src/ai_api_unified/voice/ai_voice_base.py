@@ -1063,7 +1063,15 @@ class AIVoiceBase(BaseModel, ABC):
         """
         factor: float = current_duration_s / target_duration_s
         proposed: float = current_speed * factor
-        return float(min(self.MAX_SPEED, max(self.MIN_SPEED, proposed)))
+        # The selected model's range, when it publishes one.
+        capabilities: AIVoiceCapabilities = (
+            self.selected_model.capabilities
+            if self.selected_model is not None
+            else self.common_vendor_capabilities
+        )
+        float_min: float = capabilities.min_speaking_rate or self.MIN_SPEED
+        float_max: float = capabilities.max_speaking_rate or self.MAX_SPEED
+        return float(min(float_max, max(float_min, proposed)))
 
     def get_voices_by_locales(
         self, list_locales: list[str]

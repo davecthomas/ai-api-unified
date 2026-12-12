@@ -149,7 +149,11 @@ def _get(obj: Any, str_name: str, default: Any = None) -> Any:
 
 
 def map_openai_realtime_error(
-    str_code: str | None, str_type: str | None, str_message: str
+    str_code: str | None,
+    str_type: str | None,
+    str_message: str,
+    *,
+    str_engine: str = OPENAI_REALTIME_ENGINE_TOKEN,
 ) -> AiProviderRequestError:
     """
     Maps one Realtime `error` event to AiProviderRequestError.
@@ -158,6 +162,7 @@ def map_openai_realtime_error(
         str_code: The error's code, such as `model_not_found`.
         str_type: The error's type, such as `invalid_request_error`.
         str_message: The provider's message.
+        str_engine: Engine token the error is reported under.
 
     Returns:
         The typed error, with a status and fallback reason for the codes
@@ -171,7 +176,7 @@ def map_openai_realtime_error(
         return AiProviderRequestError(
             f"OpenAI Realtime {str_code}: {str_message}",
             status_code=tuple_mapped[0],
-            provider_engine=OPENAI_REALTIME_ENGINE_TOKEN,
+            provider_engine=str_engine,
             fallback_reason=tuple_mapped[1],
         )
     if str_type == ERROR_TYPE_SERVER:
@@ -179,25 +184,28 @@ def map_openai_realtime_error(
         return AiProviderRequestError(
             f"OpenAI Realtime server error: {str_message}",
             status_code=500,
-            provider_engine=OPENAI_REALTIME_ENGINE_TOKEN,
+            provider_engine=str_engine,
             fallback_reason=AiFallbackReason.UNAVAILABLE,
         )
     # Normal return: a request the caller must fix.
     return AiProviderRequestError(
         f"OpenAI Realtime {str_code or str_type}: {str_message}",
         status_code=400,
-        provider_engine=OPENAI_REALTIME_ENGINE_TOKEN,
+        provider_engine=str_engine,
         fallback_reason=None,
     )
 
 
-def map_openai_realtime_exception(exception: BaseException) -> AiProviderRequestError:
+def map_openai_realtime_exception(
+    exception: BaseException, *, str_engine: str = OPENAI_REALTIME_ENGINE_TOKEN
+) -> AiProviderRequestError:
     """
     Maps a connection failure (a refused handshake or a dropped socket) to
     AiProviderRequestError.
 
     Args:
         exception: What the SDK or websockets raised.
+        str_engine: Engine token the error is reported under.
 
     Returns:
         The typed error; a handshake refusal keeps its HTTP status.
@@ -221,7 +229,7 @@ def map_openai_realtime_exception(exception: BaseException) -> AiProviderRequest
         return AiProviderRequestError(
             f"OpenAI Realtime refused the connection with status {int_status}.",
             status_code=int_status,
-            provider_engine=OPENAI_REALTIME_ENGINE_TOKEN,
+            provider_engine=str_engine,
             fallback_reason=reason,
         )
     # Normal return: a transport failure with no status.
@@ -229,7 +237,7 @@ def map_openai_realtime_exception(exception: BaseException) -> AiProviderRequest
         f"OpenAI Realtime connection failed: {type(exception).__name__}: "
         f"{exception}",
         status_code=None,
-        provider_engine=OPENAI_REALTIME_ENGINE_TOKEN,
+        provider_engine=str_engine,
         fallback_reason=AiFallbackReason.UNAVAILABLE,
     )
 

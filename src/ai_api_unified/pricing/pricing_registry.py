@@ -1264,15 +1264,15 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             sunset=date(2026, 6, 30),
             replacement="veo-3.1-generate-preview",
         ),
-        # ── OpenAI text-to-speech (OpenAI's notice of 2026-10-01). No
-        # replacement is named here: OpenAI's, gpt-realtime-2.1-mini, does not
-        # serve the speech endpoint the voice engine calls. ─────────────────
+        # ── OpenAI text-to-speech (OpenAI's notice of 2026-10-01; the voice
+        # engine calls the replacement over the Realtime API) ──────────────
         *[
             _info(
                 PROVIDER_OPENAI,
                 str_tts_model,
                 status=ModelLifecycleStatus.DEPRECATED,
                 sunset=date(2027, 1, 6),
+                replacement="gpt-realtime-2.1-mini",
             )
             for str_tts_model in ("tts-1", "tts-1-hd", "gpt-4o-mini-tts")
         ],

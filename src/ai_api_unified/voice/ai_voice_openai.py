@@ -3,7 +3,11 @@
 
 from __future__ import annotations
 
+import importlib.util
 import logging
+import shutil
+import wave
+from dataclasses import replace
 from io import BytesIO
 from time import sleep
 from typing import Any, ClassVar
@@ -13,10 +17,20 @@ from openai.types.audio import (
     TranscriptionCreateResponse,
 )
 from pydantic import Field, PrivateAttr
-from ai_api_unified.ai_base import RETRY_POLICY_DEFAULT
+from ai_api_unified.ai_base import RETRY_POLICY_DEFAULT, RETRY_POLICY_NONE
 from ai_api_unified.ai_openai_base import (
     AIOpenAIBase,
     DEFAULT_OPENAI_USER,
+)
+from ai_api_unified.middleware.observability_runtime import (
+    AiApiCallResultSummaryModel,
+    TOKEN_COUNT_SOURCE_PROVIDER,
+)
+from ai_api_unified.pricing.pricing_registry import PROVIDER_OPENAI, get_model_pricing
+from ai_api_unified.speech_to_speech.ai_speech_to_speech_base import (
+    COST_SOURCE_SPEECH_TOKENS,
+    AISpeechUsage,
+    compute_speech_to_speech_cost,
 )
 from ai_api_unified.util._lazy_pydub import AudioSegment, get_CouldntDecodeError
 
@@ -47,20 +61,54 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
     )
     # whisper-1 shuts down 2027-02-26; gpt-transcribe is its named successor.
     STT_MODEL: ClassVar[str] = "gpt-transcribe"
-    # Every model honors speed, gpt-4o-mini-tts included.
+    # The speech endpoint's range; every model there honors it.
     MIN_SPEED: ClassVar[float] = 0.25
     MAX_SPEED: ClassVar[float] = 4.0
+    REALTIME_MAX_SPEED: ClassVar[float] = 1.5
+    # Models that speak over a Realtime WebSocket; openai_realtime_reader.py.
+    FROZENSET_REALTIME_MODELS: ClassVar[frozenset[str]] = frozenset(
+        {"gpt-realtime-2.1-mini", "gpt-realtime-2.1"}
+    )
+    # The Realtime models return raw audio. WAV needs only a header; the
+    # others are encoded with ffmpeg, named here as pydub takes them.
+    REALTIME_AUDIO_FORMAT_KEY: ClassVar[str] = "wav_linear16_24000"
+    REALTIME_FORMAT_KEYS: ClassVar[frozenset[str]] = frozenset(
+        {"mp3_24000", "opus_24000", "aac_24000", "flac_24000", "wav_linear16_24000"}
+    )
+    # The older models' default.
+    DEFAULT_AUDIO_FORMAT_KEY: ClassVar[str] = "flac_24000"
+    REALTIME_SAMPLE_RATE_HZ: ClassVar[int] = 24_000
+    DICT_FFMPEG_EXPORT_BY_FORMAT: ClassVar[dict[str, dict[str, str]]] = {
+        "mp3": {"format": "mp3"},
+        "opus": {"format": "opus", "codec": "libopus"},
+        "aac": {"format": "adts", "codec": "aac"},
+        "flac": {"format": "flac"},
+    }
     # Delivery instructions have no effect on these models.
     FROZENSET_MODELS_WITHOUT_INSTRUCTIONS: ClassVar[frozenset[str]] = frozenset(
         {"tts-1", "tts-1-hd"}
     )
     _MODEL_DEFINITIONS: ClassVar[list[dict[str, Any]]] = [
         {
+            "name": "gpt-realtime-2.1-mini",
+            "display_name": "GPT Realtime 2.1 Mini",
+            "description": "The successor OpenAI names for its older speech "
+            "models. Follows delivery instructions.",
+            "is_default": True,
+        },
+        {
+            "name": "gpt-realtime-2.1",
+            "display_name": "GPT Realtime 2.1",
+            "description": "The larger Realtime model, at about three times "
+            "the price. Follows delivery instructions.",
+            "is_default": False,
+        },
+        {
             "name": "tts-1-hd",
             "display_name": "OpenAI High Definition TTS model",
             "description": "Deprecated: OpenAI shuts it down on 2027-01-06. "
             "Highest quality; twice the price of tts-1.",
-            "is_default": True,
+            "is_default": False,
         },
         {
             "name": "tts-1",
@@ -78,7 +126,9 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         },
     ]
 
-    default_model_id: str = Field("tts-1-hd", description="Default OpenAI TTS model")
+    default_model_id: str = Field(
+        "gpt-realtime-2.1-mini", description="Default OpenAI TTS model"
+    )
 
     # AIOpenAIBase.__init__ never runs implicitly for this class: pydantic's
     # BaseModel sits ahead of it in the MRO and does not chain to super(), so the
@@ -161,10 +211,6 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             ),
         ]
 
-        self.default_audio_format: AudioFormat = next(
-            fmt for fmt in self.list_output_formats if fmt.key == "flac_24000"
-        )
-
         self.common_vendor_capabilities = AIVoiceCapabilities(
             supports_ssml=False,
             supports_streaming=True,
@@ -184,17 +230,45 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             max_speaking_rate=self.MAX_SPEED,
         )
 
-        self.list_available_voices: list[AIVoiceSelectionOpenAI] = (
-            self._build_voice_catalog()
-        )
-        if self.list_available_voices:
-            self.selected_voice = self.list_available_voices[0]
-        else:
-            self.selected_voice = None
-
         self.list_models_capabilities = self._initialize_models_and_capabilities()
 
+        # Setting the model also sets the formats and voices; __setattr__.
         self.selected_model: AIVoiceModelBase = self._select_model(model_name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Keeps the formats and voices those of the selected model."""
+        super().__setattr__(name, value)
+        if name == "selected_model" and value is not None:
+            self._follow_selected_model(value)
+
+    def _follow_selected_model(self, model: AIVoiceModelBase) -> None:
+        """
+        Offers the model's formats and voices, with its default format, and
+        keeps the selected voice when the model has it.
+        """
+        self.list_output_formats = (
+            model.capabilities.supported_audio_formats
+            or self.common_vendor_capabilities.supported_audio_formats
+        )
+        str_default_format: str = (
+            self.REALTIME_AUDIO_FORMAT_KEY
+            if self._is_realtime(model.name)
+            else self.DEFAULT_AUDIO_FORMAT_KEY
+        )
+        self.default_audio_format = next(
+            (f for f in self.list_output_formats if f.key == str_default_format),
+            self.list_output_formats[0],
+        )
+        self.list_available_voices = self._build_voice_catalog()
+        str_voice_id: str | None = (
+            self.selected_voice.voice_id if self.selected_voice is not None else None
+        )
+        self.selected_voice = next(
+            (v for v in self.list_available_voices if v.voice_id == str_voice_id),
+            self.list_available_voices[0],
+        )
+        # Normal return after the switch.
+        return None
 
     # These mirror the plain instance attributes AIOpenAIBase.__init__ assigns on
     # every other OpenAI-backed client. They stay writable so the surface matches:
@@ -281,6 +355,10 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             model_caps.supports_emotion_control = self._takes_instructions(
                 model_def["name"]
             )
+            if self._is_realtime(model_def["name"]):
+                model_caps.max_speaking_rate = self.REALTIME_MAX_SPEED
+                if not self._can_encode_audio():
+                    model_caps.supported_audio_formats = [self._realtime_wav_format()]
 
             model_list.append(
                 AIVoiceModelBase(
@@ -293,6 +371,29 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
                 )
             )
         return model_list
+
+    @classmethod
+    def _is_realtime(cls, str_model: str) -> bool:
+        """Whether this model speaks over a Realtime WebSocket."""
+        # Normal return with the membership.
+        return str_model in cls.FROZENSET_REALTIME_MODELS
+
+    @staticmethod
+    def _can_encode_audio() -> bool:
+        """Whether raw audio can be encoded here: pydub and ffmpeg exist."""
+        # Normal return with the check; importing pydub is left to its use.
+        return importlib.util.find_spec("pydub") is not None and any(
+            shutil.which(str_tool) for str_tool in ("ffmpeg", "avconv")
+        )
+
+    def _realtime_wav_format(self) -> AudioFormat:
+        """The one format a Realtime model's audio needs no encoder for."""
+        # Normal return with the engine's WAV entry.
+        return next(
+            audio_format
+            for audio_format in self.common_vendor_capabilities.supported_audio_formats
+            if audio_format.key == self.REALTIME_AUDIO_FORMAT_KEY
+        )
 
     def _takes_instructions(self, str_model: str) -> bool:
         """Whether delivery instructions change how this model speaks."""
@@ -314,18 +415,19 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
 
     def _build_voice_catalog(self) -> list[AIVoiceSelectionOpenAI]:
         catalog: list[AIVoiceSelectionOpenAI] = []
-        voices_gender = {
+        voices_gender: dict[str, str | None] = {
             "alloy": "male",  #
             "ash": "female",  #
             "coral": "female",  #
             "echo": "male",  #
-            "fable": "male",  #
-            "nova": "female",  #
-            "onyx": "male",  #
             "sage": "female",  #
             "shimmer": "female",  #
-            # "ballad": "female", # This is not available
         }
+        if self._is_realtime(self.model_name):
+            # OpenAI publishes no gender for these.
+            voices_gender |= dict.fromkeys(("marin", "cedar", "ballad", "verse"))
+        else:
+            voices_gender |= {"fable": "male", "nova": "female", "onyx": "male"}
         for vid, gender in voices_gender.items():
             catalog.append(
                 AIVoiceSelectionOpenAI(
@@ -413,6 +515,149 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
                 f"Text-to-speech failed (unexpected): {error}"
             ) from error
 
+    def _require_realtime_request(
+        self,
+        text_to_convert: str,
+        voice: AIVoiceSelectionBase,
+        audio_format: AudioFormat,
+        speaking_rate: float,
+    ) -> str:
+        """
+        Refuses, before anything is billed, what a Realtime model cannot do.
+
+        Returns:
+            The audio format's short name, such as `mp3`.
+
+        Raises:
+            ValueError: The text is blank, or the voice, speaking rate, or
+                audio format is not one the selected model has.
+        """
+        if not text_to_convert.strip():
+            raise ValueError("There is no text to speak.")
+        str_model: str = self.model_name
+        list_voices: list[str] = [v.voice_id for v in self.list_available_voices]
+        if voice.voice_id not in list_voices:
+            raise ValueError(
+                f"OpenAI speech model {str_model!r} has no voice "
+                f"{voice.voice_id!r}. Its voices: {', '.join(list_voices)}."
+            )
+        if not self.MIN_SPEED <= speaking_rate <= self.REALTIME_MAX_SPEED:
+            raise ValueError(
+                f"OpenAI speech model {str_model!r} takes a speaking rate from "
+                f"{self.MIN_SPEED} to {self.REALTIME_MAX_SPEED}, not {speaking_rate}."
+            )
+        str_format: str = self._format_to_response_key(audio_format)
+        if audio_format.key not in self.REALTIME_FORMAT_KEYS:
+            # Another engine's format, such as WAV at 48 kHz.
+            raise ValueError(
+                f"OpenAI speech model {str_model!r} has no audio format "
+                f"{audio_format.key!r}. Its formats: "
+                f"{', '.join(sorted(self.REALTIME_FORMAT_KEYS))}."
+            )
+        if str_format != "wav" and not self._can_encode_audio():
+            raise ValueError(
+                f"OpenAI speech model {str_model!r} returns raw audio, and "
+                f"{str_format} needs ffmpeg and the 'voice' extra to encode it. "
+                f"Install both, or ask for {self.REALTIME_AUDIO_FORMAT_KEY}."
+            )
+        # Normal return with the format to encode.
+        return str_format
+
+    def _read_with_realtime(
+        self,
+        *,
+        text_to_convert: str,
+        voice: AIVoiceSelectionBase,
+        audio_format: AudioFormat,
+        speaking_rate: float,
+        delivery: str | None,
+        list_usage: list[AISpeechUsage],
+    ) -> bytes:
+        """
+        Speaks the text with a Realtime model.
+
+        Args:
+            text_to_convert: The text, read word for word.
+            voice: One of this model's voices.
+            audio_format: The format to return.
+            speaking_rate: Speed multiplier.
+            delivery: How to deliver the text, or None for a plain reading.
+            list_usage: Receives the billed tokens for the call's summary.
+
+        Returns:
+            The encoded audio.
+
+        Raises:
+            ValueError: The model has no such voice, rate, or format.
+            AiProviderRequestError: OpenAI failed or kept misreading the
+                text. This, and a failure to encode the audio, carry what
+                the attempts were billed.
+        """
+        from .openai_realtime_reader import OpenAIRealtimeReader
+
+        str_format: str = self._require_realtime_request(
+            text_to_convert, voice, audio_format, speaking_rate
+        )
+        reader: OpenAIRealtimeReader = OpenAIRealtimeReader(
+            self.client,
+            str_engine=self._resolve_observability_provider_engine(),
+            str_model=self.model_name,
+            str_voice=voice.voice_id,
+            float_speed=speaking_rate,
+            str_delivery=delivery,
+            bool_retry=self.retry_policy != RETRY_POLICY_NONE,
+            backoff_delays=self.backoff_delays,
+        )
+        try:
+            bytes_audio: bytes = self._encode_pcm(
+                bytes(reader.read(text_to_convert).pcm), str_format
+            )
+        except Exception as error:
+            usage_failed: AISpeechUsage = self._priced(reader.reading.usage)
+            if usage_failed.input_tokens or usage_failed.output_tokens:
+                # The failed call's cost report reads these.
+                vars(error).update(
+                    usage=usage_failed,
+                    reported_usd_cost=usage_failed.usd_cost,
+                    reported_cost_source=COST_SOURCE_SPEECH_TOKENS,
+                )
+            raise
+        list_usage.append(self._priced(reader.reading.usage))
+        # Normal return with the audio in the caller's format.
+        return bytes_audio
+
+    def _priced(self, usage: AISpeechUsage) -> AISpeechUsage:
+        """The usage with its cost at the registry's rates."""
+        # Normal return with the cost filled in, or None when unpriced.
+        return usage.model_copy(
+            update={
+                "usd_cost": compute_speech_to_speech_cost(
+                    get_model_pricing(PROVIDER_OPENAI, self.model_name), usage
+                )
+            }
+        )
+
+    def _encode_pcm(self, bytes_pcm: bytes, str_format: str) -> bytes:
+        """24 kHz 16-bit mono PCM as a WAV file, or encoded by ffmpeg."""
+        buffer: BytesIO = BytesIO()
+        if str_format == "wav":
+            with wave.open(buffer, "wb") as wav_writer:
+                wav_writer.setnchannels(self._RAW_CHANNELS)
+                wav_writer.setsampwidth(self._RAW_SAMPLE_WIDTH_BYTES)
+                wav_writer.setframerate(self.REALTIME_SAMPLE_RATE_HZ)
+                wav_writer.writeframes(bytes_pcm)
+            # Early return with the WAV file.
+            return buffer.getvalue()
+        segment: AudioSegment = AudioSegment(
+            data=bytes_pcm,
+            sample_width=self._RAW_SAMPLE_WIDTH_BYTES,
+            frame_rate=self.REALTIME_SAMPLE_RATE_HZ,
+            channels=self._RAW_CHANNELS,
+        )
+        segment.export(buffer, **self.DICT_FFMPEG_EXPORT_BY_FORMAT[str_format])
+        # Normal return with the encoded file.
+        return buffer.getvalue()
+
     def _stream_audio_bytes(
         self,
         *,
@@ -492,7 +737,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         if str_prompt and not self._takes_instructions(self.model_name):
             raise NotImplementedError(
                 f"OpenAI speech model {self.model_name!r} does not support "
-                "emotion/style prompts; gpt-4o-mini-tts does."
+                "emotion/style prompts; gpt-realtime-2.1-mini does."
             )
         # Normal return with caller-facing audio bytes.
         return self._observed_text_to_voice(
@@ -525,27 +770,81 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             bool_is_streaming=False,
             emotion_prompt=emotion_prompt,
         )
-        audio_bytes: bytes = self._execute_voice_call_with_observability(
-            operation=operation,
-            dict_input_metadata=dict_input_metadata,
-            callable_execute=lambda: self._synthesize_audio_bytes(
+        list_usage: list[AISpeechUsage] = []
+
+        def _speak() -> bytes:
+            if self._is_realtime(self.model_name):
+                # Early return with a Realtime model's audio.
+                return self._read_with_realtime(
+                    text_to_convert=text_to_convert,
+                    voice=voice,
+                    audio_format=audio_format,
+                    speaking_rate=speaking_rate,
+                    delivery=emotion_prompt,
+                    list_usage=list_usage,
+                )
+            # Normal return with the speech endpoint's audio.
+            return self._synthesize_audio_bytes(
                 text_to_convert=text_to_convert,
                 voice=voice,
                 audio_format=audio_format,
                 speaking_rate=speaking_rate,
                 instructions=emotion_prompt,
-            ),
-            callable_build_result_summary=lambda output_audio_bytes, provider_elapsed_ms: self._build_tts_observability_result_summary(
-                observed_result=AiApiObservedTtsResultModel(
-                    return_value=output_audio_bytes,
-                    output_audio_byte_count=len(output_audio_bytes),
-                    dict_metadata={"output_audio_format": audio_format.key},
-                ),
-                provider_elapsed_ms=provider_elapsed_ms,
+            )
+
+        audio_bytes: bytes = self._execute_voice_call_with_observability(
+            operation=operation,
+            dict_input_metadata=dict_input_metadata,
+            callable_execute=_speak,
+            callable_build_result_summary=lambda output_audio_bytes, provider_elapsed_ms: self._summarize_speech(
+                output_audio_bytes, provider_elapsed_ms, audio_format, list_usage
             ),
         )
         # Normal return with caller-facing audio bytes after optional observability wrapping.
         return audio_bytes
+
+    def _summarize_speech(
+        self,
+        bytes_audio: bytes,
+        provider_elapsed_ms: float,
+        audio_format: AudioFormat,
+        list_usage: list[AISpeechUsage],
+    ) -> AiApiCallResultSummaryModel:
+        """
+        One call's output event. A Realtime model reports its tokens, so its
+        calls carry token counts and a dollar cost; the speech endpoint
+        reports neither.
+        """
+        summary: AiApiCallResultSummaryModel = (
+            self._build_tts_observability_result_summary(
+                observed_result=AiApiObservedTtsResultModel(
+                    return_value=bytes_audio,
+                    output_audio_byte_count=len(bytes_audio),
+                    dict_metadata={"output_audio_format": audio_format.key},
+                ),
+                provider_elapsed_ms=provider_elapsed_ms,
+            )
+        )
+        if not list_usage:
+            # Early return: the speech endpoint reported no usage.
+            return summary
+        usage: AISpeechUsage = list_usage[0]
+        # Normal return with the billed tokens and their cost.
+        return replace(
+            summary,
+            input_token_count=usage.input_tokens,
+            input_token_count_source=TOKEN_COUNT_SOURCE_PROVIDER,
+            output_token_count=usage.output_tokens,
+            output_token_count_source=TOKEN_COUNT_SOURCE_PROVIDER,
+            provider_prompt_tokens=usage.input_tokens,
+            provider_completion_tokens=usage.output_tokens,
+            provider_cached_input_tokens=usage.cached_input_tokens or None,
+            provider_total_tokens=usage.input_tokens + usage.output_tokens,
+            provider_reported_usd_cost=usage.usd_cost,
+            provider_reported_cost_source=(
+                COST_SOURCE_SPEECH_TOKENS if usage.usd_cost is not None else None
+            ),
+        )
 
     def stream_audio(
         self, text: str, voice: AIVoiceSelectionOpenAI | None = None
@@ -562,21 +861,34 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             use_ssml=False,
             bool_is_streaming=True,
         )
-        audio_bytes: bytes = self._execute_voice_call_with_observability(
-            operation="stream_audio",
-            dict_input_metadata=dict_input_metadata,
-            callable_execute=lambda: self._stream_audio_bytes(
+        list_usage: list[AISpeechUsage] = []
+
+        def _speak() -> bytes:
+            if not self._is_realtime(self.model_name):
+                # Early return with the speech endpoint's audio.
+                return self._stream_audio_bytes(
+                    text_to_convert=text,
+                    voice=chosen_voice,
+                    audio_format=output_audio_format,
+                )
+            bytes_audio: bytes = self._read_with_realtime(
                 text_to_convert=text,
                 voice=chosen_voice,
                 audio_format=output_audio_format,
-            ),
-            callable_build_result_summary=lambda output_audio_bytes, provider_elapsed_ms: self._build_tts_observability_result_summary(
-                observed_result=AiApiObservedTtsResultModel(
-                    return_value=output_audio_bytes,
-                    output_audio_byte_count=len(output_audio_bytes),
-                    dict_metadata={"output_audio_format": output_audio_format.key},
-                ),
-                provider_elapsed_ms=provider_elapsed_ms,
+                speaking_rate=1.0,
+                delivery=None,
+                list_usage=list_usage,
+            )
+            self.play(bytes_audio)
+            # Normal return with a Realtime model's audio.
+            return bytes_audio
+
+        audio_bytes: bytes = self._execute_voice_call_with_observability(
+            operation="stream_audio",
+            dict_input_metadata=dict_input_metadata,
+            callable_execute=_speak,
+            callable_build_result_summary=lambda output_audio_bytes, provider_elapsed_ms: self._summarize_speech(
+                output_audio_bytes, provider_elapsed_ms, output_audio_format, list_usage
             ),
         )
         # Normal return with aggregated streaming audio bytes after optional observability wrapping.
