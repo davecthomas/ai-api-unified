@@ -7,7 +7,7 @@ A configured model belongs to its configured engine. An override to another
 engine uses that engine's default model, never the configured one.
 """
 
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 import pytest
@@ -218,6 +218,24 @@ class TestPolicy:
             )
         assert info.value.model == DEFAULT_OPENAI_REALTIME_MODEL
 
+    def test_a_denied_video_default(self) -> None:
+        """Video clients expose model_name as a method, not a property."""
+        with pytest.raises(AiModelDeniedError) as info:
+            AIFactory.get_ai_video_client(
+                video_engine="bedrock",
+                config=self._config(deny=["bedrock:amazon.nova-reel-v1:1"]),
+            )
+        assert info.value.model == "amazon.nova-reel-v1:1"
+
+    def test_a_denied_image_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # A per-call config has no images section, so the engine is a setting.
+        _configure(monkeypatch, "IMAGE", "bedrock", "")
+        with pytest.raises(AiModelDeniedError) as info:
+            AIFactory.get_ai_images_client(
+                config=self._config(deny=["bedrock:amazon.nova-canvas-v1:0"])
+            )
+        assert info.value.model == "amazon.nova-canvas-v1:0"
+
     def test_an_engine_wide_allow_covers_the_default(self) -> None:
         client = AIFactory.get_ai_completions_client(
             completions_engine="claude",
@@ -227,6 +245,23 @@ class TestPolicy:
             ),
         )
         assert client.model_name == AiAnthropicCompletions.DEFAULT_COMPLETIONS_MODEL
+
+
+class TestPerCallConfig:
+    """A per-call config that names no model never gets the process's model."""
+
+    OFF: ClassVar[dict[str, Any]] = {"model_check": {"mode": "off"}}
+
+    def test_an_engine_without_a_default_asks_for_a_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure(monkeypatch, "COMPLETIONS", "claude", "claude-sonnet-5-5")
+        monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test-key")
+        monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.openai.azure.com")
+        with pytest.raises(AiModelRequiredError, match="no completions.model is"):
+            AIFactory.get_ai_completions_client(
+                completions_engine="azure-openai", config=self.OFF
+            )
 
 
 class TestEmbeddings:
