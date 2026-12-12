@@ -4,6 +4,21 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.12.1
+
+### Fixed
+
+- Claude Opus 4.6 and Sonnet 4.6 on Bedrock answer with thinking on, which is
+  the default. `send_prompt` and `send_prompt_streaming` on both, and
+  `strict_schema_prompt` on Sonnet 4.6, sent a temperature that Claude
+  rejects while thinking, so every call was a 400. The temperature and `topP`
+  are now left out when thinking is on.
+- `send_prompt` and `send_prompt_streaming` work on Claude 4.5 and 4.6 models
+  on Bedrock with thinking off. They sent a temperature and a `topP`, which
+  these models reject together. Claude now gets the temperature alone. On the
+  4.5 models this also failed at the default thinking level when
+  `max_response_tokens` was too small to think in.
+
 ## 4.12.0
 
 ### Added

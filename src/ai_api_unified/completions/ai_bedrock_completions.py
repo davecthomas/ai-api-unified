@@ -551,8 +551,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
 
     def _default_sampling_config(self) -> dict[str, float]:
         """
-        The engine's default temperature and topP for a text prompt, or
-        nothing on a model that rejects sampling parameters.
+        The engine's default temperature and topP for a text prompt: the
+        temperature alone on Claude, and nothing on a model that rejects
+        sampling parameters.
         """
         str_lower: str = self.model.lower()
         if any(
@@ -561,6 +562,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         ):
             # Early return: the model takes only its own defaults.
             return {}
+        if "claude" in str_lower:
+            # Early return: Claude 4.5 and 4.6 reject the two together
+            # (checked live).
+            return {"temperature": 0.2}
         # Normal return with the engine's low-randomness defaults.
         return {"temperature": 0.2, "topP": 0.85}
 
@@ -579,10 +584,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         thinking level on a Claude or Nova 2 model, or nothing elsewhere.
 
         A forced tool_choice, or an assistant prefill, turns thinking off on
-        models that allow it, since the API rejects either pair. With a
-        thinking budget on, the sampling parameters are removed from
-        `inference_config` in place, since those models reject a non-default
-        temperature or topP alongside thinking.
+        models that allow it, since the API rejects either pair. With
+        thinking on, the sampling parameters are removed from
+        `inference_config` in place, since Claude rejects the engine's
+        temperature and topP alongside thinking.
 
         Args:
             other_params: The call's prompt parameters, if any.
@@ -647,12 +652,11 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         if not dict_fields:
             # Early return: off by omission.
             return {}
-        if (
-            inference_config is not None
-            and dict_fields.get("thinking", {}).get("type") == "enabled"
-        ):
-            # A budget-era model rejects a non-default temperature or topP
-            # with thinking enabled; adaptive-era models accept sampling.
+        if inference_config is not None and dict_fields.get("thinking", {}).get(
+            "type"
+        ) in ("enabled", "adaptive"):
+            # With thinking on, Claude takes only temperature 1 and a topP of
+            # at least 0.95 (checked live on Opus 4.6 and Sonnet 4.6).
             inference_config.pop("temperature", None)
             inference_config.pop("topP", None)
         # Normal return with the Claude fields under Converse's escape hatch.

@@ -69,15 +69,16 @@ class TestClaudeStrictSchemaRouting:
         assert "outputConfig" in kwargs
         assert kwargs["messages"][-1]["role"] == "user"
 
-    def test_sonnet_4_6_sends_no_prefill_but_keeps_temperature(self) -> None:
+    def test_sonnet_4_6_sends_no_prefill_and_no_temperature_while_thinking(
+        self,
+    ) -> None:
         client = _build_client(
             "us.anthropic.claude-sonnet-4-6", '```json\n{"city": "Paris"}\n```'
         )
         assert client.strict_schema_prompt("Capital?", _Capital).city == "Paris"
         kwargs = _request(client)
         assert kwargs["messages"][-1]["role"] == "user"
-        assert "stopSequences" not in kwargs["inferenceConfig"]
-        assert kwargs["inferenceConfig"]["temperature"] == 0.9
+        assert kwargs["inferenceConfig"] == {"maxTokens": 2048}
         assert "outputConfig" not in kwargs
 
     @pytest.mark.parametrize(
