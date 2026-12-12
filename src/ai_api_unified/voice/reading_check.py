@@ -229,6 +229,11 @@ _SPOKEN_DECIMALS: dict[tuple[str, ...], list[str]] = {
 _WORD_SYMBOLS: frozenset[str] = frozenset("&@#+=/×÷°<>~^*")
 # Marks that join two numbers into one: "12.50", "1/2".
 _NUMBER_MARKS: frozenset[str] = frozenset(".,/")
+# Words that turn a sentence around, so none may be left out or added.
+_NEGATIONS: frozenset[str] = frozenset(
+    "not no never cannot cant dont doesnt didnt wont wouldnt shouldnt couldnt "
+    "isnt arent wasnt werent hasnt havent hadnt mustnt neednt aint".split()
+)
 # The "nd" of "2nd".
 _ORDINAL_ENDINGS: frozenset[str] = frozenset({"st", "nd", "rd", "th"})
 # What a reader says for a symbol, besides its Unicode name: "#" is NUMBER SIGN.
@@ -308,7 +313,8 @@ class _Difference:
     unverified: int = 0
     # How many of those are numbers.
     unverified_numbers: int = 0
-    # A number was said as another number, or without its minus sign.
+    # A number was said as another number, or without its minus sign or its
+    # scale.
     is_wrong_number: bool = False
     # Words said that nothing in the stretch accounts for.
     added: int = 0
@@ -1010,6 +1016,8 @@ def _compare(
             # It may be said in words this module does not know: "e.g." as
             # "for example".
             int_may_say += WORDS_PER_ABBREVIATION
+            # "$5M" was read as "five dollars" or "$5 billion".
+            difference.is_wrong_number |= str_free in _SCALE_LETTERS
             continue
         bool_free_read = True
         difference.unverified += not tuple_free[2]
@@ -1148,6 +1156,15 @@ def spoken_words(str_transcript: str) -> list[str]:
     ]
 
 
+def _negations(list_tokens: list[_Token]) -> int:
+    """How many words turn a sentence around; the "No." of "No. 5" does not."""
+    # Normal return with the count: "can't" and "cannot" are one each.
+    return sum(
+        token.text in _NEGATIONS and token.kind is not _Kind.FREE
+        for token in list_tokens
+    )
+
+
 def check_reading(
     str_text: str, str_transcript: str, float_seconds: float
 ) -> Misreading | None:
@@ -1236,6 +1253,7 @@ def check_reading(
         + (f"; {str_sound}" if bool_brief else ""),
         is_wrong=(
             bool_wrong_number
+            or (int_differences > 0 and _negations(list_text) != _negations(list_said))
             or int_missing + int_changed
             > max(1, int(int_expected * MAX_DIFFERENT_SHARE))
             or int_longest_run > MAX_DIFFERENT_RUN

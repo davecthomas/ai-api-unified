@@ -546,6 +546,8 @@ class TestWrongReadings:
             ("Due Dec 25, 2026.", "Due December 25th, 2026."),
             ("OK then.", "Okay then."),
             # Numbers the way they are said in passing.
+            ("Run 5K, then walk 10m.", "Run five K, then walk ten meters."),
+            ("See No. 5.", "See number five."),
             ("It costs $12.50.", "It costs twelve point five dollars."),
             ("Set it to 0.05.", "Set it to zero point zero five."),
             ("Add 1 1/2 cups.", "Add one and a half cups."),
@@ -577,8 +579,6 @@ class TestWrongReadings:
         ("str_text", "str_said"),
         [
             ("Please stop.", "Please go."),
-            ("Do not stop.", "Do stop."),
-            ("I can't go.", "I can go."),
             ("He sat.", "He stood."),
             # How a model may insist on reading it.
             ("Henry VIII had 6 wives.", "Henry the Eighth had six wives."),
@@ -590,14 +590,12 @@ class TestWrongReadings:
                 "The meeting is on Tuesday at noon in the main hall.",
                 "The meeting is on Thursday at noon in the main hall.",
             ),
-            ("Pay $5M.", "Pay $5 billion."),
             # A currency left out.
             ("Pay ₹500.", "Pay 500."),
             ("Pay ₩500.", "Pay 500."),
             ("It grew 12%.", "It grew twelve."),
             ("It costs $500.", "It costs 500."),
             ("From $5 to $6.", "From five to six dollars."),
-            ("Pay $5M.", "Pay five dollars."),
             # Not what the abbreviation stands for, and a unit left out.
             ("At Baker St.", "At Baker Road."),
             ("It weighs 5kg.", "It weighs five."),
@@ -693,6 +691,15 @@ class TestWrongReadings:
                 9.0,
                 "1 missing",
             ),
+            # Its scale left out or changed.
+            ("Pay $5M.", "Pay five dollars.", 9.0, "1 missing"),
+            ("Pay $5M.", "Pay $5 billion.", 9.0, "missing"),
+            ("Pay $5M.", "Pay $5.", 9.0, "1 missing"),
+            ("It sold 5 million copies.", "It sold 5 billion copies.", 9.0, "missing"),
+            # A "not" left out or added.
+            ("Do not stop.", "Do stop.", 9.0, "1 missing"),
+            ("I can't go.", "I can go.", 9.0, "1 changed"),
+            ("You can go now.", "You can not go now.", 9.0, "1 added"),
             # The parts of a decimal or a fraction, run together.
             ("It costs $1.23.", "It costs twelve point three dollars.", 9.0, "missing"),
             ("It costs $1.23.", "It costs $12.3.", 9.0, "missing"),
