@@ -4,11 +4,7 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
-## 5.0.0
-
-A major release: an `openai` voice call that names no model now gets another
-model, with another audio format, other voices, and a lower top speed. See
-Breaking.
+## 4.14.0
 
 ### Added
 
@@ -20,7 +16,7 @@ Breaking.
 - Voices Ballad, Cedar, Marin, and Verse, on those two models.
 - Calls to those two models carry token counts and a dollar cost.
 
-### Breaking
+### Changed
 
 - The `openai` voice engine's default model is `gpt-realtime-2.1-mini`. Name
   `tts-1-hd` to keep the earlier one until it shuts down, or when `base_url`
@@ -29,9 +25,6 @@ Breaking.
     the `voice` extra and `ffmpeg`.
   - The voices Fable, Nova, and Onyx are not available.
   - The speaking rate goes up to 1.5. It went up to 4.0.
-
-### Changed
-
 - The `openai` extra installs `websockets`.
 - `compute_adjusted_speed` stays within the selected model's speaking rates.
 
