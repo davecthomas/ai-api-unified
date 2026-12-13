@@ -333,10 +333,57 @@ class TestNovaSystemTools:
         result = client.send_prompt_with_result("Search.", other_params=params)
         assert result.text == "Done."
         assert result.builtin_tool_uses == {"web_search": 1}
-        assert (
-            "".join(client.send_prompt_streaming("Search.", other_params=params))
-            == "Done."
-        )
+
+        def _events() -> dict[str, Any]:
+            return {
+                "stream": iter(
+                    [
+                        {
+                            "contentBlockStart": {
+                                "contentBlockIndex": 0,
+                                "start": {
+                                    "toolUse": {
+                                        "toolUseId": "tooluse_1",
+                                        "name": "nova_grounding",
+                                        "type": "server_tool_use",
+                                    }
+                                },
+                            }
+                        },
+                        {
+                            "contentBlockStart": {
+                                "contentBlockIndex": 1,
+                                "start": {
+                                    "toolResult": {
+                                        "toolUseId": "tooluse_1",
+                                        "type": "nova_grounding_result",
+                                        "status": "success",
+                                    }
+                                },
+                            }
+                        },
+                        {
+                            "contentBlockDelta": {
+                                "contentBlockIndex": 2,
+                                "delta": {"text": "Do"},
+                            }
+                        },
+                        {
+                            "contentBlockDelta": {
+                                "contentBlockIndex": 2,
+                                "delta": {"text": "ne."},
+                            }
+                        },
+                        {"messageStop": {"stopReason": "end_turn"}},
+                    ]
+                )
+            }
+
+        client.client.converse_stream.side_effect = lambda **_: _events()
+        assert list(client.send_prompt_streaming("Search.", other_params=params)) == [
+            "Do",
+            "ne.",
+        ]
         events = list(
             client.send_conversation_streaming(
                 "s", _messages(), builtin_tools=["web_search"]

@@ -140,6 +140,12 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_anthropic_completions.py": ("completions", "engine_anthropic"),
     "test_completions_conversation_api.py": ("completions", "engine_anthropic"),
     "test_conversation_streaming.py": ("completions", "engine_anthropic"),
+    "test_conversation_streaming_engines.py": (
+        "completions",
+        "engine_openai",
+        "engine_gemini",
+        "engine_bedrock",
+    ),
     # OpenAI engines
     "test_openai_responses_completions.py": ("completions", "engine_openai"),
     "test_openai_us_endpoint.py": ("completions", "engine_openai"),
@@ -480,6 +486,22 @@ LIST_SOURCE_AREA_RULES: list[tuple[str, tuple[str, ...] | str]] = [
         ("completions", "engine_bedrock"),
     ),
     # Each provider API's tool adapter
+    (
+        "src/ai_api_unified/completions/ai_conversation_stream.py",
+        ("engine_openai", "engine_gemini", "engine_bedrock", "completions"),
+    ),
+    (
+        "src/ai_api_unified/completions/ai_openai_streams.py",
+        ("engine_openai", "completions"),
+    ),
+    (
+        "src/ai_api_unified/completions/ai_google_gemini_streams.py",
+        ("engine_gemini", "completions"),
+    ),
+    (
+        "src/ai_api_unified/completions/ai_bedrock_streams.py",
+        ("engine_bedrock", "completions"),
+    ),
     (
         "src/ai_api_unified/completions/ai_anthropic_tools.py",
         ("completions", "engine_anthropic"),

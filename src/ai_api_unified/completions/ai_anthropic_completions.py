@@ -1698,23 +1698,36 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         so handing it over would let a caller run the tool on input the model
         never finished. A tool call is cut off when the turn stopped on
         max_tokens or model_context_window_exceeded (both LENGTH) and the
-        call is the turn's last content block.
+        call is the turn's last content block. One with no input is also cut
+        off when Claude refused at that point.
 
         Raises:
             AiProviderRequestError: The last tool call is incomplete.
         """
-        if turn.finish_reason != AIFinishReason.LENGTH or not turn.raw_content:
+        if (
+            turn.finish_reason not in (AIFinishReason.LENGTH, AIFinishReason.REFUSAL)
+            or not turn.raw_content
+        ):
             # Early return: the turn ended on its own.
             return
+        bool_refused: bool = turn.finish_reason == AIFinishReason.REFUSAL
         dict_last: Any = turn.raw_content[-1]
         if not isinstance(dict_last, dict) or dict_last.get("type") != "tool_use":
             # Early return: the cut fell in text or thinking, not a tool call.
             return
+        if bool_refused and dict_last.get("input"):
+            # Early return: the call was written before Claude refused.
+            return
+        str_reason: str = (
+            "Claude refused before it wrote any."
+            if bool_refused
+            else "The turn hit max_response_tokens or the context window; raise "
+            "max_response_tokens or shorten the history, and retry."
+        )
         raise AiProviderRequestError(
             "Claude's tool call input is incomplete for "
-            f"{dict_last.get('name') or ''} ({dict_last.get('id') or ''}). The "
-            "turn hit max_response_tokens or the context window; raise "
-            "max_response_tokens or shorten the history, and retry.",
+            f"{dict_last.get('name') or ''} ({dict_last.get('id') or ''}). "
+            f"{str_reason}",
             provider_engine="claude",
             fallback_reason=None,
         )
@@ -3327,7 +3340,10 @@ class _MessageStreamAccumulator:
         bool_cut_off: bool = (
             self.stop_reason in AiAnthropicCompletions.FROZENSET_CUT_OFF_STOP_REASONS
         )
-        if bool_cut_off and self.list_blocks:
+        bool_refused: bool = (
+            self.stop_reason == AiAnthropicCompletions.STOP_REASON_REFUSAL
+        )
+        if (bool_cut_off or bool_refused) and self.list_blocks:
             dict_last: dict[str, Any] = self.list_blocks[-1]
             tuple_last: tuple[str, str] = (
                 str(dict_last.get("name") or ""),
@@ -3336,10 +3352,12 @@ class _MessageStreamAccumulator:
             if (
                 dict_last.get("type") == "tool_use"
                 and tuple_last not in self.list_incomplete_tool_calls
+                and (bool_cut_off or not dict_last.get("input"))
             ):
                 # The turn was cut off while writing this call. Its input
                 # may parse (an empty first delta parses as {}) and still not
                 # be what the model meant: the same rule as a blocking turn.
+                # A refusal leaves a call with input whole.
                 self.list_incomplete_tool_calls.append(tuple_last)
         if not self.list_incomplete_tool_calls:
             # Early return: every tool call parsed and none was cut off.

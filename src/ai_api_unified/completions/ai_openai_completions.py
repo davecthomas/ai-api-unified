@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from datetime import date
 from typing import Any, ClassVar, Type
 
-from openai import APIConnectionError, APIStatusError, APITimeoutError
+from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError
 from pydantic import ValidationError, model_validator
 
 from ai_api_unified.ai_completions_exceptions import (
@@ -29,6 +29,7 @@ from ..ai_base import (
     AIStructuredPrompt,
     AICompletionsCapabilitiesBase,
     AICompletionsPromptParamsBase,
+    AIConversationStreamEvent,
     AIPromptCacheHint,
     AIPromptCacheRetention,
     AITokenUsage,
@@ -36,7 +37,10 @@ from ..ai_base import (
     AIToolCall,
     AITurnResult,
     RETRY_POLICY_NONE,
+    StreamInterrupter,
     SupportedDataType,
+    register_stream_closer,
+    stream_interrupter,
 )
 from ..thinking import (
     DICT_OPENAI_EFFORT,
@@ -60,6 +64,9 @@ from ..pricing.pricing_registry import (
     get_model_pricing,
 )
 from ..util.log_safety import describe_exception
+from ..util.sdk_http import TUPLE_HTTP_TIMEOUT_ERRORS, TUPLE_HTTP_TRANSPORT_ERRORS
+from .ai_conversation_stream import OpenTurnStream, stream_conversation_turn
+from .ai_openai_streams import ChatTurnRebuilder
 
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -69,6 +76,12 @@ _LOGGER: logging.Logger = logging.getLogger(__name__)
 # insufficient_quota), and a reached billing hard limit (a 400).
 FROZENSET_OPENAI_QUOTA_CODES: frozenset[str] = frozenset(
     {"insufficient_quota", "credit_balance_exhausted", "billing_hard_limit_reached"}
+)
+
+# Codes and types of an error event that mean OpenAI could not serve the
+# request right now. A stream's error event carries no HTTP status.
+FROZENSET_OPENAI_SERVER_ERROR_CODES: frozenset[str] = frozenset(
+    {"server_error", "server_is_overloaded", "service_unavailable", "internal_error"}
 )
 
 
@@ -523,7 +536,15 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         Returns:
             The fallback reason, or None when another model would not help.
         """
-        str_code: str = str(getattr(exception, "code", None) or "")
+        reason: AiFallbackReason | None = AiOpenAICompletions._fallback_reason_by_code(
+            str(getattr(exception, "code", None) or "")
+        )
+        # Normal return with the code's reason, else the status's.
+        return reason or classify_fallback_reason_by_status(exception.status_code)
+
+    @staticmethod
+    def _fallback_reason_by_code(str_code: str) -> AiFallbackReason | None:
+        """The fallback reason an OpenAI error code names, or None."""
         if str_code in FROZENSET_OPENAI_QUOTA_CODES:
             # Early return: the account cannot pay for the request.
             return AiFallbackReason.QUOTA_EXHAUSTED
@@ -533,8 +554,8 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         if str_code == "rate_limit_exceeded":
             # Early return for a rate limit.
             return AiFallbackReason.RATE_LIMITED
-        # Normal return with the status-only classification.
-        return classify_fallback_reason_by_status(exception.status_code)
+        # Normal return: the code alone does not say.
+        return None
 
     @classmethod
     def _is_worth_retrying(cls, exception: Exception) -> bool:
@@ -879,6 +900,150 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         )
         # Normal return with the caller-facing conversation turn.
         return observed_result.return_value
+
+    def _send_conversation_streaming_provider(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[AITool],
+        tool_choice: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None = None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """
+        Streams one conversation turn from the Chat Completions API.
+        """
+        dict_merge_options, str_retry_override = self._split_provider_options(
+            provider_options
+        )
+        call_client: Any = self._client_for_call(
+            request_timeout_seconds=request_timeout_seconds,
+            retry_policy_override=str_retry_override,
+        )
+        dict_request_kwargs: dict[str, Any] = (
+            self._build_chat_conversation_request_kwargs(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_response_tokens=max_response_tokens,
+                dict_merge_options=dict_merge_options,
+                **self._prompt_cache_hook_kwargs(prompt_cache),
+            )
+        )
+        dict_request_kwargs["stream"] = True
+        # Without include_usage a stream reports no token counts. A caller
+        # whose server refuses the field sends None to leave it out.
+        dict_stream_options: Any = dict_request_kwargs.pop("stream_options", {})
+        if dict_stream_options is not None:
+            dict_request_kwargs["stream_options"] = {
+                "include_usage": True,
+                **dict_stream_options,
+            }
+        # Normal return with the event stream.
+        return stream_conversation_turn(
+            self,
+            rebuilder=ChatTurnRebuilder(
+                self.PROVIDER_DISPLAY_NAME, self.PROVIDER_ENGINE_TOKEN
+            ),
+            callable_open=lambda: self._opened_stream(
+                call_client.chat.completions.create(**dict_request_kwargs)
+            ),
+            callable_observe=self._observed_chat_turn_result,
+            callable_raise_error=self._raise_stream_error,
+            dict_input_metadata=self._build_conversation_observability_metadata(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_response_tokens=max_response_tokens,
+            ),
+            legacy_caller_id=self.user,
+        )
+
+    @staticmethod
+    def _opened_stream(sdk_stream: Any) -> OpenTurnStream:
+        """
+        Wraps an open SDK stream, and lets a cancelled async caller wake the
+        thread that reads it. The SDK has already retried opening it.
+        """
+        interrupter: StreamInterrupter | None = stream_interrupter(sdk_stream)
+        if interrupter is not None:
+            register_stream_closer(interrupter)
+        # Normal return with the stream, ready to read.
+        return OpenTurnStream(
+            events=sdk_stream,
+            close=getattr(sdk_stream, "close", None),
+            interrupter=interrupter,
+        )
+
+    def _raise_stream_error(self, exception: Exception) -> None:
+        """
+        Types an error met while opening or reading a stream. A stream can
+        fail after it opened with status 200, so beside the errors of a
+        blocking call it can raise the HTTP package's own transport error,
+        or the SDK's plain APIError for an error event.
+        """
+        self._raise_request_error(exception)
+        if isinstance(exception, TUPLE_HTTP_TRANSPORT_ERRORS):
+            raise AiProviderRequestError(
+                f"{self.PROVIDER_DISPLAY_NAME}'s stream was interrupted: "
+                f"{type(exception).__name__}: {exception}",
+                status_code=None,
+                provider_engine=self.PROVIDER_ENGINE_TOKEN,
+                fallback_reason=classify_transport_fallback_reason(
+                    isinstance(exception, TUPLE_HTTP_TIMEOUT_ERRORS)
+                ),
+            ) from exception
+        if isinstance(exception, APIError):
+            raise self._stream_failure(
+                str(getattr(exception, "code", None) or ""),
+                exception.message,
+                str_type=str(getattr(exception, "type", None) or ""),
+            ) from exception
+        # Normal return so other exceptions propagate unchanged.
+        return None
+
+    def _stream_failure(
+        self,
+        str_code: str,
+        str_message: str,
+        *,
+        str_type: str = "",
+        usage: AITokenUsage | None = None,
+    ) -> AiProviderRequestError:
+        """
+        The typed error for a failure the provider reported inside a stream.
+
+        Args:
+            str_code: The provider's error code; some compatible servers
+                send the HTTP status here, others a number of their own.
+            str_message: The provider's message.
+            str_type: The provider's error type, which stands in for a
+                missing code.
+            usage: The tokens the failed call was billed for, if reported.
+        """
+        int_status: int | None = (
+            int(str_code) if re.fullmatch(r"[45]\d\d", str_code) else None
+        )
+        reason: AiFallbackReason | None = None
+        # Loop over the code, then the type, for the first one that says why.
+        for str_token in (str_code, str_type):
+            reason = reason or self._fallback_reason_by_code(str_token)
+            if reason is None and str_token in FROZENSET_OPENAI_SERVER_ERROR_CODES:
+                reason = AiFallbackReason.UNAVAILABLE
+        # Normal return with the error to raise.
+        return AiProviderRequestError(
+            f"{self.PROVIDER_DISPLAY_NAME} failed while streaming "
+            f"({str_code or str_type or 'no error code'}): {str_message}",
+            status_code=int_status,
+            provider_engine=self.PROVIDER_ENGINE_TOKEN,
+            fallback_reason=reason or classify_fallback_reason_by_status(int_status),
+            usage=usage,
+        )
 
     async def _asend_conversation_provider(
         self,

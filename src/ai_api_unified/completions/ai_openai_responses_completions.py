@@ -22,7 +22,9 @@ from typing import Any, ClassVar, Type
 
 from pydantic import ValidationError
 
+from .ai_conversation_stream import stream_conversation_turn
 from .ai_openai_responses_tools import AIToolAdapterOpenAIResponses
+from .ai_openai_streams import ResponsesTurnRebuilder
 from .ai_tool_adapter import AIToolRequest
 from ..builtin_tools import (
     AIBuiltinToolReport,
@@ -39,6 +41,7 @@ from ..ai_base import (
     AIStructuredPrompt,
     AICompletionsCapabilitiesBase,
     AICompletionsPromptParamsBase,
+    AIConversationStreamEvent,
     AIPromptCacheHint,
     AITokenUsage,
     AITool,
@@ -817,6 +820,71 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         )
         # Normal return with the caller-facing conversation turn.
         return observed_result.return_value
+
+    def _send_conversation_streaming_provider(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[AITool],
+        tool_choice: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None = None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """
+        Streams one conversation turn from the Responses API.
+        """
+        dict_merge_options, str_retry_override = self._split_provider_options(
+            provider_options
+        )
+        call_client: Any = self._client_for_call(
+            request_timeout_seconds=request_timeout_seconds,
+            retry_policy_override=str_retry_override,
+        )
+        dict_request_kwargs: dict[str, Any] = (
+            self._build_responses_conversation_request_kwargs(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_response_tokens=max_response_tokens,
+                dict_merge_options=dict_merge_options,
+                **self._prompt_cache_hook_kwargs(prompt_cache),
+            )
+        )
+        dict_request_kwargs["stream"] = True
+        # Normal return with the event stream.
+        return stream_conversation_turn(
+            self,
+            rebuilder=ResponsesTurnRebuilder(
+                self.PROVIDER_DISPLAY_NAME,
+                self.PROVIDER_ENGINE_TOKEN,
+                lambda str_code, str_message, response: self._stream_failure(
+                    str_code,
+                    str_message,
+                    usage=(
+                        self._usage_from_responses(response)
+                        if response is not None
+                        else None
+                    ),
+                ),
+            ),
+            callable_open=lambda: self._opened_stream(
+                call_client.responses.create(**dict_request_kwargs)
+            ),
+            callable_observe=self._observed_responses_turn_result,
+            callable_raise_error=self._raise_stream_error,
+            dict_input_metadata=self._build_conversation_observability_metadata(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_response_tokens=max_response_tokens,
+            ),
+            legacy_caller_id=self.user,
+        )
 
     async def _asend_conversation_provider(
         self,

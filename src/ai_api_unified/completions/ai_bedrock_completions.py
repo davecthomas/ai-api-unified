@@ -27,7 +27,9 @@ from ..thinking import (
     nova_thinking_capabilities,
     nova_thinking_request_fields,
 )
+from .ai_bedrock_streams import ConverseTurnRebuilder, bedrock_stream_interrupter
 from .ai_bedrock_tools import SERVER_TOOL_USE_TYPE, AIToolAdapterBedrock
+from .ai_conversation_stream import OpenTurnStream, stream_conversation_turn
 from .ai_tool_adapter import AIToolRequest
 from ..builtin_tools import (
     AIBuiltinToolReport,
@@ -51,6 +53,7 @@ from ..ai_base import (
     AIStructuredPrompt,
     AICompletionsCapabilitiesBase,
     AICompletionsPromptParamsBase,
+    AIConversationStreamEvent,
     AIPromptCacheHint,
     AIPromptCacheRetention,
     AITokenUsage,
@@ -59,12 +62,17 @@ from ..ai_base import (
     AITurnResult,
     RETRY_POLICY_DEFAULT,
     RETRY_POLICY_NONE,
+    StreamInterrupter,
     SupportedDataType,
     normalize_retry_policy,
+    register_stream_closer,
     resolve_retry_policy,
 )
 from botocore.config import Config
+from botocore.eventstream import ParserError as EventStreamParserError
 from botocore.exceptions import ReadTimeoutError
+from urllib3.exceptions import HTTPError as Urllib3Error
+from urllib3.exceptions import TimeoutError as Urllib3TimeoutError
 
 from ..ai_bedrock_base import AIBedrockBase, BotoCoreError, ClientError
 from ..ai_provider_exceptions import (
@@ -1267,7 +1275,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         )
         dict_converse_input: dict[str, Any] = {
             "messages": [{"role": "user", "content": user_content}],
-            "system": [{"text": system_prompt}],
+            "system": self._build_converse_system(system_prompt, None),
         }
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
             self._build_completions_observability_input_metadata(
@@ -1511,18 +1519,19 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             dict_merge_options: Optional caller provider_options to inspect.
 
         Returns:
-            Converse SystemContentBlock list.
+            Converse SystemContentBlock list, empty for a blank prompt.
         """
+        if not system_prompt.strip():
+            # Early return because Converse refuses an empty text block.
+            return []
         list_system: list[dict[str, Any]] = [{"text": system_prompt}]
         if (
             prompt_cache is None
-            or not system_prompt.strip()
             or not self.capabilities.supports_prompt_cache_hint
             or self._has_cache_points(messages, dict_merge_options)
         ):
-            # Early return because caching was not requested, there is no
-            # prefix to cache, the model does not accept checkpoints, or the
-            # caller placed its own.
+            # Early return because caching was not requested, the model does
+            # not accept checkpoints, or the caller placed its own.
             return list_system
         bool_cache_point, bool_ttl = self._converse_cache_point_support()
         if not bool_cache_point:
@@ -1756,6 +1765,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             raw_status = dict_response.get("ResponseMetadata", {}).get("HTTPStatusCode")
             int_status: int | None = raw_status if isinstance(raw_status, int) else None
             str_code, _ = self._client_error_code_and_message(exception)
+            if int_status is None:
+                # An error inside a stream that opened with 200 has no status
+                # of its own.
+                int_status = self.DICT_STREAM_ERROR_STATUS.get(str_code)
             raise AiProviderRequestError(
                 f"Bedrock request failed: {exception}{self._region_hint(exception)}",
                 status_code=int_status,
@@ -1788,6 +1801,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         "InternalServerException": AiFallbackReason.UNAVAILABLE,
         "ModelNotReadyException": AiFallbackReason.UNAVAILABLE,
         "ModelErrorException": AiFallbackReason.UNAVAILABLE,
+        "ModelStreamErrorException": AiFallbackReason.UNAVAILABLE,
         "ModelTimeoutException": AiFallbackReason.UNAVAILABLE,
         "ServiceQuotaExceededException": AiFallbackReason.QUOTA_EXHAUSTED,
         "ResourceNotFoundException": AiFallbackReason.MODEL_UNAVAILABLE,
@@ -1796,6 +1810,15 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         "UnrecognizedClientException": AiFallbackReason.AUTH_REJECTED,
         "InvalidSignatureException": AiFallbackReason.AUTH_REJECTED,
         "ExpiredTokenException": AiFallbackReason.AUTH_REJECTED,
+    }
+
+    # The HTTP status Converse documents for each error a stream can carry.
+    DICT_STREAM_ERROR_STATUS: ClassVar[dict[str, int]] = {
+        "InternalServerException": 500,
+        "ModelStreamErrorException": 424,
+        "ServiceUnavailableException": 503,
+        "ThrottlingException": 429,
+        "ValidationException": 400,
     }
 
     # Error codes whose quota or access is scoped to one model, so a fallback
@@ -1857,8 +1880,11 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         dict_error: dict[str, Any] = (getattr(exception, "response", None) or {}).get(
             "Error"
         ) or {}
+        # An error inside a ConverseStream body spells its code with a small
+        # first letter (throttlingException); raise it to match the others.
+        str_code: str = str(dict_error.get("Code") or "")
         # Normal return with the two fields as strings.
-        return str(dict_error.get("Code") or ""), str(dict_error.get("Message") or "")
+        return str_code[:1].upper() + str_code[1:], str(dict_error.get("Message") or "")
 
     def _region_hint(self, exception: Exception) -> str:
         """
@@ -2090,6 +2116,13 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         for dict_block in list_content:
             if "text" in dict_block:
                 list_text_parts.append(str(dict_block.get("text") or ""))
+            elif "citationsContent" in dict_block:
+                # Text the model wrote together with the sources it cites.
+                list_text_parts.extend(
+                    str(dict_cited.get("text") or "")
+                    for dict_cited in dict_block["citationsContent"].get("content")
+                    or []
+                )
             elif "reasoningContent" in dict_block:
                 dict_reasoning: Any = dict_block.get("reasoningContent") or {}
                 dict_reasoning_text: Any = (
@@ -2195,7 +2228,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         # Normal return with scalar conversation metadata.
         return dict_metadata
 
-    def _send_conversation_provider(
+    def _build_converse_conversation_request(
         self,
         *,
         system_prompt: str,
@@ -2203,14 +2236,16 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         tools: list[AITool],
         tool_choice: str | None,
         max_response_tokens: int | None,
-        request_timeout_seconds: float | None,
-        provider_options: dict[str, Any] | None,
-        prompt_cache: AIPromptCacheHint | None = None,
-    ) -> AITurnResult:
+        dict_merge_options: dict[str, Any],
+        prompt_cache: AIPromptCacheHint | None,
+    ) -> dict[str, Any]:
         """
-        Sends one conversation turn via the Converse API with toolConfig.
+        Builds the request for one conversation turn, which Converse and
+        ConverseStream both take.
+
+        Raises:
+            ValueError: The model accepts no forced tool choice.
         """
-        call_client: Any = self._client_for_call(request_timeout_seconds)
         if tool_choice is not None and any(
             marker in self.model.lower()
             for marker in AICompletionsCapabilitiesBedrock.TUPLE_NO_FORCED_TOOL_CHOICE_MODEL_MARKERS
@@ -2221,9 +2256,6 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 f"{self.model} does not accept a forced tool_choice. Pass "
                 "tool_choice=None and name the tool in the prompt instead."
             )
-        dict_merge_options, str_retry_override = self._split_provider_options(
-            provider_options
-        )
         dict_request_kwargs: dict[str, Any] = {
             "modelId": self.model,
             "messages": messages,
@@ -2259,6 +2291,37 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             dict_request_kwargs, tool_request, messages
         )
         self._apply_converse_call_options(dict_request_kwargs)
+        # Normal return with the request.
+        return dict_request_kwargs
+
+    def _send_conversation_provider(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[AITool],
+        tool_choice: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None = None,
+    ) -> AITurnResult:
+        """
+        Sends one conversation turn via the Converse API with toolConfig.
+        """
+        call_client: Any = self._client_for_call(request_timeout_seconds)
+        dict_merge_options, str_retry_override = self._split_provider_options(
+            provider_options
+        )
+        dict_request_kwargs: dict[str, Any] = self._build_converse_conversation_request(
+            system_prompt=system_prompt,
+            messages=messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            max_response_tokens=max_response_tokens,
+            dict_merge_options=dict_merge_options,
+            prompt_cache=prompt_cache,
+        )
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
             self._build_conversation_observability_metadata(
                 system_prompt=system_prompt,
@@ -2291,6 +2354,88 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         )
         # Normal return with the caller-facing conversation turn.
         return observed_result.return_value
+
+    def _send_conversation_streaming_provider(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[AITool],
+        tool_choice: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None = None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """
+        Streams one conversation turn via the ConverseStream API.
+        """
+        call_client: Any = self._client_for_call(request_timeout_seconds)
+        dict_merge_options, str_retry_override = self._split_provider_options(
+            provider_options
+        )
+        dict_request_kwargs: dict[str, Any] = self._build_converse_conversation_request(
+            system_prompt=system_prompt,
+            messages=messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            max_response_tokens=max_response_tokens,
+            dict_merge_options=dict_merge_options,
+            prompt_cache=prompt_cache,
+        )
+
+        def _open() -> OpenTurnStream:
+            event_stream: Any = self._execute_converse_with_retries(
+                lambda: call_client.converse_stream(**dict_request_kwargs),
+                retry_override=str_retry_override,
+            )["stream"]
+            interrupter: StreamInterrupter | None = bedrock_stream_interrupter(
+                event_stream
+            )
+            if interrupter is not None:
+                register_stream_closer(interrupter)
+            # Normal return with the stream, ready to read.
+            return OpenTurnStream(
+                events=event_stream,
+                close=getattr(event_stream, "close", None),
+                interrupter=interrupter,
+            )
+
+        # Normal return with the event stream.
+        return stream_conversation_turn(
+            self,
+            rebuilder=ConverseTurnRebuilder("Bedrock", self.PROVIDER_ENGINE_TOKEN),
+            callable_open=_open,
+            callable_observe=self._observed_converse_turn_result,
+            callable_raise_error=self._raise_bedrock_stream_error,
+            dict_input_metadata=self._build_conversation_observability_metadata(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_response_tokens=max_response_tokens,
+            ),
+        )
+
+    def _raise_bedrock_stream_error(self, exception: Exception) -> None:
+        """
+        Types an error met while opening or reading a ConverseStream body.
+        botocore reads the body through urllib3 and lets its errors through,
+        and reports a damaged event with a parser error of its own.
+        """
+        self._raise_bedrock_request_error(exception)
+        if isinstance(exception, (Urllib3Error, EventStreamParserError)):
+            raise AiProviderRequestError(
+                "Bedrock's stream was interrupted: "
+                f"{type(exception).__name__}: {exception}",
+                status_code=None,
+                provider_engine=self.PROVIDER_ENGINE_TOKEN,
+                fallback_reason=classify_transport_fallback_reason(
+                    isinstance(exception, Urllib3TimeoutError)
+                ),
+            ) from exception
+        # Normal return so other exceptions propagate unchanged.
+        return None
 
     # Converse ContentBlock members as of botocore 1.43.40, used only when the
     # installed service model cannot be read. AWS adds members over time

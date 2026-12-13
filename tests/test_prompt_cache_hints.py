@@ -464,7 +464,8 @@ class TestBlankSystemPrompt:
 
     def test_bedrock_skips_cache_point_for_blank_system(self) -> None:
         client = _bedrock("us.anthropic.claude-opus-5")
-        assert client._build_converse_system("  ", HINT_DEFAULT) == [{"text": "  "}]
+        # Converse refuses an empty text block, so the field stays empty.
+        assert client._build_converse_system("  ", HINT_DEFAULT) == []
 
 
 class TestAnthropicBreakpointLimit:

@@ -441,6 +441,48 @@ class TestAnthropicStream:
         assert [e.text for e in events if e.text] == ["It is ", "sunny."]
         assert all(e.turn is None for e in events)
 
+    @pytest.mark.parametrize("bool_input", [False, True])
+    def test_a_refusal_before_a_tool_calls_input_is_refused(
+        self, bool_input: bool
+    ) -> None:
+        # Without this the caller would run get_weather with no arguments.
+        list_events = _tool_turn_events()
+        if not bool_input:
+            del list_events[11:13]
+        list_events[-2].delta.stop_reason = "refusal"
+        client = _anthropic_client()
+        client.client.messages.create.return_value = iter(list_events)
+        block = Mock(
+            spec=["type", "id", "name", "input"], type="tool_use", id="toolu_1"
+        )
+        block.name = "get_weather"
+        block.input = {"city": "Paris"} if bool_input else {}
+        blocking_client = _anthropic_client()
+        blocking_client.client.messages.create.return_value = Mock(
+            content=[block],
+            stop_reason="refusal",
+            usage=Mock(input_tokens=5, output_tokens=3, cache_read_input_tokens=None),
+        )
+        list_calls: list[Any] = [
+            lambda: _collect(
+                client.send_conversation_streaming(
+                    "s", MESSAGES, tools=[_weather_tool()]
+                )
+            )[-1].turn,
+            lambda: blocking_client.send_conversation(
+                "s", MESSAGES, tools=[_weather_tool()]
+            ),
+        ]
+        for call in list_calls:
+            if bool_input:
+                turn = call()
+                assert turn.finish_reason == AIFinishReason.REFUSAL
+                assert turn.tool_calls[0].input == {"city": "Paris"}
+                continue
+            with pytest.raises(AiProviderRequestError, match="get_weather") as raised:
+                call()
+            assert "max_response_tokens" not in str(raised.value)
+
     def test_a_tool_call_with_malformed_input_is_refused(self) -> None:
         list_events = _tool_turn_events()
         list_events[12] = _ns(
