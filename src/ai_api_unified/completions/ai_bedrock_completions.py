@@ -570,8 +570,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
 
     # maxTokens for a turn with a Converse system tool and no caller cap.
     # Nova 2 reasons before and after the tool runs, within the same limit;
-    # the engine's 1024 often ended the turn before any answer (seen live,
-    # where complete turns took up to 2755).
+    # the engine's 1024 often ended the turn before any answer. Most web
+    # searches measured live finished within this; about one in six reasoned
+    # for longer (up to 7213 tokens), and needs a cap from the caller.
     SYSTEM_TOOL_DEFAULT_MAX_TOKENS: ClassVar[int] = 4096
 
     def _default_max_tokens(self, int_engine_default: int) -> int:
