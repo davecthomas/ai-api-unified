@@ -18,7 +18,6 @@ from pydantic import ValidationError
 from ai_api_unified import (
     AIBuiltinTool,
     AIBuiltinToolKind,
-    AIBuiltinToolOption,
     AISource,
 )
 from ai_api_unified.ai_base import (
@@ -73,8 +72,38 @@ class TestNormalize:
         assert normalize_builtin_tools(None) == ()
 
     def test_an_unknown_kind_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="code_execution"):
-            normalize_builtin_tools(["code_execution"])
+        with pytest.raises(ValueError, match="time_travel"):
+            normalize_builtin_tools(["time_travel"])
+
+    def test_a_provider_tool_with_no_kind_goes_by_its_provider_name(self) -> None:
+        native = AIBuiltinTool.native_tool("computer_20251124", display_width_px=1024)
+        assert native.native and native.kind == "computer_20251124"
+        assert native.options == {"display_width_px": 1024}
+        assert normalize_builtin_tools([native, native]) == (native, native)
+
+    def test_typed_options_set_under_options_are_lifted(self) -> None:
+        tool = AIBuiltinTool(
+            kind="web_search",
+            options={"max_uses": 3, "allowed_domains": ["Example.com"], "x": 1},
+        )
+        assert tool.max_uses == 3
+        assert tool.allowed_domains == ("example.com",)
+        assert tool.options == {"x": 1}
+
+    def test_every_named_kind_is_accepted(self) -> None:
+        assert [
+            tool.kind for tool in normalize_builtin_tools(list(AIBuiltinToolKind))
+        ] == [kind.value for kind in AIBuiltinToolKind]
+
+    def test_only_mcp_may_repeat(self) -> None:
+        dict_server = {"server_label": "a", "server_url": "https://a.example/mcp"}
+        tuple_tools = normalize_builtin_tools(
+            [
+                {"kind": "mcp", "options": dict_server},
+                {"kind": "mcp", "options": dict_server},
+            ]
+        )
+        assert len(tuple_tools) == 2
 
     def test_a_repeated_kind_is_refused(self) -> None:
         with pytest.raises(ValueError, match="web_search"):
@@ -129,8 +158,13 @@ class TestFees:
 
     def test_a_provider_with_no_rate_on_record_is_unpriced(self) -> None:
         assert builtin_tool_cost(
+            "bedrock", "us.amazon.nova-2-lite-v1:0", {"code_execution": 1}
+        ) == (None, ("code_execution",))
+
+    def test_nova_web_grounding_costs_three_cents(self) -> None:
+        assert builtin_tool_cost(
             "bedrock", "us.amazon.nova-2-lite-v1:0", {"web_search": 1}
-        ) == (None, ("web_search",))
+        ) == (Decimal("0.03"), ())
 
     def test_use_counts_round_trip_through_summary_metadata(self) -> None:
         dict_metadata = {"tool_call_count": 0, **uses_metadata({"web_search": 2})}
@@ -216,11 +250,18 @@ def _search_blocks(text: str = "Version 2.34.2.") -> list[Mock]:
 
 
 class TestClaude:
-    def test_a_model_on_anthropics_api_has_both_kinds(self) -> None:
-        assert _claude_client().capabilities.builtin_tools == (
+    def test_a_model_on_anthropics_api_has_its_catalog(self) -> None:
+        assert set(_claude_client().capabilities.builtin_tools) == {
             AIBuiltinToolKind.WEB_SEARCH,
             AIBuiltinToolKind.WEB_FETCH,
-        )
+            AIBuiltinToolKind.CODE_EXECUTION,
+            AIBuiltinToolKind.TOOL_SEARCH,
+            AIBuiltinToolKind.MCP,
+            AIBuiltinToolKind.ADVISOR,
+            AIBuiltinToolKind.SHELL,
+            AIBuiltinToolKind.TEXT_EDITOR,
+            AIBuiltinToolKind.MEMORY,
+        }
 
     def test_another_host_has_none(self) -> None:
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
@@ -522,10 +563,17 @@ def _cited_message() -> Mock:
 
 
 class TestOpenAIResponses:
-    def test_openais_own_host_has_web_search(self) -> None:
-        assert _responses_client().capabilities.builtin_tools == (
+    def test_openais_own_host_has_its_catalog(self) -> None:
+        assert set(_responses_client().capabilities.builtin_tools) == {
             AIBuiltinToolKind.WEB_SEARCH,
-        )
+            AIBuiltinToolKind.FILE_SEARCH,
+            AIBuiltinToolKind.CODE_EXECUTION,
+            AIBuiltinToolKind.MCP,
+            AIBuiltinToolKind.IMAGE_GENERATION,
+            AIBuiltinToolKind.TOOL_SEARCH,
+            AIBuiltinToolKind.SHELL,
+            AIBuiltinToolKind.APPLY_PATCH,
+        }
 
     def test_another_host_has_none(self) -> None:
         client = _responses_client()
@@ -671,12 +719,15 @@ def _gemini_response(
 
 class TestGemini:
     def test_kinds_by_model_generation(self) -> None:
-        assert _gemini_client(
-            Mock(), "gemini-3.8-flash"
-        ).capabilities.builtin_tools == (
+        assert set(
+            _gemini_client(Mock(), "gemini-3.8-flash").capabilities.builtin_tools
+        ) == {
             AIBuiltinToolKind.WEB_SEARCH,
             AIBuiltinToolKind.WEB_FETCH,
-        )
+            AIBuiltinToolKind.CODE_EXECUTION,
+            AIBuiltinToolKind.MAPS,
+            AIBuiltinToolKind.FILE_SEARCH,
+        }
         assert AICompletionsCapabilitiesGoogle.for_model(
             "gemini-2.0-flash"
         ).builtin_tools == (AIBuiltinToolKind.WEB_SEARCH,)
@@ -750,7 +801,7 @@ class TestGemini:
             (
                 [{"kind": "web_search", "allowed_domains": ["a.com"]}],
                 None,
-                "domain filter",
+                "allowed_domains",
             ),
             (["web_search"], [_weather_tool()], "caller's own tools"),
         ],
@@ -819,10 +870,10 @@ BEDROCK_MESSAGES: list[dict[str, Any]] = [
 
 
 class TestBedrock:
-    def test_only_nova_2_on_a_us_profile_has_web_search(self) -> None:
-        assert _bedrock_client(
-            "us.amazon.nova-2-lite-v1:0"
-        ).capabilities.builtin_tools == (AIBuiltinToolKind.WEB_SEARCH,)
+    def test_only_nova_2_has_system_tools(self) -> None:
+        assert set(
+            _bedrock_client("us.amazon.nova-2-lite-v1:0").capabilities.builtin_tools
+        ) == {AIBuiltinToolKind.WEB_SEARCH, AIBuiltinToolKind.CODE_EXECUTION}
         assert _bedrock_client("amazon.nova-lite-v1:0").capabilities.builtin_tools == ()
         assert (
             _bedrock_client(
@@ -891,7 +942,7 @@ class TestBedrock:
         ]
         assert turn.cost is not None
         assert turn.cost.calls[0].builtin_tool_uses == {"web_search": 1}
-        assert turn.cost.calls[0].builtin_tool_usd is None
+        assert turn.cost.calls[0].builtin_tool_usd == Decimal("0.03")
 
     def test_options_the_system_tool_lacks_are_refused(self) -> None:
         client = _bedrock_client("us.amazon.nova-2-lite-v1:0")
@@ -906,32 +957,43 @@ class TestBedrock:
 
 # ── Options each model's built-in tools accept ──────────────────────────────
 
-TUPLE_ALL_OPTIONS: tuple[AIBuiltinToolOption, ...] = (
-    AIBuiltinToolOption.MAX_USES,
-    AIBuiltinToolOption.DOMAIN_FILTERS,
-    AIBuiltinToolOption.WITH_OWN_TOOLS,
+TUPLE_TYPED_OPTION_NAMES: tuple[str, ...] = (
+    "max_uses",
+    "allowed_domains",
+    "blocked_domains",
 )
 
 
-def test_capabilities_list_the_options_each_model_accepts() -> None:
-    assert _claude_client().capabilities.builtin_tool_options == TUPLE_ALL_OPTIONS
-    assert _responses_client().capabilities.builtin_tool_options == TUPLE_ALL_OPTIONS
+def _option_names(client: Any, str_kind: str) -> set[str]:
+    return {
+        option.name
+        for option in client.capabilities.builtin_tool_specs[str_kind].options
+    }
+
+
+def test_capabilities_list_the_options_each_tool_accepts() -> None:
+    claude = _claude_client()
+    assert set(TUPLE_TYPED_OPTION_NAMES) <= _option_names(claude, "web_search")
+    assert claude.capabilities.builtin_tool_specs["web_search"].with_own_tools
+    responses = _responses_client()
+    assert set(TUPLE_TYPED_OPTION_NAMES) <= _option_names(responses, "web_search")
+    gemini = _gemini_client(Mock(), "gemini-3.8-flash")
+    assert not set(TUPLE_TYPED_OPTION_NAMES) & _option_names(gemini, "web_search")
+    assert not gemini.capabilities.builtin_tool_specs["web_search"].with_own_tools
+    nova = _bedrock_client("us.amazon.nova-2-lite-v1:0")
+    assert not set(TUPLE_TYPED_OPTION_NAMES) & _option_names(nova, "web_search")
+    assert nova.capabilities.builtin_tool_specs["web_search"].with_own_tools
     assert (
-        _gemini_client(Mock(), "gemini-3.8-flash").capabilities.builtin_tool_options
-        == ()
-    )
-    assert _bedrock_client(
-        "us.amazon.nova-2-lite-v1:0"
-    ).capabilities.builtin_tool_options == (AIBuiltinToolOption.WITH_OWN_TOOLS,)
-    assert (
-        _bedrock_client("amazon.nova-lite-v1:0").capabilities.builtin_tool_options == ()
+        _bedrock_client("amazon.nova-lite-v1:0").capabilities.builtin_tool_specs == {}
     )
 
 
-def test_a_host_without_builtin_tools_lists_no_options() -> None:
+def test_a_host_without_builtin_tools_lists_no_specs() -> None:
     client = _responses_client()
     client.base_url = "https://gateway.example.com/v1"
-    assert client.capabilities.builtin_tool_options == ()
+    assert client.capabilities.builtin_tool_specs == {}
+    assert client.capabilities.builtin_tools == ()
+    assert not client.capabilities.supports_native_builtin_tools
 
 
 def test_nova_runs_web_search_beside_the_callers_tools() -> None:
@@ -962,14 +1024,30 @@ def test_a_call_that_offers_builtin_tools_is_never_cached() -> None:
 
 def test_a_fallback_candidate_needs_every_requested_kind() -> None:
     tuple_needed = _builtin_tool_capabilities(["web_search", "web_fetch"])
-    assert tuple_needed == ("builtin_tool:web_search", "builtin_tool:web_fetch")
+    assert tuple_needed == ("builtin_tool:web_search,builtin_tool:web_fetch",)
     assert _builtin_tool_capabilities(None) == ()
     search_only = SimpleNamespace(
         capabilities=SimpleNamespace(
             builtin_tools=(AIBuiltinToolKind.WEB_SEARCH,), supports_tool_use=True
         )
     )
+    assert _has_capability(search_only, _builtin_tool_capabilities(["web_search"])[0])
+    assert not _has_capability(search_only, tuple_needed[0])
     assert _has_capability(search_only, "builtin_tool:web_search")
     assert not _has_capability(search_only, "builtin_tool:web_fetch")
     assert _has_capability(search_only, "supports_tool_use")
     assert not _has_capability(search_only, "supports_async")
+
+
+def test_a_fallback_candidate_needs_the_options_the_call_sets() -> None:
+    # Gemini has web search, with no use limit and not beside own tools.
+    gemini = _gemini_client(Mock(), "gemini-3.8-flash")
+    claude = _claude_client()
+    plain = _builtin_tool_capabilities(["web_search"])[0]
+    limited = _builtin_tool_capabilities([{"kind": "web_search", "max_uses": 2}])[0]
+    with_own = _builtin_tool_capabilities(["web_search"], True)[0]
+    assert _has_capability(gemini, plain)
+    assert not _has_capability(gemini, limited)
+    assert not _has_capability(gemini, with_own)
+    assert _has_capability(claude, limited)
+    assert _has_capability(claude, with_own)

@@ -23,10 +23,9 @@ from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
+from .ai_openai_responses_tools import AIToolAdapterOpenAIResponses
+from .ai_tool_adapter import AIToolRequest
 from ..builtin_tools import (
-    AIBuiltinTool,
-    AIBuiltinToolKind,
-    AIBuiltinToolOption,
     AIBuiltinToolReport,
     builtin_tools_for_call,
     uses_metadata,
@@ -69,8 +68,10 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
     # Hosts that run OpenAI's built-in tools: OpenAI's own API. A gateway or
     # proxy behind a base-URL override may not.
     TUPLE_OPENAI_API_HOST_SUFFIXES: ClassVar[tuple[str, ...]] = ("api.openai.com",)
-    RESPONSES_WEB_SEARCH_TOOL: ClassVar[str] = "web_search"
-    RESPONSES_WEB_SEARCH_CALL: ClassVar[str] = "web_search_call"
+    # The Responses API's tool shapes and its catalog of built-in tools.
+    TOOL_ADAPTER: ClassVar[type[AIToolAdapterOpenAIResponses]] = (
+        AIToolAdapterOpenAIResponses
+    )
 
     def _targets_openai_api(self) -> bool:
         """True when requests go to OpenAI's own API, not another host."""
@@ -85,85 +86,21 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
     def capabilities(self) -> AICompletionsCapabilitiesBase:
         """Return text-only capabilities for the Responses engine."""
         # This engine handles text input only; restrict the inherited model
-        # capabilities so callers do not assume media support here. Web
-        # search is the Responses API's own tool, on OpenAI's API only.
-        bool_own_host: bool = self._targets_openai_api()
-        return self._capabilities.model_copy(
-            update={
-                "supported_data_types": [SupportedDataType.TEXT],
-                "builtin_tools": (
-                    (AIBuiltinToolKind.WEB_SEARCH,) if bool_own_host else ()
-                ),
-                "builtin_tool_options": (
-                    (
-                        AIBuiltinToolOption.MAX_USES,
-                        AIBuiltinToolOption.DOMAIN_FILTERS,
-                        AIBuiltinToolOption.WITH_OWN_TOOLS,
-                    )
-                    if bool_own_host
-                    else ()
-                ),
+        # capabilities so callers do not assume media support here. The
+        # built-in tools are the Responses API's own, on OpenAI's API only,
+        # less the ones models.json denies.
+        dict_builtin: dict[str, Any] = (
+            self._builtin_tool_capabilities()
+            if self._targets_openai_api()
+            else {
+                "builtin_tools": (),
+                "builtin_tool_specs": {},
+                "supports_native_builtin_tools": False,
             }
         )
-
-    @classmethod
-    def _build_responses_builtin_tools(
-        cls, tuple_tools: tuple[AIBuiltinTool, ...]
-    ) -> list[dict[str, Any]]:
-        """
-        Maps built-in tools onto the Responses API's own tool definitions.
-        """
-        list_provider_tools: list[dict[str, Any]] = []
-        # Loop over the call's built-in tools; web search is the only kind.
-        for builtin_tool in tuple_tools:
-            dict_tool: dict[str, Any] = {"type": cls.RESPONSES_WEB_SEARCH_TOOL}
-            dict_filters: dict[str, Any] = {}
-            if builtin_tool.allowed_domains:
-                dict_filters["allowed_domains"] = list(builtin_tool.allowed_domains)
-            if builtin_tool.blocked_domains:
-                dict_filters["blocked_domains"] = list(builtin_tool.blocked_domains)
-            if dict_filters:
-                dict_tool["filters"] = dict_filters
-            list_provider_tools.append(dict_tool)
-        # Normal return with the Responses tool definitions.
-        return list_provider_tools
-
-    @classmethod
-    def _responses_builtin_report(cls, response: Any) -> AIBuiltinToolReport:
-        """
-        What a turn's web search did, read from its output items.
-
-        The API reports no search count, so a use is each completed
-        `web_search_call` item that searched (opening a result page or
-        finding text in it is part of the same search). Sources are the
-        pages the answer's `url_citation` annotations cite.
-        """
-
-        def _field(value: Any, name: str) -> Any:
-            # A dict (a replayed item) or an SDK object.
-            if isinstance(value, dict):
-                return value.get(name)
-            return getattr(value, name, None)
-
-        report: AIBuiltinToolReport = AIBuiltinToolReport()
-        # Loop over the output items, counting searches and collecting citations.
-        for item in getattr(response, "output", None) or []:
-            str_item_type: str = str(_field(item, "type") or "")
-            if str_item_type == cls.RESPONSES_WEB_SEARCH_CALL:
-                str_action: str = str(_field(_field(item, "action"), "type") or "")
-                str_status: str = str(_field(item, "status") or "completed")
-                if str_status == "completed" and str_action in ("", "search"):
-                    report.add_use(AIBuiltinToolKind.WEB_SEARCH)
-            elif str_item_type == "message":
-                # Loop over the message's parts, then each part's citations.
-                for content_part in _field(item, "content") or []:
-                    for annotation in _field(content_part, "annotations") or []:
-                        if str(_field(annotation, "type") or "") == "url_citation":
-                            report.add_source(
-                                _field(annotation, "url"), _field(annotation, "title")
-                            )
-        # Normal return with the turn's report.
-        return report
+        return self._capabilities.model_copy(
+            update={"supported_data_types": [SupportedDataType.TEXT], **dict_builtin}
+        )
 
     @staticmethod
     def _extract_responses_usage(
@@ -522,20 +459,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         """
         Maps provider-neutral AITool definitions onto Responses function tools.
         """
-        list_provider_tools: list[dict[str, Any]] = []
-        # Loop over tool definitions so each maps to the Responses tool shape.
-        for ai_tool in list_tools:
-            dict_tool: dict[str, Any] = {
-                "type": "function",
-                "name": ai_tool.name,
-                "description": ai_tool.description,
-                "parameters": ai_tool.input_schema,
-            }
-            if ai_tool.strict:
-                dict_tool["strict"] = True
-            list_provider_tools.append(dict_tool)
         # Normal return with the Responses-shaped tool list.
-        return list_provider_tools
+        return AIToolAdapterOpenAIResponses.caller_tools(list_tools)
 
     @staticmethod
     def _serialize_responses_output_item(item: Any) -> dict[str, Any]:
@@ -654,13 +579,21 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                     str_part: Any = getattr(reasoning_part, "text", None)
                     if isinstance(str_part, str) and str_part:
                         list_thinking_parts.append(str_part)
+        list_output_items: list[Any] = list(getattr(response, "output", None) or [])
+        # Built-in tools the caller runs arrive as typed items, not function
+        # calls; the adapter turns each into a tool call.
+        list_tool_calls.extend(
+            AIToolAdapterOpenAIResponses.typed_tool_calls(list_output_items)
+        )
         str_text: str = str(getattr(response, "output_text", "") or "")
         finish_reason: AIFinishReason = self._responses_finish_reason(
             response,
             bool_has_tool_calls=bool(list_tool_calls),
             bool_has_refusal=bool_has_refusal,
         )
-        report: AIBuiltinToolReport = self._responses_builtin_report(response)
+        report: AIBuiltinToolReport = AIToolAdapterOpenAIResponses.report(
+            list_output_items
+        )
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
@@ -671,6 +604,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             usage=self._usage_from_responses(response),
             builtin_tool_uses=report.uses,
             sources=report.sources,
+            builtin_tool_calls=report.calls,
         )
 
     def _observed_responses_turn_result(
@@ -738,18 +672,18 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         }
         if max_response_tokens is not None:
             dict_request_kwargs["max_output_tokens"] = max_response_tokens
-        tuple_builtin_tools: tuple[AIBuiltinTool, ...] = builtin_tools_for_call()
+        tool_request: AIToolRequest = AIToolAdapterOpenAIResponses.builtin_request(
+            builtin_tools_for_call(), self.completions_model
+        )
         list_provider_tools: list[dict[str, Any]] = [
             *self._build_responses_provider_tools(tools),
-            *self._build_responses_builtin_tools(tuple_builtin_tools),
+            *tool_request.tools,
         ]
         if list_provider_tools:
             dict_request_kwargs["tools"] = list_provider_tools
-        # Loop over the built-in tools for a limit on their uses; the API
-        # takes one limit for all of its own tools on the response.
-        for builtin_tool in tuple_builtin_tools:
-            if builtin_tool.max_uses is not None:
-                dict_request_kwargs["max_tool_calls"] = builtin_tool.max_uses
+        # What the built-in tools need beside their definitions: one limit
+        # on their uses, which the API takes for the whole response.
+        dict_request_kwargs.update(tool_request.request_fields)
         if tool_choice == AI_TOOL_CHOICE_ANY:
             dict_request_kwargs["tool_choice"] = "required"
         elif tool_choice is not None:
@@ -987,7 +921,16 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
 
         The Responses wire format has no error flag on function outputs, so
         failures are encoded inside the JSON payload under an "error" key.
+        A built-in tool the caller ran takes its own typed item instead.
         """
+        dict_typed: dict[str, Any] | None = (
+            AIToolAdapterOpenAIResponses.tool_result_message(
+                tool_call_id=tool_call_id, result=result, is_error=is_error
+            )
+        )
+        if dict_typed is not None:
+            # Early return with the built-in tool's own result item.
+            return dict_typed
         dict_payload: dict[str, Any] = {"error": result} if is_error else result
         # Normal return with the Responses-shaped tool-result entry.
         return {

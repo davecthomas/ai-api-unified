@@ -55,9 +55,12 @@ from ai_api_unified.ai_completions_exceptions import (
     StructuredResponseTokenLimitError,
 )
 from ai_api_unified.ai_provider_exceptions import (
+    AiBuiltinToolDeniedError,
     AiProviderCapabilityUnsupportedError,
     AiProviderConfigurationError,
+    AiProviderRefusalError,
     AiProviderRequestError,
+    AiProviderTurnPausedError,
 )
 from ai_api_unified.middleware.observability import (
     AiApiObservabilityMiddleware,
@@ -98,10 +101,14 @@ from ai_api_unified.builtin_tools import (
     BUILTIN_TOOL_REPORT_SINK,
     BUILTIN_TOOLS_CALL,
     AIBuiltinTool,
+    AIBuiltinToolCall,
     AIBuiltinToolKind,
-    AIBuiltinToolOption,
+    AIBuiltinToolPolicy,
     AIBuiltinToolReport,
+    AIBuiltinToolRunsOn,
+    AIBuiltinToolSpec,
     AISource,
+    check_builtin_tool,
     normalize_builtin_tools,
 )
 from ai_api_unified.pricing.model_pricing import AIModelPricing
@@ -204,13 +211,17 @@ class AICompletionsCapabilitiesBase(BaseModel):
     supports_token_counting: bool = False
     supports_batch: bool = False
     supports_tool_use: bool = False
-    # The built-in tools (run by the provider, such as web search) this
-    # model accepts; see builtin_tools.py. Empty when it accepts none.
+    # The built-in tools (defined by the provider, such as web search)
+    # this model offers and models.json allows; see builtin_tools.py. Empty
+    # when there are none.
     builtin_tools: tuple[AIBuiltinToolKind, ...] = ()
-    # What those built-in tools accept: a use limit, domain filters, the
-    # caller's own tools on the same call. A call that needs one the model
-    # lacks is refused before any request.
-    builtin_tool_options: tuple[AIBuiltinToolOption, ...] = ()
+    # Each of those tools by kind name: who runs it, the provider's name
+    # for it, and the options it takes. A call that sets an option the
+    # model's provider has no field for is refused before any request.
+    builtin_tool_specs: dict[str, AIBuiltinToolSpec] = Field(default_factory=dict)
+    # True when a call may also offer a provider tool the library has no
+    # kind for, by its provider name (AIBuiltinTool.native_tool).
+    supports_native_builtin_tools: bool = False
     supports_structured_output: bool = False
     supports_async: bool = False
     implicit_prompt_caching: bool = False
@@ -726,12 +737,16 @@ class AITool(BaseModel):
         input_schema: JSON Schema describing the tool's input payload.
         strict: When True, engines that support it enforce schema-exact tool
             inputs; engines without strict support ignore the flag.
+        defer_loading: When True, the tool is kept out of the model's
+            context until the tool_search built-in tool loads it. Engines
+            whose model has no tool search send the tool as usual.
     """
 
     name: str
     description: str
     input_schema: dict[str, Any]
     strict: bool = False
+    defer_loading: bool = False
 
 
 class AIToolCall(BaseModel):
@@ -742,11 +757,15 @@ class AIToolCall(BaseModel):
         id: Provider-assigned identifier used to correlate the tool result.
         name: Name of the tool the model wants invoked.
         input: Parsed tool input arguments.
+        builtin_tool: The built-in tool kind ("shell", "text_editor") when
+            the model is asking the caller to run a built-in tool; None for
+            one of the caller's own tools.
     """
 
     id: str
     name: str
     input: dict[str, Any]
+    builtin_tool: str | None = None
 
 
 class AITokenUsage(BaseModel):
@@ -840,6 +859,9 @@ class AITurnResult(BaseModel):
     builtin_tool_uses: dict[str, int] = Field(default_factory=dict)
     # The web pages the answer cites, each once, in the order first cited.
     sources: list[AISource] = Field(default_factory=list)
+    # Each use of a tool the provider ran this turn, in order: what the
+    # model asked for and what came back (text, files).
+    builtin_tool_calls: list[AIBuiltinToolCall] = Field(default_factory=list)
 
 
 class AIConversationStreamEvent(BaseModel):
@@ -1080,6 +1102,9 @@ class AIPromptResult(BaseModel):
     builtin_tool_uses: dict[str, int] = Field(default_factory=dict)
     # The web pages the answer cites, each once, in the order first cited.
     sources: list[AISource] = Field(default_factory=list)
+    # Each use of a tool the provider ran, in order: what the model asked
+    # for and what came back (text, files).
+    builtin_tool_calls: list[AIBuiltinToolCall] = Field(default_factory=list)
 
     @property
     def total_usd(self) -> Decimal:
@@ -3875,6 +3900,11 @@ class AIBaseCompletions(AIBase):
     Base class for generating text completions.
     """
 
+    # The engine's tool adapter (completions/ai_tool_adapter.py): the
+    # provider API's catalog of built-in tools and its tool shapes. None
+    # for an engine with no built-in tools, and for a wrapper client.
+    TOOL_ADAPTER: ClassVar[Any] = None
+
     STRUCTURED_DEFAULT_MAX_RESPONSE_TOKENS: ClassVar[int] = 2048
     STRUCTURED_ENFORCED_MIN_MAX_RESPONSE_TOKENS: ClassVar[int] = 2048
     STRUCTURED_RECOMMENDED_MIN_MAX_RESPONSE_TOKENS: ClassVar[int] = 2048
@@ -5068,19 +5098,42 @@ class AIBaseCompletions(AIBase):
             str_method = ROUTE_METHOD_MODEL_PIN
         usage: AITokenUsage = AITokenUsage()
         if served is not None:
+            # A turn the provider paused and the engine resumed is one
+            # answer made of several calls; its usage is their sum.
+            list_parts: list[AIRequestCostLineItem] = [
+                item
+                for item in report.calls
+                if item is served
+                or (
+                    served.turn_id is not None
+                    and item.served
+                    and item.turn_id == served.turn_id
+                )
+            ]
+
+            def _total(str_field: str) -> int | None:
+                list_values: list[int] = [
+                    value
+                    for value in (getattr(item, str_field) for item in list_parts)
+                    if value is not None
+                ]
+                # Normal return with the sum, or None when no call reported it.
+                return sum(list_values) if list_values else None
+
+            int_input: int | None = _total("input_tokens")
+            int_output: int | None = _total("output_tokens")
             usage = AITokenUsage(
-                input_tokens=served.input_tokens,
-                output_tokens=served.output_tokens,
-                cached_input_tokens=served.cached_input_tokens,
+                input_tokens=int_input,
+                output_tokens=int_output,
+                cached_input_tokens=_total("cached_input_tokens"),
                 total_tokens=(
-                    served.input_tokens + served.output_tokens
-                    if served.input_tokens is not None
-                    and served.output_tokens is not None
+                    int_input + int_output
+                    if int_input is not None and int_output is not None
                     else None
                 ),
-                reasoning_tokens=served.reasoning_tokens,
-                cache_write_5m_tokens=served.cache_write_5m_tokens,
-                cache_write_1h_tokens=served.cache_write_1h_tokens,
+                reasoning_tokens=_total("reasoning_tokens"),
+                cache_write_5m_tokens=_total("cache_write_5m_tokens"),
+                cache_write_1h_tokens=_total("cache_write_1h_tokens"),
             )
         # Normal return with the fields every result envelope carries.
         return {
@@ -5114,6 +5167,7 @@ class AIBaseCompletions(AIBase):
             dict_builtin = {
                 "builtin_tool_uses": dict(list_reports[-1].uses),
                 "sources": list(list_reports[-1].sources),
+                "builtin_tool_calls": list(list_reports[-1].calls),
             }
         # Normal return with the envelope.
         return AIPromptResult(
@@ -5899,64 +5953,163 @@ class AIBaseCompletions(AIBase):
 
         Raises:
             ValueError: An entry is not a built-in tool, or a kind repeats.
+            AiBuiltinToolDeniedError: models.json denies a requested tool.
             AiProviderCapabilityUnsupportedError: The model lacks a
-                requested kind, or the provider cannot honor an option.
+                requested kind, a required option is missing, or the
+                provider cannot honor an option.
         """
         tuple_tools: tuple[AIBuiltinTool, ...] = normalize_builtin_tools(builtin_tools)
         if not tuple_tools:
             # Early return: the call offers no built-in tools.
             return ()
+        self._require_builtin_tools_allowed(tuple_tools)
         try:
-            tuple_supported: tuple[AIBuiltinToolKind, ...] = tuple(
-                getattr(self.capabilities, "builtin_tools", ()) or ()
-            )
+            capabilities: Any = self.capabilities
         except Exception:
-            tuple_supported = ()
+            capabilities = None
+        dict_specs: dict[str, AIBuiltinToolSpec] = dict(
+            getattr(capabilities, "builtin_tool_specs", None) or {}
+        )
+        bool_native: bool = bool(
+            getattr(capabilities, "supports_native_builtin_tools", False)
+        )
+        str_client: str = f"{type(self).__name__} model '{self.model_name}'"
         list_missing: list[str] = [
-            tool.kind.value for tool in tuple_tools if tool.kind not in tuple_supported
+            tool.kind
+            for tool in tuple_tools
+            if (not bool_native if tool.native else tool.kind not in dict_specs)
         ]
         if list_missing:
-            str_supported: str = (
-                ", ".join(kind.value for kind in tuple_supported) or "none"
-            )
             raise AiProviderCapabilityUnsupportedError(
-                f"{type(self).__name__} model '{self.model_name}' does not have "
-                f"the built-in tool {', '.join(list_missing)}. Built-in tools "
-                f"this model has: {str_supported}."
+                f"{str_client} does not have the built-in tool "
+                f"{', '.join(list_missing)}. Built-in tools this model has: "
+                f"{', '.join(dict_specs) or 'none'}."
             )
-        tuple_options: tuple[AIBuiltinToolOption, ...] = tuple(
-            getattr(self.capabilities, "builtin_tool_options", ()) or ()
-        )
-        if list_tools and AIBuiltinToolOption.WITH_OWN_TOOLS not in tuple_options:
-            self._refuse_builtin_tool_option(
-                "built-in tools on the same turn as the caller's own tools"
-            )
-        # Loop over the tools for an option the model's provider has no
-        # field for.
+        # Loop over the tools for an option the model cannot serve.
         for builtin_tool in tuple_tools:
-            if (
-                builtin_tool.has_domain_filter
-                and AIBuiltinToolOption.DOMAIN_FILTERS not in tuple_options
-            ):
-                self._refuse_builtin_tool_option(
-                    f"a domain filter on the built-in tool {builtin_tool.kind.value}"
-                )
-            if (
-                builtin_tool.max_uses is not None
-                and AIBuiltinToolOption.MAX_USES not in tuple_options
-            ):
-                self._refuse_builtin_tool_option(
-                    f"max_uses on the built-in tool {builtin_tool.kind.value}"
-                )
+            check_builtin_tool(
+                builtin_tool,
+                None if builtin_tool.native else dict_specs[builtin_tool.kind],
+                str_client=str_client,
+                bool_own_tools=bool(list_tools),
+            )
         # Normal return with the validated tools.
         return tuple_tools
 
-    def _refuse_builtin_tool_option(self, str_what: str) -> NoReturn:
-        """Raises the typed error for a built-in tool option this engine lacks."""
-        raise AiProviderCapabilityUnsupportedError(
-            f"{type(self).__name__} model '{self.model_name}' does not support "
-            f"{str_what}."
-        )
+    def _builtin_tool_policy(self) -> AIBuiltinToolPolicy:
+        """
+        The models.json built-in tool policy (`completions.builtin_tools`),
+        or one that allows every tool when the file sets none.
+        """
+        policy: Any = getattr(self, "_builtin_tool_policy_loaded", None)
+        if isinstance(policy, AIBuiltinToolPolicy):
+            # Early return with the policy this client already read.
+            return policy
+        from ai_api_unified.util.env_settings import EnvSettings
+
+        env_settings: Any = getattr(self, "env", None)
+        if not isinstance(env_settings, EnvSettings):
+            env_settings = EnvSettings()
+        config: Any = env_settings.get_models_config()
+        policy = getattr(config, "builtin_tool_policy", None)
+        if not isinstance(policy, AIBuiltinToolPolicy):
+            policy = AIBuiltinToolPolicy()
+        self._builtin_tool_policy_loaded = policy
+        # Normal return with the policy.
+        return policy
+
+    def _require_builtin_tools_allowed(
+        self, tuple_tools: tuple[AIBuiltinTool, ...]
+    ) -> None:
+        """
+        Raises when models.json denies one of a call's built-in tools.
+
+        Raises:
+            AiBuiltinToolDeniedError: The policy denies a tool.
+        """
+        adapter: Any = self.TOOL_ADAPTER
+        if adapter is None:
+            # Early return: a wrapper; the engine it calls applies the policy.
+            return None
+        policy: AIBuiltinToolPolicy = self._builtin_tool_policy()
+        # Loop over the tools for the first one the policy denies.
+        for builtin_tool in tuple_tools:
+            str_reason: str | None = policy.denial_reason(
+                adapter.STR_ENGINE, builtin_tool.kind
+            )
+            if str_reason is not None:
+                raise AiBuiltinToolDeniedError(
+                    f"The built-in tool {builtin_tool.kind} on "
+                    f"{adapter.STR_ENGINE} is {str_reason} (models.json "
+                    "completions.builtin_tools).",
+                    engine=adapter.STR_ENGINE,
+                    kind=builtin_tool.kind,
+                    reason=str_reason,
+                )
+        # Normal return: every tool is permitted.
+        return None
+
+    def _builtin_tool_capabilities(self, **context: Any) -> dict[str, Any]:
+        """
+        The built-in tool fields of this client's capabilities: what its
+        tool adapter lists for the model, less what models.json denies.
+
+        Args:
+            **context: Passed to the adapter's `specs`.
+
+        Returns:
+            `builtin_tools`, `builtin_tool_specs`, and
+            `supports_native_builtin_tools`, as a capabilities update.
+        """
+        adapter: Any = self.TOOL_ADAPTER
+        if adapter is None:
+            # Early return: no built-in tools.
+            return {
+                "builtin_tools": (),
+                "builtin_tool_specs": {},
+                "supports_native_builtin_tools": False,
+            }
+        policy: AIBuiltinToolPolicy = self._builtin_tool_policy()
+        dict_specs: dict[str, AIBuiltinToolSpec] = {
+            str_kind: spec
+            for str_kind, spec in adapter.specs(self.model_name, **context).items()
+            if policy.is_allowed(adapter.STR_ENGINE, str_kind)
+        }
+        # Normal return with the allowed catalog.
+        return {
+            "builtin_tools": tuple(AIBuiltinToolKind(kind) for kind in dict_specs),
+            "builtin_tool_specs": dict_specs,
+            "supports_native_builtin_tools": bool(adapter.BOOL_NATIVE_TOOLS),
+        }
+
+    def serves_builtin_tools(self, builtin_tools: Any, *, own_tools: bool) -> bool:
+        """
+        True when this client can serve a call's built-in tools as asked:
+        the model has each kind, models.json allows it, and the provider
+        has a field for each option set.
+
+        Args:
+            builtin_tools: The call's built-in tools.
+            own_tools: True when the call also offers the caller's own tools.
+        """
+        try:
+            self._checked_builtin_tools(
+                builtin_tools,
+                (
+                    [AITool(name="t", description="", input_schema={})]
+                    if own_tools
+                    else []
+                ),
+            )
+        except (
+            AiProviderCapabilityUnsupportedError,
+            AiBuiltinToolDeniedError,
+            ValueError,
+        ):
+            # Early return: the client would refuse the call.
+            return False
+        # Normal return: the client can serve it.
+        return True
 
     @staticmethod
     def _builtin_tools_kwargs(builtin_tools: Any) -> dict[str, Any]:
@@ -5976,7 +6129,9 @@ class AIBaseCompletions(AIBase):
         """What a turn's built-in tools did, as one report."""
         # Normal return with the turn's uses and sources.
         return AIBuiltinToolReport(
-            uses=dict(turn.builtin_tool_uses), sources=list(turn.sources)
+            uses=dict(turn.builtin_tool_uses),
+            sources=list(turn.sources),
+            calls=list(turn.builtin_tool_calls),
         )
 
     def _builtin_prompt_messages(
@@ -6019,6 +6174,19 @@ class AIBaseCompletions(AIBase):
         tuple_checked: tuple[AIBuiltinTool, ...] = self._checked_builtin_tools(
             tuple_tools, []
         )
+        dict_specs: dict[str, AIBuiltinToolSpec] = self.capabilities.builtin_tool_specs
+        list_caller_run: list[str] = [
+            tool.kind
+            for tool in tuple_checked
+            if not tool.native
+            and dict_specs[tool.kind].runs_on == AIBuiltinToolRunsOn.CALLER
+        ]
+        if list_caller_run:
+            raise AiProviderCapabilityUnsupportedError(
+                f"The built-in tool {', '.join(list_caller_run)} is run by the "
+                "caller, which a one-shot prompt has no turn for. Use "
+                "send_conversation and answer its tool calls."
+            )
         # The turn is built from the shared prompt parameters. A field only
         # one engine's parameter class has (Gemini's top_p, say) has no
         # place on it, and dropping one the caller set would change the
@@ -6053,24 +6221,37 @@ class AIBaseCompletions(AIBase):
         tools did to send_prompt_with_result when it is the caller.
 
         Raises:
-            RuntimeError: The model declined, or the turn is still paused
-                after the engine's resumes, so its text is not an answer.
+            AiProviderRefusalError: The model declined.
+            AiProviderTurnPausedError: The turn is still paused after the
+                engine's resumes, so its text is not an answer.
         """
-        if turn.finish_reason == AIFinishReason.REFUSAL:
-            raise RuntimeError(
-                f"The provider declined the request for model '{self.model_name}'."
-            )
-        if turn.finish_reason == AIFinishReason.PAUSED:
-            raise RuntimeError(
-                f"Model '{self.model_name}' was still running built-in tools "
-                "when the turn was paused, so it has no answer yet. Use "
-                "send_conversation, which can continue a paused turn."
-            )
+        self._require_answered(turn)
         list_sink: list[AIBuiltinToolReport] | None = BUILTIN_TOOL_REPORT_SINK.get()
         if list_sink is not None:
             list_sink.append(self._builtin_report_of(turn))
         # Normal return with the answer text.
         return self.pii_middleware.process_output(turn.text or "")
+
+    def _require_answered(self, turn: AITurnResult) -> None:
+        """
+        Raises when a prompt's one turn is not an answer.
+
+        Raises:
+            AiProviderRefusalError: The model declined.
+            AiProviderTurnPausedError: The turn is still paused.
+        """
+        if turn.finish_reason == AIFinishReason.REFUSAL:
+            raise AiProviderRefusalError(
+                f"The provider declined the request for model '{self.model_name}'."
+            )
+        if turn.finish_reason == AIFinishReason.PAUSED:
+            raise AiProviderTurnPausedError(
+                f"Model '{self.model_name}' was still running built-in tools "
+                "when the turn was paused, so it has no answer yet. Use "
+                "send_conversation, which can continue a paused turn."
+            )
+        # Normal return: the turn is an answer.
+        return None
 
     def _send_prompt_with_builtin_tools(
         self,
@@ -6186,6 +6367,10 @@ class AIBaseCompletions(AIBase):
                 ):
                     if event.text:
                         yield event.text
+                    if event.turn is not None:
+                        # The last event: a refusal or a turn still paused
+                        # ends the stream with the error, after its text.
+                        self._require_answered(event.turn)
             finally:
                 for var, token in (
                     (THINKING_CALL_OVERRIDE, token_thinking),

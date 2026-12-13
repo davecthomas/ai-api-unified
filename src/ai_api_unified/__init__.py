@@ -21,8 +21,13 @@ except PackageNotFoundError:
 from .conversation_media import media_part
 from .builtin_tools import (
     AIBuiltinTool,
+    AIBuiltinToolCall,
+    AIBuiltinToolFile,
     AIBuiltinToolKind,
-    AIBuiltinToolOption,
+    AIBuiltinToolOptionSpec,
+    AIBuiltinToolPolicy,
+    AIBuiltinToolRunsOn,
+    AIBuiltinToolSpec,
     AISource,
 )
 from .ai_base import (
@@ -111,11 +116,14 @@ from .thinking import (
 from .middleware.cache_store import CacheStore, InMemoryCacheStore, set_cache_store
 from .middleware.middleware_config import ResponseCacheSettingsModel
 from .ai_provider_exceptions import (
+    AiBuiltinToolDeniedError,
     AiGuardrailBlockedError,
     AiModelDeniedError,
     AiModelUnreachableError,
     AiModelRequiredError,
     AiProviderConfigurationValueError,
+    AiProviderRefusalError,
+    AiProviderTurnPausedError,
 )
 from .middleware.guardrails import reset_guardrails, set_guardrail_classifier
 from .middleware.middleware_config import GuardrailsSettingsModel
@@ -202,8 +210,13 @@ __all__: list[str] = [
     "AIEmbeddingsCapabilitiesBase",
     "AIEmbeddingsMultimodalParams",
     "AIBuiltinTool",
+    "AIBuiltinToolCall",
+    "AIBuiltinToolFile",
     "AIBuiltinToolKind",
-    "AIBuiltinToolOption",
+    "AIBuiltinToolOptionSpec",
+    "AIBuiltinToolPolicy",
+    "AIBuiltinToolRunsOn",
+    "AIBuiltinToolSpec",
     "AIFinishReason",
     "AIIncludedMediaParamsBase",
     "AIPromptCacheHint",
@@ -211,11 +224,14 @@ __all__: list[str] = [
     "AIProviderOrgInfoBase",
     "AIProviderOrgInfoCapability",
     "AIPromptResult",
+    "AiBuiltinToolDeniedError",
     "AiGuardrailBlockedError",
     "AiModelDeniedError",
     "AiModelUnreachableError",
     "AiModelRequiredError",
     "AiProviderConfigurationValueError",
+    "AiProviderRefusalError",
+    "AiProviderTurnPausedError",
     "CacheStore",
     "GuardrailsSettingsModel",
     "reset_guardrails",

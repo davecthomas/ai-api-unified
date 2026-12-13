@@ -355,21 +355,68 @@ def _image_capability(messages: Any) -> tuple[str, ...]:
 STR_BUILTIN_TOOL_CAPABILITY_PREFIX: str = "builtin_tool:"
 
 
-def _builtin_tool_capabilities(builtin_tools: Any) -> tuple[str, ...]:
-    """The capabilities a candidate needs to run a call's built-in tools.
-
-    A candidate whose model lacks one of the kinds is skipped, so a failure
-    on the starting model moves to one that has them all.
+class _BuiltinToolsNeed(str):
     """
-    # Normal return with one capability per requested kind.
-    return tuple(
-        f"{STR_BUILTIN_TOOL_CAPABILITY_PREFIX}{kind.value}"
-        for kind in kinds_of(normalize_builtin_tools(builtin_tools))
-    )
+    A call's built-in tools, as a capability a fallback candidate needs.
+
+    Reads as `builtin_tool:<kind>,...` in a log line. A candidate has it
+    when it can serve the tools as the call asks: the model has each kind,
+    models.json allows it, the provider has a field for each option set,
+    and the kinds can share a turn with the caller's own tools when the
+    call offers any.
+    """
+
+    tuple_tools: tuple[Any, ...]
+    bool_own_tools: bool
+
+    def __new__(
+        cls, tuple_tools: tuple[Any, ...], bool_own_tools: bool
+    ) -> "_BuiltinToolsNeed":
+        need: _BuiltinToolsNeed = super().__new__(
+            cls,
+            ",".join(
+                f"{STR_BUILTIN_TOOL_CAPABILITY_PREFIX}{str_kind}"
+                for str_kind in kinds_of(tuple_tools)
+            ),
+        )
+        need.tuple_tools = tuple_tools
+        need.bool_own_tools = bool_own_tools
+        # Normal return with the need.
+        return need
+
+
+def _builtin_tool_capabilities(
+    builtin_tools: Any, bool_own_tools: bool = False
+) -> tuple[str, ...]:
+    """The capability a candidate needs to run a call's built-in tools.
+
+    A candidate that cannot serve them as asked is skipped, so a failure on
+    the starting model moves to one that can.
+
+    Args:
+        builtin_tools: The call's built-in tools.
+        bool_own_tools: True when the call also offers the caller's own
+            tools.
+    """
+    tuple_tools: tuple[Any, ...] = normalize_builtin_tools(builtin_tools)
+    # Normal return with the one need, or nothing when no tool is offered.
+    return (_BuiltinToolsNeed(tuple_tools, bool_own_tools),) if tuple_tools else ()
 
 
 def _has_capability(client: Any, str_capability: str) -> bool:
     """True when a candidate's model has the named capability."""
+    if isinstance(str_capability, _BuiltinToolsNeed):
+        if isinstance(client, AIBaseCompletions):
+            # Early return with whether the client would serve the call.
+            return client.serves_builtin_tools(
+                str_capability.tuple_tools, own_tools=str_capability.bool_own_tools
+            )
+        set_kinds: set[Any] = {
+            getattr(kind, "value", kind)
+            for kind in getattr(client.capabilities, "builtin_tools", ()) or ()
+        }
+        # Early return with whether the model has every kind.
+        return all(tool.kind in set_kinds for tool in str_capability.tuple_tools)
     if str_capability.startswith(STR_BUILTIN_TOOL_CAPABILITY_PREFIX):
         str_kind: str = str_capability[len(STR_BUILTIN_TOOL_CAPABILITY_PREFIX) :]
         # Early return with whether the model has that built-in tool.
@@ -1865,7 +1912,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                 tuple_capabilities=(
                     "supports_tool_use",
                     *_image_capability(messages),
-                    *_builtin_tool_capabilities(builtin_tools),
+                    *_builtin_tool_capabilities(builtin_tools, bool(tools)),
                 ),
                 bool_allow_fallback=bool_allowed,
                 int_start=int_start,
@@ -1911,7 +1958,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     "supports_async",
                     "supports_tool_use",
                     *_image_capability(messages),
-                    *_builtin_tool_capabilities(builtin_tools),
+                    *_builtin_tool_capabilities(builtin_tools, bool(tools)),
                 ),
                 bool_allow_fallback=bool_allowed,
                 int_start=int_start,
@@ -1999,7 +2046,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                 tuple_capabilities=(
                     "supports_tool_use",
                     *_image_capability(messages),
-                    *_builtin_tool_capabilities(builtin_tools),
+                    *_builtin_tool_capabilities(builtin_tools, bool(tools)),
                 ),
                 set_failed_accounts=set_failed_accounts,
                 str_family=str_family,

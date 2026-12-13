@@ -75,12 +75,12 @@ from ..ai_base import (
     resolve_retry_policy,
 )
 from ..builtin_tools import (
-    TUPLE_GOOGLE_PER_PROMPT_MODEL_PREFIXES,
-    AIBuiltinToolKind,
     AIBuiltinToolReport,
     builtin_tools_for_call,
     uses_metadata,
 )
+from .ai_google_gemini_tools import AIToolAdapterGoogleGemini
+from .ai_tool_adapter import AIToolRequest
 from ..thinking import (
     THINKING_TEXT_REQUESTED,
     AIThinkingLevel,
@@ -429,10 +429,18 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         # Normal return with the catalog names.
         return set(list_names)
 
+    # generateContent's tool shapes and its catalog of built-in tools.
+    TOOL_ADAPTER: ClassVar[type[AIToolAdapterGoogleGemini]] = AIToolAdapterGoogleGemini
+
     @property
     def capabilities(self) -> AICompletionsCapabilitiesGoogle:
-        """Return model capabilities for the current model."""
-        return AICompletionsCapabilitiesGoogle.for_model(self.completions_model)
+        """
+        Return model capabilities for the current model, less the built-in
+        tools models.json denies.
+        """
+        return AICompletionsCapabilitiesGoogle.for_model(
+            self.completions_model
+        ).model_copy(update=self._builtin_tool_capabilities())
 
     @property
     def max_context_tokens(self) -> int:
@@ -1422,8 +1430,9 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             bool_has_tool_calls=bool(list_tool_calls),
         )
         str_text: str = "".join(list_text_parts)
-        report: AIBuiltinToolReport = self._gemini_builtin_report(
-            candidates[0] if candidates else None
+        report: AIBuiltinToolReport = AIToolAdapterGoogleGemini.report(
+            candidates[0] if candidates else None,
+            str_model=self.completions_model,
         )
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
@@ -1435,57 +1444,8 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             usage=self._usage_from_gemini(response),
             builtin_tool_uses=report.uses,
             sources=report.sources,
+            builtin_tool_calls=report.calls,
         )
-
-    # url_retrieval_status of a page the URL context tool read.
-    URL_RETRIEVAL_STATUS_SUCCESS: ClassVar[str] = "URL_RETRIEVAL_STATUS_SUCCESS"
-
-    def _gemini_builtin_report(self, candidate: Any) -> AIBuiltinToolReport:
-        """
-        What a turn's built-in tools did, read from the candidate's
-        grounding and URL context metadata.
-
-        The response carries no billed count. Gemini 3 and later bill each
-        search query, so a use is each query in `web_search_queries`; the
-        older models bill each grounded answer, so a grounded answer is one
-        use. A use of web fetch is each page the URL context tool read.
-        Search sources are the grounding chunks, whose URIs can be Google
-        redirect links.
-        """
-
-        def _items(value: Any, name: str) -> list[Any]:
-            # The named list field, or nothing when it is absent or not a list.
-            field: Any = getattr(value, name, None)
-            return list(field) if isinstance(field, (list, tuple)) else []
-
-        report: AIBuiltinToolReport = AIBuiltinToolReport()
-        grounding: Any = getattr(candidate, "grounding_metadata", None)
-        list_queries: list[Any] = _items(grounding, "web_search_queries")
-        list_chunks: list[Any] = _items(grounding, "grounding_chunks")
-        if list_queries:
-            # Queries mark a search: the URL context tool also returns
-            # grounding chunks, with no query.
-            bool_per_prompt: bool = self.completions_model.startswith(
-                TUPLE_GOOGLE_PER_PROMPT_MODEL_PREFIXES
-            )
-            report.add_use(
-                AIBuiltinToolKind.WEB_SEARCH,
-                1 if bool_per_prompt else len(list_queries),
-            )
-        # Loop over the grounding chunks; each web chunk is a cited page.
-        for chunk in list_chunks:
-            web: Any = getattr(chunk, "web", None)
-            report.add_source(getattr(web, "uri", None), getattr(web, "title", None))
-        url_context: Any = getattr(candidate, "url_context_metadata", None)
-        # Loop over the pages the URL context tool tried to read.
-        for url_metadata in _items(url_context, "url_metadata"):
-            status: Any = getattr(url_metadata, "url_retrieval_status", None)
-            str_status: str = str(getattr(status, "name", None) or status or "")
-            if str_status.endswith(self.URL_RETRIEVAL_STATUS_SUCCESS):
-                report.add_use(AIBuiltinToolKind.WEB_FETCH)
-                report.add_source(getattr(url_metadata, "retrieved_url", None))
-        # Normal return with the turn's report.
-        return report
 
     _FROZENSET_CONFIG_KEYS: ClassVar[frozenset[str] | None] = None
     TUPLE_NATIVE_THINKING_OPTION_PATHS: ClassVar[tuple[tuple[str, ...], ...]] = (
@@ -1639,36 +1599,18 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         dict_config_kwargs: dict[str, Any] = {"system_instruction": system_prompt}
         if max_response_tokens is not None:
             dict_config_kwargs["max_output_tokens"] = max_response_tokens
-        if tools:
-            list_declarations: list[Any] = []
-            # Loop over tool definitions so each maps to a function declaration.
-            for ai_tool in tools:
-                list_declarations.append(
-                    genai.types.FunctionDeclaration(
-                        name=ai_tool.name,
-                        description=ai_tool.description,
-                        parameters_json_schema=ai_tool.input_schema,
-                    )
-                )
-            dict_config_kwargs["tools"] = [
-                genai.types.Tool(function_declarations=list_declarations)
-            ]
-        list_builtin_tools: list[Any] = []
-        # Loop over the call's built-in tools so each maps to Gemini's own.
-        for builtin_tool in builtin_tools_for_call():
-            if builtin_tool.kind == AIBuiltinToolKind.WEB_SEARCH:
-                list_builtin_tools.append(
-                    genai.types.Tool(google_search=genai.types.GoogleSearch())
-                )
-            elif builtin_tool.kind == AIBuiltinToolKind.WEB_FETCH:
-                list_builtin_tools.append(
-                    genai.types.Tool(url_context=genai.types.UrlContext())
-                )
-        if list_builtin_tools:
-            dict_config_kwargs["tools"] = [
-                *dict_config_kwargs.get("tools", []),
-                *list_builtin_tools,
-            ]
+        tool_request: AIToolRequest = AIToolAdapterGoogleGemini.builtin_request(
+            builtin_tools_for_call(), self.completions_model
+        )
+        list_provider_tools: list[Any] = [
+            *AIToolAdapterGoogleGemini.caller_tools(tools),
+            *tool_request.tools,
+        ]
+        if list_provider_tools:
+            dict_config_kwargs["tools"] = list_provider_tools
+        # What the built-in tools need beside their definitions (a location
+        # for Maps, in tool_config).
+        dict_config_kwargs.update(tool_request.request_fields)
         if tool_choice is not None:
             dict_config_kwargs["tool_config"] = genai.types.ToolConfig(
                 function_calling_config=genai.types.FunctionCallingConfig(

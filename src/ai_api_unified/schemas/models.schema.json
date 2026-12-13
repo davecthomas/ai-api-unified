@@ -197,6 +197,28 @@
       "title": "AIAzureSpeechProviderSettings",
       "type": "object"
     },
+    "AIBuiltinToolPolicy": {
+      "additionalProperties": false,
+      "description": "Which built-in tools completions calls may offer: the\n`completions.builtin_tools` section of models.json.\n\nEntries are `engine:kind` globs (`claude:web_search`,\n`openai-responses:code_*`, `bedrock:*`). An entry with no colon names a\nkind on every engine: `web_search` means `*:web_search`, and `*` means\nevery tool. Deny wins over allow, and an empty allow list allows every\ntool, as for the model lists. `\"deny\": [\"*\"]` allows none.\n\nThe engines are claude, openai-responses, google-gemini, and bedrock.\nA native tool is matched by its provider name.\n\nAttributes:\n    allow: Tools calls may offer; empty means all.\n    deny: Tools calls may never offer; wins over allow.",
+      "properties": {
+        "allow": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allow",
+          "type": "array"
+        },
+        "deny": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Deny",
+          "type": "array"
+        }
+      },
+      "title": "AIBuiltinToolPolicy",
+      "type": "object"
+    },
     "AIClassifierSelection": {
       "description": "The `classifier` section; also the router's classifier.",
       "properties": {
@@ -400,6 +422,17 @@
             }
           ],
           "default": null
+        },
+        "builtin_tools": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AIBuiltinToolPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "AICompletionsSelection",
@@ -415,6 +448,7 @@
               "async",
               "batch",
               "data_residency_constraint",
+              "native_builtin_tools",
               "prompt_cache_hint",
               "streaming",
               "structured_output",

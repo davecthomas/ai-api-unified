@@ -39,6 +39,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .builtin_tools import AIBuiltinToolPolicy
 from .completions.ai_fallback_cooldown import AIFallbackCooldownPolicy
 from .routing.config_checks import AIConfigRequirements
 from .thinking import parse_thinking_level
@@ -155,6 +156,10 @@ class AICompletionsSelection(BaseModel):
     # What every route must offer, checked at build:
     # {"capabilities": [...], "second_provider": true, "mode": "warn"}.
     require: AIConfigRequirements | None = None
+    # Which built-in tools (web search, code execution, ...) calls may
+    # offer: {"allow": [...], "deny": [...]} of `engine:kind` globs. Deny
+    # wins; no list allows every tool; {"deny": ["*"]} allows none.
+    builtin_tools: AIBuiltinToolPolicy | None = None
 
     @field_validator("thinking", mode="before")
     @classmethod
@@ -513,6 +518,15 @@ class AIModelsConfig(BaseModel):
         """The allow/deny policy."""
         # Normal return with the policy model.
         return AIModelPolicy(allow=self.allow, deny=self.deny)
+
+    @property
+    def builtin_tool_policy(self) -> AIBuiltinToolPolicy:
+        """The built-in tool allow/deny policy; open when the file sets none."""
+        policy: AIBuiltinToolPolicy | None = (
+            self.completions.builtin_tools if self.completions is not None else None
+        )
+        # Normal return with the file's policy, or one that allows every tool.
+        return policy if policy is not None else AIBuiltinToolPolicy()
 
     def setting(self, str_key: str) -> str | None:
         """

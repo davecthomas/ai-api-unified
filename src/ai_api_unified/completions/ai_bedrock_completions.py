@@ -27,9 +27,9 @@ from ..thinking import (
     nova_thinking_capabilities,
     nova_thinking_request_fields,
 )
+from .ai_bedrock_tools import SERVER_TOOL_USE_TYPE, AIToolAdapterBedrock
+from .ai_tool_adapter import AIToolRequest
 from ..builtin_tools import (
-    AIBuiltinToolKind,
-    AIBuiltinToolOption,
     AIBuiltinToolReport,
     builtin_tools_for_call,
     uses_metadata,
@@ -248,12 +248,6 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         bool_prompt_cache: bool = any(
             marker in normalized_name for marker in cls.TUPLE_PROMPT_CACHE_MODEL_MARKERS
         )
-        bool_web_grounding: bool = normalized_name.startswith(
-            cls.STR_US_INFERENCE_PROFILE_PREFIX
-        ) and any(
-            marker in normalized_name
-            for marker in cls.TUPLE_WEB_GROUNDING_MODEL_MARKERS
-        )
         list_data_types: list[SupportedDataType] = (
             [SupportedDataType.TEXT]
             if bool_open_weight
@@ -283,14 +277,12 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
             supports_async=True,
             supports_token_counting=not bool_open_weight,
             supports_tool_use=bool_supports_tool_use,
-            builtin_tools=(
-                (AIBuiltinToolKind.WEB_SEARCH,) if bool_web_grounding else ()
-            ),
-            # The system tool takes no use limit and no domain filter; it
-            # does run beside the caller's own tools.
-            builtin_tool_options=(
-                (AIBuiltinToolOption.WITH_OWN_TOOLS,) if bool_web_grounding else ()
-            ),
+            # Converse's system tools; see ai_bedrock_tools.py. A native
+            # tool needs a model that takes tools at all.
+            **{
+                **AIToolAdapterBedrock.capability_fields(normalized_name),
+                "supports_native_builtin_tools": bool_supports_tool_use,
+            },
             supports_structured_output=bool_supports_structured_output,
             # AWS documents implicit caching for Nova, Ergo, and the Claude models
             # that support prompt caching, which is the same set that accepts
@@ -439,13 +431,27 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             "zai.glm-4.7-flash",
         ]
 
+    # Converse's tool shapes and its catalog of built-in tools.
+    TOOL_ADAPTER: ClassVar[type[AIToolAdapterBedrock]] = AIToolAdapterBedrock
+
     @property
     def capabilities(self) -> AICompletionsCapabilitiesBedrock:
-        """Return model capabilities for the current Bedrock model."""
-        return AICompletionsCapabilitiesBedrock.for_model(
-            self.completions_model,
-            context_window_length=self.max_context_tokens,
+        """
+        Return model capabilities for the current Bedrock model, less the
+        built-in tools models.json denies.
+        """
+        capabilities: AICompletionsCapabilitiesBedrock = (
+            AICompletionsCapabilitiesBedrock.for_model(
+                self.completions_model,
+                context_window_length=self.max_context_tokens,
+            )
         )
+        dict_builtin: dict[str, Any] = self._builtin_tool_capabilities()
+        dict_builtin["supports_native_builtin_tools"] = (
+            capabilities.supports_native_builtin_tools
+        )
+        # Normal return with the policy applied.
+        return capabilities.model_copy(update=dict_builtin)
 
     @staticmethod
     def _join_converse_text(list_content: list[dict[str, Any]] | None) -> str | None:
@@ -1907,27 +1913,21 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
     def _build_converse_tool_config(
         tools: list[AITool],
         tool_choice: str | None,
+        list_builtin_tools: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """
         Maps provider-neutral tools onto the Converse toolConfig shape.
+
+        Args:
+            tools: The caller's own tools.
+            tool_choice: The forced tool choice, or None.
+            list_builtin_tools: The call's built-in tools as Converse
+                system tool entries, from the tool adapter.
         """
-        list_provider_tools: list[dict[str, Any]] = []
-        # Loop over tool definitions so each maps to a Converse toolSpec.
-        for ai_tool in tools:
-            dict_tool_spec: dict[str, Any] = {
-                "name": ai_tool.name,
-                "description": ai_tool.description,
-                "inputSchema": {"json": ai_tool.input_schema},
-            }
-            if ai_tool.strict:
-                dict_tool_spec["strict"] = True
-            list_provider_tools.append({"toolSpec": dict_tool_spec})
-        # Loop over the call's built-in tools; web search is the only kind,
-        # and Converse names it as a system tool.
-        for _builtin_tool in builtin_tools_for_call():
-            list_provider_tools.append(
-                {"systemTool": {"name": AiBedrockCompletions.NOVA_GROUNDING_TOOL}}
-            )
+        list_provider_tools: list[dict[str, Any]] = [
+            *AIToolAdapterBedrock.caller_tools(tools),
+            *(list_builtin_tools or []),
+        ]
         dict_tool_config: dict[str, Any] = {"tools": list_provider_tools}
         if tool_choice == AI_TOOL_CHOICE_ANY:
             dict_tool_config["toolChoice"] = {"any": {}}
@@ -2094,7 +2094,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                     list_thinking_parts.append(str_reasoning)
             elif "toolUse" in dict_block:
                 dict_tool_use: dict[str, Any] = dict_block.get("toolUse") or {}
-                if dict_tool_use.get("type") == self.SERVER_TOOL_USE_TYPE:
+                if dict_tool_use.get("type") == SERVER_TOOL_USE_TYPE:
                     # A system tool AWS ran (web search); its result is the
                     # next block, and the caller has nothing to run.
                     continue
@@ -2111,7 +2111,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             self.DICT_FINISH_REASON_MAP,
         )
         str_text: str = "".join(list_text_parts)
-        report: AIBuiltinToolReport = self._converse_builtin_report(list_content)
+        report: AIBuiltinToolReport = AIToolAdapterBedrock.report(list_content)
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
@@ -2122,52 +2122,8 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             usage=self._usage_from_converse(dict_response),
             builtin_tool_uses=report.uses,
             sources=report.sources,
+            builtin_tool_calls=report.calls,
         )
-
-    # Amazon's web search system tool on Converse, and the block types that
-    # mark a tool AWS ran and its result.
-    NOVA_GROUNDING_TOOL: ClassVar[str] = "nova_grounding"
-    SERVER_TOOL_USE_TYPE: ClassVar[str] = "server_tool_use"
-    NOVA_GROUNDING_RESULT_TYPE: ClassVar[str] = "nova_grounding_result"
-
-    @classmethod
-    def _converse_builtin_report(
-        cls, list_content: list[dict[str, Any]]
-    ) -> AIBuiltinToolReport:
-        """
-        What a turn's web search did, read from its Converse content blocks:
-        a use for each search result that succeeded, and a source for each
-        page a `citationsContent` block cites.
-        """
-        report: AIBuiltinToolReport = AIBuiltinToolReport()
-        # Loop over the blocks, counting searches and collecting citations.
-        for dict_block in list_content:
-            dict_result: Any = dict_block.get("toolResult")
-            if (
-                isinstance(dict_result, dict)
-                and dict_result.get("type") == cls.NOVA_GROUNDING_RESULT_TYPE
-                and dict_result.get("status") in (None, "success")
-            ):
-                report.add_use(AIBuiltinToolKind.WEB_SEARCH)
-            dict_citations: Any = dict_block.get("citationsContent")
-            if not isinstance(dict_citations, dict):
-                continue
-            # Loop over the block's citations; each names a web page.
-            for dict_citation in dict_citations.get("citations") or []:
-                dict_location: Any = (
-                    dict_citation.get("location")
-                    if isinstance(dict_citation, dict)
-                    else None
-                )
-                dict_web: Any = (
-                    dict_location.get("web")
-                    if isinstance(dict_location, dict)
-                    else None
-                )
-                if isinstance(dict_web, dict):
-                    report.add_source(dict_web.get("url"), dict_citation.get("title"))
-        # Normal return with the turn's report.
-        return report
 
     def _observed_converse_turn_result(
         self, dict_response: dict[str, Any]
@@ -2257,10 +2213,20 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 "maxTokens": max_response_tokens or self._default_max_tokens(1024)
             },
         }
-        if tools or builtin_tools_for_call():
+        tool_request: AIToolRequest = AIToolAdapterBedrock.builtin_request(
+            builtin_tools_for_call(), self.completions_model
+        )
+        if tools or tool_request.tools:
             dict_request_kwargs["toolConfig"] = self._build_converse_tool_config(
-                tools, tool_choice
+                tools, tool_choice, tool_request.tools
             )
+        # Loop over the request fields a native tool needs, merging each
+        # into what the request already holds under that name.
+        for str_field, dict_value in tool_request.request_fields.items():
+            dict_request_kwargs[str_field] = {
+                **(dict_request_kwargs.get(str_field) or {}),
+                **dict_value,
+            }
         dict_request_kwargs.update(
             self._thinking_converse_kwargs(
                 max_tokens=int(dict_request_kwargs["inferenceConfig"]["maxTokens"]),

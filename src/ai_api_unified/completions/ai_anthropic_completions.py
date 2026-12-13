@@ -58,13 +58,13 @@ from ..ai_base import (
     SupportedDataType,
 )
 from ..builtin_tools import (
-    AIBuiltinTool,
-    AIBuiltinToolKind,
-    AIBuiltinToolOption,
     AIBuiltinToolReport,
     builtin_tools_for_call,
+    kinds_of,
     uses_metadata,
 )
+from .ai_anthropic_tools import AIToolAdapterAnthropic
+from .ai_tool_adapter import AIToolRequest
 from ..thinking import (
     CLAUDE_CLASS_ALWAYS_ON,
     THINKING_REASON_FORCED_TOOL_CHOICE,
@@ -77,12 +77,14 @@ from ..thinking import (
 )
 from ..ai_provider_exceptions import (
     AiFallbackReason,
+    AiProviderRefusalError,
     AiProviderRequestError,
     classify_fallback_reason_by_status,
     classify_transport_fallback_reason,
 )
 from ..util.claude_output_schema import build_claude_output_schema
 from ..util.sdk_http import TUPLE_HTTP_TIMEOUT_ERRORS, TUPLE_HTTP_TRANSPORT_ERRORS
+from ..middleware.request_cost import resumed_turn_scope
 from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
@@ -152,16 +154,9 @@ class AICompletionsCapabilitiesAnthropic(AICompletionsCapabilitiesBase):
             supports_token_counting=True,
             supports_batch=True,
             supports_tool_use=True,
-            # Web search and web fetch are available on every model.
-            builtin_tools=(
-                AIBuiltinToolKind.WEB_SEARCH,
-                AIBuiltinToolKind.WEB_FETCH,
-            ),
-            builtin_tool_options=(
-                AIBuiltinToolOption.MAX_USES,
-                AIBuiltinToolOption.DOMAIN_FILTERS,
-                AIBuiltinToolOption.WITH_OWN_TOOLS,
-            ),
+            # The built-in tools of the Messages API; see
+            # ai_anthropic_tools.py.
+            **AIToolAdapterAnthropic.capability_fields(normalized_name),
             supports_structured_output=True,
             supports_async=True,
             supports_prompt_cache_hint=True,
@@ -285,20 +280,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     FROZENSET_CUT_OFF_STOP_REASONS: ClassVar[frozenset[str]] = frozenset(
         {"max_tokens", "model_context_window_exceeded"}
     )
-    # Built-in tools, as (Messages tool type, tool name). The basic versions:
-    # every model that has the tool accepts them, on Anthropic's API, and
-    # they need no code execution container. Later versions add dynamic
-    # filtering, which runs code and is not ZDR-eligible.
-    DICT_BUILTIN_TOOL_TYPES: ClassVar[dict[AIBuiltinToolKind, tuple[str, str]]] = {
-        AIBuiltinToolKind.WEB_SEARCH: ("web_search_20250305", "web_search"),
-        AIBuiltinToolKind.WEB_FETCH: ("web_fetch_20250910", "web_fetch"),
-    }
-    # Result block type of each built-in tool, and the content type that
-    # marks a use that ran (an error result has another).
-    DICT_BUILTIN_RESULT_BLOCKS: ClassVar[dict[str, AIBuiltinToolKind]] = {
-        "web_search_tool_result": AIBuiltinToolKind.WEB_SEARCH,
-        "web_fetch_tool_result": AIBuiltinToolKind.WEB_FETCH,
-    }
+    # The Messages API's tool shapes and its catalog of built-in tools.
+    TOOL_ADAPTER: ClassVar[type[AIToolAdapterAnthropic]] = AIToolAdapterAnthropic
     # Most times one turn is resumed after the API pauses it (pause_turn).
     INT_MAX_PAUSE_RESUMES: ClassVar[int] = 5
 
@@ -325,13 +308,19 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         if not self._targets_anthropic_api():
             # A gateway or proxy may reject cache_control fields it does not
             # know, so the hint is off for any host but Anthropic's own. The
-            # built-in tools run on Anthropic's servers, so they are too.
+            # built-in tools are Anthropic's API's, so they are too.
             self._capabilities = self._capabilities.model_copy(
                 update={
                     "supports_prompt_cache_hint": False,
                     "builtin_tools": (),
-                    "builtin_tool_options": (),
+                    "builtin_tool_specs": {},
+                    "supports_native_builtin_tools": False,
                 }
+            )
+        else:
+            # Less the built-in tools models.json denies.
+            self._capabilities = self._capabilities.model_copy(
+                update=self._builtin_tool_capabilities()
             )
 
     def _targets_anthropic_api(self) -> bool:
@@ -969,90 +958,40 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         """
         Maps provider-neutral AITool definitions onto Messages API tool dicts.
         """
-        list_provider_tools: list[dict[str, Any]] = []
-        # Loop over tool definitions so each maps to the Messages tool shape.
-        for ai_tool in list_tools:
-            dict_tool: dict[str, Any] = {
-                "name": ai_tool.name,
-                "description": ai_tool.description,
-                "input_schema": ai_tool.input_schema,
-            }
-            if ai_tool.strict:
-                dict_tool["strict"] = True
-            list_provider_tools.append(dict_tool)
         # Normal return with the Messages-shaped tool list.
-        return list_provider_tools
+        return AIToolAdapterAnthropic.caller_tools(list_tools)
 
-    @classmethod
-    def _build_provider_builtin_tools(
-        cls, tuple_tools: tuple[AIBuiltinTool, ...]
-    ) -> list[dict[str, Any]]:
+    @staticmethod
+    def _apply_tool_request(
+        dict_request_kwargs: dict[str, Any], request: AIToolRequest
+    ) -> None:
         """
-        Maps built-in tools onto the Messages API's server tool definitions.
+        Adds what a call's built-in tools need beside their definitions: a
+        request field the SDK method has no parameter for goes in
+        `extra_body`, and beta flags join the `anthropic-beta` header.
         """
-        list_provider_tools: list[dict[str, Any]] = []
-        # Loop over the call's built-in tools so each maps to its server tool.
-        for builtin_tool in tuple_tools:
-            str_type, str_name = cls.DICT_BUILTIN_TOOL_TYPES[builtin_tool.kind]
-            dict_tool: dict[str, Any] = {"type": str_type, "name": str_name}
-            if builtin_tool.max_uses is not None:
-                dict_tool["max_uses"] = builtin_tool.max_uses
-            if builtin_tool.allowed_domains:
-                dict_tool["allowed_domains"] = list(builtin_tool.allowed_domains)
-            if builtin_tool.blocked_domains:
-                dict_tool["blocked_domains"] = list(builtin_tool.blocked_domains)
-            list_provider_tools.append(dict_tool)
-        # Normal return with the server tool definitions.
-        return list_provider_tools
-
-    @classmethod
-    def _builtin_report(
-        cls, list_raw_blocks: list[dict[str, Any]]
-    ) -> AIBuiltinToolReport:
-        """
-        What a turn's built-in tools did, read from its content blocks.
-
-        A use is counted from its result block, and only when it ran: a
-        result that carries an error (the search limit was reached, the page
-        could not be fetched) is not a use and is not billed. Sources are
-        the pages the text cites, then the pages web fetch read.
-        """
-        report: AIBuiltinToolReport = AIBuiltinToolReport()
-        list_fetched: list[tuple[Any, Any]] = []
-        # Loop over the blocks, counting uses and collecting citations.
-        for dict_block in list_raw_blocks:
-            if not isinstance(dict_block, dict):
-                continue
-            str_type: str = str(dict_block.get("type") or "")
-            kind: AIBuiltinToolKind | None = cls.DICT_BUILTIN_RESULT_BLOCKS.get(
-                str_type
+        if request.request_fields:
+            dict_request_kwargs["extra_body"] = {
+                **(dict_request_kwargs.get("extra_body") or {}),
+                **request.request_fields,
+            }
+        if request.betas:
+            dict_headers: dict[str, Any] = dict(
+                dict_request_kwargs.get("extra_headers") or {}
             )
-            content: Any = dict_block.get("content")
-            if kind == AIBuiltinToolKind.WEB_SEARCH and isinstance(content, list):
-                report.add_use(kind)
-            elif (
-                kind == AIBuiltinToolKind.WEB_FETCH
-                and isinstance(content, dict)
-                and content.get("type") == "web_fetch_result"
-            ):
-                report.add_use(kind)
-                document: Any = content.get("content")
-                list_fetched.append(
-                    (
-                        content.get("url"),
-                        document.get("title") if isinstance(document, dict) else None,
-                    )
-                )
-            elif str_type == "text":
-                # Loop over the text's citations; each names a page.
-                for citation in dict_block.get("citations") or []:
-                    if isinstance(citation, dict):
-                        report.add_source(citation.get("url"), citation.get("title"))
-        # Loop over the fetched pages, after the cited ones.
-        for url, title in list_fetched:
-            report.add_source(url, title)
-        # Normal return with the turn's report.
-        return report
+            list_betas: list[str] = [
+                str_beta.strip()
+                for str_beta in str(dict_headers.get("anthropic-beta") or "").split(",")
+                if str_beta.strip()
+            ]
+            # Loop over the tools' flags, adding each the caller did not set.
+            for str_beta in request.betas:
+                if str_beta not in list_betas:
+                    list_betas.append(str_beta)
+            dict_headers["anthropic-beta"] = ",".join(list_betas)
+            dict_request_kwargs["extra_headers"] = dict_headers
+        # Normal return after adding the fields.
+        return None
 
     def _usage_from_tuple(
         self,
@@ -1090,6 +1029,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         list_thinking_parts: list[str] = []
         list_tool_calls: list[AIToolCall] = []
         list_raw_blocks: list[dict[str, Any]] = []
+        # A tool call for a built-in tool the caller runs is marked with its
+        # kind, when the call offered that kind.
+        set_offered_kinds: set[str] = set(kinds_of(builtin_tools_for_call()))
         # Loop over response blocks so text, tool calls, and raw replay content align.
         for block in getattr(response, "content", None) or []:
             list_raw_blocks.append(self._serialize_content_block(block))
@@ -1101,11 +1043,20 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 if isinstance(str_thinking, str) and str_thinking:
                     list_thinking_parts.append(str_thinking)
             elif str_block_type == "tool_use":
+                str_tool_name: str = str(getattr(block, "name", "") or "")
+                str_builtin_kind: str | None = (
+                    AIToolAdapterAnthropic.builtin_kind_of_call(str_tool_name)
+                )
                 list_tool_calls.append(
                     AIToolCall(
                         id=str(getattr(block, "id", "") or ""),
-                        name=str(getattr(block, "name", "") or ""),
+                        name=str_tool_name,
                         input=dict(getattr(block, "input", None) or {}),
+                        builtin_tool=(
+                            str_builtin_kind
+                            if str_builtin_kind in set_offered_kinds
+                            else None
+                        ),
                     )
                 )
         str_stop_reason: str | None = getattr(response, "stop_reason", None)
@@ -1115,7 +1066,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         )
         str_text: str = "".join(list_text_parts)
         str_thinking_text: str = "\n\n".join(list_thinking_parts)
-        report: AIBuiltinToolReport = self._builtin_report(list_raw_blocks)
+        report: AIBuiltinToolReport = AIToolAdapterAnthropic.report(list_raw_blocks)
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
@@ -1129,6 +1080,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             ),
             builtin_tool_uses=report.uses,
             sources=report.sources,
+            builtin_tool_calls=report.calls,
         )
 
     @staticmethod
@@ -1179,7 +1131,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             list_tool_calls.extend(turn.tool_calls)
             report.merge(
                 AIBuiltinToolReport(
-                    uses=dict(turn.builtin_tool_uses), sources=list(turn.sources)
+                    uses=dict(turn.builtin_tool_uses),
+                    sources=list(turn.sources),
+                    calls=list(turn.builtin_tool_calls),
                 )
             )
             # Loop over the usage counts the turn reported.
@@ -1200,6 +1154,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 "usage": AITokenUsage(**dict_usage),
                 "builtin_tool_uses": report.uses,
                 "sources": report.sources,
+                "builtin_tool_calls": report.calls,
             }
         )
 
@@ -1298,7 +1253,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 # Safety classifiers return HTTP 200 with an empty or partial
                 # body; surfacing that as a successful completion would be
                 # indistinguishable from a real answer.
-                raise RuntimeError(
+                raise AiProviderRefusalError(
                     f"Anthropic declined the request for model "
                     f"'{self.completions_model}' (stop_reason=refusal)."
                 )
@@ -1424,7 +1379,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             )
             str_finish_reason: str = str(getattr(response, "stop_reason", "") or "")
             if str_finish_reason == self.STOP_REASON_REFUSAL:
-                raise RuntimeError(
+                raise AiProviderRefusalError(
                     f"Anthropic declined the request for model "
                     f"'{self.completions_model}' (stop_reason=refusal)."
                 )
@@ -1585,9 +1540,12 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             dict_request_kwargs["cache_control"] = self._build_cache_control(
                 prompt_cache
             )
+        tool_request: AIToolRequest = AIToolAdapterAnthropic.builtin_request(
+            builtin_tools_for_call(), self.completions_model
+        )
         list_provider_tools: list[dict[str, Any]] = [
             *self._build_provider_tools(tools),
-            *self._build_provider_builtin_tools(builtin_tools_for_call()),
+            *tool_request.tools,
         ]
         if list_provider_tools:
             dict_request_kwargs["tools"] = list_provider_tools
@@ -1614,6 +1572,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # provider_options merge last so callers can extend the raw request;
         # unknown keys are the provider's to accept or reject.
         dict_request_kwargs.update(dict_merge_options)
+        self._apply_tool_request(dict_request_kwargs, tool_request)
         self._apply_call_options(dict_request_kwargs)
         # Normal return with the Messages-shaped conversation request.
         return dict_request_kwargs
@@ -1778,28 +1737,38 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             # Normal return with the observed conversation turn.
             return self._observed_turn_result(response)
 
-        list_turns: list[AITurnResult] = []
-        # Loop: the request, then one more each time the API pauses the turn
-        # (a long built-in tool run). Each is metered as its own call.
-        while True:
-            observed_result: AiApiObservedCompletionsResultModel[AITurnResult] = (
-                self._execute_provider_call_with_observability(
-                    capability=self.CLIENT_TYPE_COMPLETIONS,
-                    operation="send_conversation",
-                    dict_input_metadata=dict_input_metadata,
-                    callable_execute=_execute_turn,
-                    callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
-                        observed_result=result,
-                        provider_elapsed_ms=provider_elapsed_ms,
-                    ),
-                    legacy_caller_id=self.user,
+        def _run_turns() -> list[AITurnResult]:
+            list_parts: list[AITurnResult] = []
+            # Loop: the request, then one more each time the API pauses the
+            # turn (a long built-in tool run). Each is metered as its own call.
+            while True:
+                observed_result: AiApiObservedCompletionsResultModel[AITurnResult] = (
+                    self._execute_provider_call_with_observability(
+                        capability=self.CLIENT_TYPE_COMPLETIONS,
+                        operation="send_conversation",
+                        dict_input_metadata=dict_input_metadata,
+                        callable_execute=_execute_turn,
+                        callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
+                            observed_result=result,
+                            provider_elapsed_ms=provider_elapsed_ms,
+                        ),
+                        legacy_caller_id=self.user,
+                    )
                 )
-            )
-            list_turns.append(observed_result.return_value)
-            if not self._should_resume(list_turns):
-                break
-            dict_state["request"] = self._resume_request_kwargs(
-                dict_state["request"], list_turns[-1]
+                list_parts.append(observed_result.return_value)
+                if not self._should_resume(list_parts):
+                    break
+                dict_state["request"] = self._resume_request_kwargs(
+                    dict_state["request"], list_parts[-1]
+                )
+            # Normal return with the turn's parts, in order.
+            return list_parts
+
+        # One request and one answer, however many times the API pauses it:
+        # the calls share a cost report and a turn id.
+        with resumed_turn_scope():
+            list_turns: list[AITurnResult] = self._with_request_cost_scope(
+                "send_conversation", _run_turns
             )
         turn_result: AITurnResult = self._merge_resumed_turns(list_turns)
         # Refused after metering, so the tokens are still counted.
@@ -1861,28 +1830,38 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             # Normal return with the observed conversation turn.
             return self._observed_turn_result(response)
 
-        list_turns: list[AITurnResult] = []
-        # Loop: the request, then one more each time the API pauses the turn
-        # (a long built-in tool run). Each is metered as its own call.
-        while True:
-            observed_result: AiApiObservedCompletionsResultModel[AITurnResult] = (
-                await self._execute_provider_acall_with_observability(
-                    capability=self.CLIENT_TYPE_COMPLETIONS,
-                    operation="asend_conversation",
-                    dict_input_metadata=dict_input_metadata,
-                    callable_execute=_execute_turn,
-                    callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
-                        observed_result=result,
-                        provider_elapsed_ms=provider_elapsed_ms,
-                    ),
-                    legacy_caller_id=self.user,
+        async def _run_turns() -> list[AITurnResult]:
+            list_parts: list[AITurnResult] = []
+            # Loop: the request, then one more each time the API pauses the
+            # turn (a long built-in tool run). Each is metered as its own call.
+            while True:
+                observed_result: AiApiObservedCompletionsResultModel[AITurnResult] = (
+                    await self._execute_provider_acall_with_observability(
+                        capability=self.CLIENT_TYPE_COMPLETIONS,
+                        operation="asend_conversation",
+                        dict_input_metadata=dict_input_metadata,
+                        callable_execute=_execute_turn,
+                        callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
+                            observed_result=result,
+                            provider_elapsed_ms=provider_elapsed_ms,
+                        ),
+                        legacy_caller_id=self.user,
+                    )
                 )
-            )
-            list_turns.append(observed_result.return_value)
-            if not self._should_resume(list_turns):
-                break
-            dict_state["request"] = self._resume_request_kwargs(
-                dict_state["request"], list_turns[-1]
+                list_parts.append(observed_result.return_value)
+                if not self._should_resume(list_parts):
+                    break
+                dict_state["request"] = self._resume_request_kwargs(
+                    dict_state["request"], list_parts[-1]
+                )
+            # Normal return with the turn's parts, in order.
+            return list_parts
+
+        # One request and one answer, however many times the API pauses it:
+        # the calls share a cost report and a turn id.
+        with resumed_turn_scope():
+            list_turns: list[AITurnResult] = await self._awith_request_cost_scope(
+                "asend_conversation", _run_turns
             )
         turn_result: AITurnResult = self._merge_resumed_turns(list_turns)
         # Refused after metering, so the tokens are still counted.
@@ -2035,8 +2014,16 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             # The turn comes last, once the calls above have been metered.
             yield AIConversationStreamEvent(turn=self._merge_resumed_turns(list_turns))
 
+        def _one_answer() -> Iterator[AIConversationStreamEvent]:
+            # One request and one answer, however many times the API pauses
+            # it: the calls share a cost report and a turn id.
+            with resumed_turn_scope():
+                yield from self._stream_with_request_cost_scope(
+                    "send_conversation_streaming", _events
+                )
+
         # Normal return with the event stream.
-        return _events()
+        return _one_answer()
 
     def _neutral_media_content(self, list_parts: list[Any]) -> Any:
         """
@@ -2610,7 +2597,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 raise
             str_stop_reason: str = str(getattr(response, "stop_reason", "") or "")
             if str_stop_reason == self.STOP_REASON_REFUSAL:
-                raise RuntimeError(
+                raise AiProviderRefusalError(
                     f"Anthropic declined the request for model "
                     f"'{self.completions_model}' (stop_reason=refusal)."
                 )
