@@ -1275,7 +1275,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         )
         dict_converse_input: dict[str, Any] = {
             "messages": [{"role": "user", "content": user_content}],
-            "system": [{"text": system_prompt}],
+            "system": self._build_converse_system(system_prompt, None),
         }
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
             self._build_completions_observability_input_metadata(
@@ -1519,18 +1519,19 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             dict_merge_options: Optional caller provider_options to inspect.
 
         Returns:
-            Converse SystemContentBlock list.
+            Converse SystemContentBlock list, empty for a blank prompt.
         """
+        if not system_prompt.strip():
+            # Early return because Converse refuses an empty text block.
+            return []
         list_system: list[dict[str, Any]] = [{"text": system_prompt}]
         if (
             prompt_cache is None
-            or not system_prompt.strip()
             or not self.capabilities.supports_prompt_cache_hint
             or self._has_cache_points(messages, dict_merge_options)
         ):
-            # Early return because caching was not requested, there is no
-            # prefix to cache, the model does not accept checkpoints, or the
-            # caller placed its own.
+            # Early return because caching was not requested, the model does
+            # not accept checkpoints, or the caller placed its own.
             return list_system
         bool_cache_point, bool_ttl = self._converse_cache_point_support()
         if not bool_cache_point:

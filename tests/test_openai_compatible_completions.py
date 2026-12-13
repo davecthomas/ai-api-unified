@@ -395,6 +395,7 @@ DICT_REVIEWED_OPENAI_METHODS: dict[str, str] = {
     "_build_prompt_cache_kwargs": "shared",
     # OpenAI-protocol error codes; compatible servers speak the same shape.
     "_classify_fallback_reason": "shared",
+    "_fallback_reason_by_code": "shared",
     "_is_worth_retrying": "shared",
     # False for any vendor base URL, which is the right answer there too.
     "_targets_openai_api": "shared",
@@ -418,8 +419,14 @@ DICT_REVIEWED_OPENAI_METHODS: dict[str, str] = {
     "_observed_chat_structured_result": "shared",
     "_observed_chat_turn_result": "shared",
     "_raise_request_error": "shared",
+    # A compatible server's stream fails the same ways, and some send the
+    # HTTP status as the error code.
+    "_raise_stream_error": "shared",
+    "_stream_failure": "shared",
+    "_opened_stream": "shared",
     "_sdk_option_method": "shared",
     "_send_conversation_provider": "shared",
+    "_send_conversation_streaming_provider": "shared",
     "_send_prompt_streaming_provider": "shared",
     "_send_structured_output_provider": "shared",
     "_serialize_chat_assistant_message": "shared",

@@ -243,8 +243,14 @@ def _before_request(_: Any) -> None:
 def _after_response(response: Any) -> None:
     """Notes the response a streamed call opened."""
     interrupter: GeminiStreamInterrupter | None = GEMINI_OPEN_STREAM.get()
-    if interrupter is not None:
-        interrupter.response = response
+    if interrupter is None:
+        # Early return: not a request this module streams.
+        return
+    if interrupter.bool_interrupted:
+        # The caller left before Gemini answered. Raising makes the HTTP
+        # client close the response.
+        raise GeminiStreamCancelled("The caller stopped reading this stream.")
+    interrupter.response = response
 
 
 def install_stream_hooks(client: Any) -> None:
