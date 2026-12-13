@@ -335,6 +335,15 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
         )
 
     @classmethod
+    def provider_type(cls, tool: AIBuiltinTool, str_model: str) -> str:
+        """As the base class says: the Responses tool type."""
+        if not tool.native and tool.options.get("type"):
+            # Early return with the version the call picked.
+            return str(tool.options["type"])
+        # Normal return: code execution alone goes by another name.
+        return "code_interpreter" if tool.kind == KIND_CODE_EXECUTION else tool.kind
+
+    @classmethod
     def needs_caller(cls, tool: AIBuiltinTool, spec: AIBuiltinToolSpec) -> bool:
         """
         As the base class says, with the two options that change it: a shell

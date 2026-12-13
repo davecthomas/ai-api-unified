@@ -989,7 +989,7 @@ builtin_tools = [
 A domain is a host name with no scheme: `pypi.org`, never
 `https://pypi.org`. A list holds up to 100 domains. Set `allowed_domains` or
 `blocked_domains`, never both. An empty `allowed_domains`, or an empty
-`allowed_tools` on `mcp`, raises `ValueError`: leave the option out to allow
+`allowed_tools` on `mcp`, raises `ValueError`, on a native tool too: leave the option out to allow
 everything, or leave the tool out to allow nothing. On `claude`, `mcp` also
 takes Anthropic's `default_config` and `configs` in place of `allowed_tools`,
 never with it. List each kind once, except `mcp`, which takes one entry per
@@ -1191,6 +1191,7 @@ none.
 | `bedrock` or `bedrock:*` | Every tool on that engine |
 | `openai-responses:code_*` | Kinds that match the pattern |
 | `claude:computer_*` | Provider tools with no kind, by provider name |
+| `claude:web_search_20260318` | One version of a tool, by provider name |
 
 The engines are `claude`, `openai-responses` (or `openai`), `google-gemini`,
 and `bedrock`, which covers every Bedrock model family. An unknown engine
@@ -1200,8 +1201,9 @@ A denied tool is missing from `client.capabilities`. A call that offers one
 raises `AiBuiltinToolDeniedError` before any request, with `engine`, `kind`,
 and `reason`, and a fallback chain does not retry it on another model. A
 client built with `config=` follows that document's lists. The
-lists cover a tool offered by its provider name under its kind too: denying
-`web_search` also denies `native_tool("web_search_20260318")`.
+lists check a tool by its kind and by its provider name: denying
+`web_search` also denies `native_tool("web_search_20260318")`, and denying
+`claude:web_search_20260318` also denies `web_search` with that `type` option.
 
 The [model lists](#allow-and-deny-lists) also cover a model that a tool runs. An
 `advisor` whose `model` they deny raises `AiModelDeniedError`.

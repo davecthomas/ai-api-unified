@@ -254,6 +254,14 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
         return None
 
     @classmethod
+    def provider_type(cls, tool: AIBuiltinTool, str_model: str) -> str:
+        """As the base class says: the Tool field."""
+        # Normal return with the field, or a native tool's own name.
+        return (
+            tool.kind if tool.native else cls.DICT_TOOL_FIELDS.get(tool.kind, tool.kind)
+        )
+
+    @classmethod
     def caller_tools(cls, list_tools: list[Any]) -> list[Any]:
         """Maps AITool definitions onto one Tool of function declarations."""
         if not list_tools:

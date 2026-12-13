@@ -6139,6 +6139,11 @@ class AIBaseCompletions(AIBase):
         bool_native: bool = bool(
             getattr(capabilities, "supports_native_builtin_tools", False)
         )
+        if bool_native and self.TOOL_ADAPTER is not None:
+            # The catalog leaves out a kind whose usual version the lists
+            # deny. These tools passed the lists, so the version a call
+            # picked is one they allow.
+            dict_specs = {**self.TOOL_ADAPTER.specs(self.model_name), **dict_specs}
         str_client: str = f"{type(self).__name__} model '{self.model_name}'"
         list_missing: list[str] = [
             tool.kind
@@ -6261,14 +6266,8 @@ class AIBaseCompletions(AIBase):
         policy: AIBuiltinToolPolicy = self._builtin_tool_policy()
         # Loop over the tools for the first one the policy denies.
         for builtin_tool in tuple_tools:
-            str_reason: str | None = policy.denial_reason(
-                adapter.STR_ENGINE,
-                builtin_tool.kind,
-                native_kind=(
-                    adapter.builtin_kind_of_type(builtin_tool.kind)
-                    if builtin_tool.native
-                    else None
-                ),
+            str_reason: str | None = adapter.denial_reason(
+                policy, builtin_tool, str(self.model_name or "")
             )
             if str_reason is not None:
                 raise AiBuiltinToolDeniedError(
@@ -6307,7 +6306,10 @@ class AIBaseCompletions(AIBase):
         dict_specs: dict[str, AIBuiltinToolSpec] = {
             str_kind: spec
             for str_kind, spec in adapter.specs(self.model_name, **context).items()
-            if policy.is_allowed(adapter.STR_ENGINE, str_kind)
+            if adapter.denial_reason(
+                policy, AIBuiltinTool(kind=str_kind), str(self.model_name or "")
+            )
+            is None
         }
         # Normal return with the allowed catalog.
         return {

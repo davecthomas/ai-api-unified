@@ -38,7 +38,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..ai_base import AICompletionsCapabilitiesBase
-from ..builtin_tools import FROZENSET_KIND_NAMES, AIBuiltinToolPolicy, policy_engine
+from ..builtin_tools import (
+    FROZENSET_KIND_NAMES,
+    AIBuiltinTool,
+    AIBuiltinToolPolicy,
+    policy_engine,
+)
 from ..completions.ai_fallback_completions import (
     STR_BUILTIN_TOOL_CAPABILITY_PREFIX,
     AIFallbackCandidate,
@@ -256,6 +261,35 @@ def _builtin_tool_adapter(str_engine: str) -> Any:
     return None
 
 
+def _policy_denies(
+    policy: AIBuiltinToolPolicy, candidate: AIFallbackCandidate, str_kind: str
+) -> bool:
+    """
+    True when the lists deny a kind on a candidate's engine, by the rule a
+    client applies: an entry for the provider's name for the tool counts.
+    """
+    str_engine: str = policy_engine(candidate.engine)
+    adapter: Any = _builtin_tool_adapter(str_engine)
+    if str_engine == "google-gemini":
+        from ..completions.ai_google_gemini_tools import AIToolAdapterGoogleGemini
+
+        adapter = AIToolAdapterGoogleGemini
+    elif str_engine == "bedrock":
+        from ..completions.ai_bedrock_tools import AIToolAdapterBedrock
+
+        adapter = AIToolAdapterBedrock
+    if adapter is None:
+        # Early return: an engine with no built-in tools.
+        return not policy.is_allowed(str_engine, str_kind)
+    # Normal return with the adapter's answer.
+    return (
+        adapter.denial_reason(
+            policy, AIBuiltinTool(kind=str_kind), candidate.model or ""
+        )
+        is not None
+    )
+
+
 def static_builtin_tools(
     candidate: AIFallbackCandidate, env_settings: EnvSettings | None = None
 ) -> tuple[frozenset[str], bool]:
@@ -317,7 +351,7 @@ def _lacks_capability(
     # Normal return: the model has no such tool, or the policy denies it.
     return str_kind not in static_builtin_tools(candidate, env_settings)[
         0
-    ] or not builtin_tool_policy.is_allowed(policy_engine(candidate.engine), str_kind)
+    ] or _policy_denies(builtin_tool_policy, candidate, str_kind)
 
 
 def unmet_requirements(

@@ -29,6 +29,11 @@ from ai_api_unified import (
 )
 from ai_api_unified.ai_models_config import clear_models_config_cache
 from ai_api_unified.config_schema import models_config_schema
+from ai_api_unified.completions.ai_anthropic_tools import AIToolAdapterAnthropic
+from ai_api_unified.completions.ai_bedrock_tools import AIToolAdapterBedrock
+from ai_api_unified.completions.ai_openai_responses_tools import (
+    AIToolAdapterOpenAIResponses,
+)
 from ai_api_unified.completions.ai_fallback_completions import (
     AIFallbackCandidate,
     _builtin_tool_capabilities,
@@ -315,6 +320,163 @@ class TestNoWayAround:
             client.send_conversation("s", MESSAGES, builtin_tools=[tool])
         assert client.client.mock_calls == []
 
+    @pytest.mark.parametrize(
+        ("engine", "model", "str_denied", "tool"),
+        [
+            (
+                "claude",
+                "claude-haiku-5-5",
+                "claude:web_search_20260318",
+                {"kind": "web_search", "options": {"type": "web_search_20260318"}},
+            ),
+            # The version the library sends when a call names none.
+            (
+                "claude",
+                "claude-haiku-5-5",
+                "claude:web_search_20250305",
+                {"kind": "web_search"},
+            ),
+            (
+                "claude",
+                "claude-haiku-5-5",
+                "claude:tool_search_tool_regex_*",
+                {"kind": "tool_search", "options": {"variant": "regex"}},
+            ),
+            (
+                "openai-responses",
+                "gpt-6-luna",
+                "openai:web_search_preview",
+                {"kind": "web_search", "options": {"type": "web_search_preview"}},
+            ),
+            (
+                "openai-responses",
+                "gpt-6-luna",
+                "openai:code_interpreter",
+                {"kind": "code_execution"},
+            ),
+        ],
+    )
+    def test_by_its_kind_when_the_provider_name_is_denied(
+        self,
+        process_config: Any,
+        engine: str,
+        model: str,
+        str_denied: str,
+        tool: dict[str, Any],
+    ) -> None:
+        client = self._client(process_config, engine, model)
+        client.set_builtin_tool_policy(AIBuiltinToolPolicy(deny=[str_denied]))
+        with pytest.raises(AiBuiltinToolDeniedError) as info:
+            client.send_conversation("s", MESSAGES, builtin_tools=[tool])
+        assert info.value.kind == tool["kind"]
+        assert client.client.mock_calls == []
+
+    def test_the_catalog_follows_the_version_a_plain_call_sends(
+        self, process_config: Any
+    ) -> None:
+        client = self._client(process_config, "claude", "claude-haiku-5-5")
+        later = AIBuiltinTool(
+            kind="web_search", options={"type": "web_search_20260318"}
+        )
+        client.set_builtin_tool_policy(
+            AIBuiltinToolPolicy(deny=["claude:web_search_20260318"])
+        )
+        assert "web_search" in client.capabilities.builtin_tool_specs
+        assert client.serves_builtin_tools(["web_search"], own_tools=False)
+        assert not client.serves_builtin_tools([later], own_tools=False)
+        # Only the later version is allowed: a plain call is refused, so the
+        # catalog leaves the kind out, and a call that names it works.
+        client.set_builtin_tool_policy(
+            AIBuiltinToolPolicy(allow=["claude:web_search_20260318"])
+        )
+        assert client.capabilities.builtin_tool_specs == {}
+        assert not client.serves_builtin_tools(["web_search"], own_tools=False)
+        assert client.serves_builtin_tools([later], own_tools=False)
+
+    @pytest.mark.parametrize(
+        ("adapter", "model"),
+        [
+            (AIToolAdapterAnthropic, "claude-haiku-5-5"),
+            (AIToolAdapterOpenAIResponses, "gpt-6-luna"),
+            (AIToolAdapterGoogleGemini, "gemini-3.5-flash"),
+            (AIToolAdapterBedrock, "us.amazon.nova-2-lite-v1:0"),
+            (AIToolAdapterBedrock, "us.anthropic.claude-haiku-4-5-20251001-v1:0"),
+        ],
+    )
+    def test_the_name_checked_is_the_name_sent(self, adapter: Any, model: str) -> None:
+        if adapter is AIToolAdapterGoogleGemini:
+            pytest.importorskip("google.genai")
+        dict_specs = adapter.specs(model)
+        assert dict_specs
+        for str_kind in dict_specs:
+            tool = AIBuiltinTool(kind=str_kind)
+            request = adapter.builtin_request((tool,), model)
+            list_sent = request.tools or (
+                request.request_fields["additionalModelRequestFields"]["tools"]
+            )
+            (sent,) = list_sent
+            if adapter is AIToolAdapterGoogleGemini:
+                (str_sent,) = sent.model_dump(exclude_none=True)
+            elif "systemTool" in sent:
+                str_sent = sent["systemTool"]["name"]
+            else:
+                str_sent = sent["type"]
+            assert adapter.provider_type(tool, model) == str_sent
+
+    @pytest.mark.parametrize(
+        ("engine", "model", "tool"),
+        [
+            (
+                "openai-responses",
+                "gpt-6-luna",
+                AIBuiltinTool.native_tool("mcp", server_label="s", allowed_tools=["a"]),
+            ),
+            (
+                "openai-responses",
+                "gpt-6-luna",
+                AIBuiltinTool(
+                    kind="mcp",
+                    options={
+                        "server_label": "s",
+                        "server_url": "https://s.example/mcp",
+                        "allowed_tools": {"tool_names": ["a"]},
+                    },
+                ),
+            ),
+        ],
+    )
+    def test_by_emptying_an_allow_list(
+        self, process_config: Any, engine: str, model: str, tool: AIBuiltinTool
+    ) -> None:
+        client = self._client(process_config, engine, model)
+        client.set_builtin_tool_policy(AIBuiltinToolPolicy())
+        allowed_tools: Any = tool.options["allowed_tools"]
+        list_names = (
+            allowed_tools["tool_names"]
+            if isinstance(allowed_tools, dict)
+            else allowed_tools
+        )
+        # The tool was valid when built; the list is emptied afterward.
+        list_names.clear()
+        with pytest.raises(ValueError, match="is empty"):
+            client.send_conversation("s", MESSAGES, builtin_tools=[tool])
+        assert client.client.mock_calls == []
+
+    @pytest.mark.parametrize(
+        ("str_type", "dict_options"),
+        [
+            ("mcp", {"server_label": "s", "allowed_tools": []}),
+            ("mcp", {"server_label": "s", "allowed_tools": {"tool_names": []}}),
+            ("web_search", {"filters": {"allowed_domains": []}}),
+            ("web_search_20260318", {"allowed_domains": []}),
+        ],
+    )
+    def test_by_an_empty_allow_list_on_a_native_tool(
+        self, str_type: str, dict_options: dict[str, Any]
+    ) -> None:
+        with pytest.raises(ValidationError, match="is empty"):
+            AIBuiltinTool.native_tool(str_type, **dict_options)
+
     def test_by_provider_options(self, process_config: Any) -> None:
         client = self._client(process_config, "claude", "claude-haiku-5-5")
         dict_options, _ = client._split_provider_options(
@@ -330,7 +492,7 @@ class TestNoWayAround:
         policy = AIBuiltinToolPolicy(allow=["web_search"])
         assert (
             policy.denial_reason(
-                "claude", "web_search_20260318", native_kind="web_search"
+                "claude", "web_search_20260318", other_name="web_search"
             )
             is None
         )
@@ -399,6 +561,23 @@ class TestRequirement:
             )
         assert client.capabilities.supports_native_builtin_tools is bool_met
         assert ("web_search" in client.capabilities.builtin_tool_specs) is bool_met
+
+    def test_a_denied_provider_name_does_not_count_either(self) -> None:
+        for str_engine, str_model, str_denied in (
+            ("openai-responses", "gpt-6-luna", "openai:code_interpreter"),
+            ("google-gemini", "gemini-3.5-flash", "google-gemini:code_execution"),
+            ("bedrock", "us.amazon.nova-2-lite-v1:0", "bedrock:nova_code_*"),
+        ):
+            list_routes = [
+                ("default", [AIFallbackCandidate(engine=str_engine, model=str_model)])
+            ]
+            requirements = AIConfigRequirements(
+                capabilities=["builtin_tool:code_execution"]
+            )
+            assert unmet_requirements(requirements, list_routes) == []
+            assert unmet_requirements(
+                requirements, list_routes, AIBuiltinToolPolicy(deny=[str_denied])
+            )
 
     def test_chat_completions_takes_no_native_tool(self) -> None:
         assert unmet_requirements(

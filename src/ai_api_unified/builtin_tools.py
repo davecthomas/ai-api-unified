@@ -195,6 +195,15 @@ class AIBuiltinToolSpec(BaseModel):
         return tuple(spec.name for spec in self.options if spec.required)
 
 
+# Options that say what a tool may use. `tool_names` is the list inside
+# OpenAI's object form of `allowed_tools`.
+TUPLE_ALLOW_LIST_OPTIONS: tuple[str, ...] = (
+    OPTION_ALLOWED_DOMAINS,
+    "allowed_tools",
+    "tool_names",
+)
+
+
 class AIBuiltinTool(BaseModel):
     """
     One built-in tool offered to the model for a call.
@@ -334,6 +343,7 @@ class AIBuiltinTool(BaseModel):
                     "a native tool's type is its name; leave `type` out of "
                     "its options."
                 )
+            require_no_empty_allow_list(self.options)
             # Early return: the provider checks a native tool's name.
             return self
         if self.kind not in FROZENSET_KIND_NAMES:
@@ -344,16 +354,7 @@ class AIBuiltinTool(BaseModel):
             )
         if self.allowed_domains and self.blocked_domains:
             raise ValueError("set allowed_domains or blocked_domains, not both.")
-        if self.kind == AIBuiltinToolKind.MCP.value:
-            allowed_tools: Any = self.options.get("allowed_tools")
-            if isinstance(allowed_tools, (list, tuple, set, frozenset)) and (
-                not allowed_tools
-            ):
-                # OpenAI reads an empty list as every tool of the server.
-                raise ValueError(
-                    "allowed_tools is empty. Leave it out to offer every tool "
-                    "of the MCP server, or leave the server out to offer none."
-                )
+        require_no_empty_allow_list(self.options)
         # Normal return with the valid tool.
         return self
 
@@ -498,6 +499,33 @@ def kinds_of(tools: Iterable[AIBuiltinTool]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(tool.kind for tool in tools))
 
 
+def require_no_empty_allow_list(dict_options: Mapping[str, Any]) -> None:
+    """
+    Refuses an empty allow list among a tool's options, at any depth. A
+    provider can read one as no limit at all: OpenAI offers every tool of an
+    MCP server whose `allowed_tools` is empty.
+
+    Args:
+        dict_options: The tool's options, or one of its nested fields.
+
+    Raises:
+        ValueError: An allow list is empty.
+    """
+    # Loop over the options, looking inside each nested one.
+    for str_name, value in dict_options.items():
+        if str_name in TUPLE_ALLOW_LIST_OPTIONS and (
+            isinstance(value, (list, tuple, set, frozenset, Mapping)) and not value
+        ):
+            raise ValueError(
+                f"{str_name} is empty. Leave it out to allow everything, or "
+                "leave the tool out to allow nothing."
+            )
+        if isinstance(value, Mapping):
+            require_no_empty_allow_list(value)
+    # Normal return: no list is empty.
+    return None
+
+
 def check_builtin_tool(
     tool: AIBuiltinTool,
     spec: AIBuiltinToolSpec | None,
@@ -520,7 +548,10 @@ def check_builtin_tool(
         AiProviderCapabilityUnsupportedError: A required option is missing,
             a typed option has no provider field, or the tool cannot share
             a call with the caller's own tools.
+        ValueError: An allow list among its options is empty.
     """
+    # Checked again here: a tool's options can change after it is built.
+    require_no_empty_allow_list(tool.options)
     if spec is None:
         # Early return: the provider checks a native tool.
         return None
@@ -753,7 +784,7 @@ class AIBuiltinToolPolicy(BaseModel):
         return None
 
     def denial_reason(
-        self, str_engine: str, kind: Any, *, native_kind: str | None = None
+        self, str_engine: str, kind: Any, *, other_name: str | None = None
     ) -> str | None:
         """
         Why a built-in tool may not be offered, or None when it may.
@@ -762,9 +793,10 @@ class AIBuiltinToolPolicy(BaseModel):
             str_engine: The engine token of the client (`claude`,
                 `openai-responses`, `google-gemini`, `bedrock`).
             kind: The tool's kind name, or a native tool's provider name.
-            native_kind: For a native tool, the kind its provider name is
-                another spelling of. An entry for either name applies, so a
-                denied kind cannot be offered by its provider name.
+            other_name: The tool's other name: the provider's name for a
+                kind, or the kind a native tool's name is another spelling
+                of. An entry for either name applies, so a tool denied by
+                one name cannot be offered by the other.
 
         Returns:
             A one-line reason naming the pattern, or None.
@@ -772,7 +804,7 @@ class AIBuiltinToolPolicy(BaseModel):
         str_token: str = policy_engine(str_engine)
         list_labels: list[str] = [
             f"{str_token}:{str_name.strip().lower()}"
-            for str_name in (kind_name(kind), native_kind)
+            for str_name in (kind_name(kind), other_name)
             if str_name
         ]
         # Loop over the tool's names for one the deny list matches.

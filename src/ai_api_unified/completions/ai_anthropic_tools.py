@@ -65,6 +65,9 @@ DICT_TOOL_SEARCH_VARIANTS: dict[str, tuple[str, str]] = {
 }
 STR_DEFAULT_TOOL_SEARCH_VARIANT: str = "bm25"
 
+# The tool type that offers one MCP server's tools.
+TYPE_MCP_TOOLSET: str = "mcp_toolset"
+
 # The date that ends a Messages tool type and names its version.
 REGEX_TYPE_DATE: re.Pattern[str] = re.compile(r"_\d{8}$")
 
@@ -120,7 +123,7 @@ class AIToolAdapterAnthropic(AIToolAdapter):
         "memory": KIND_MEMORY,
         "tool_search_tool_bm25": KIND_TOOL_SEARCH,
         "tool_search_tool_regex": KIND_TOOL_SEARCH,
-        "mcp_toolset": KIND_MCP,
+        TYPE_MCP_TOOLSET: KIND_MCP,
     }
     # The beta flag each beta tool's block type needs in a request's history.
     DICT_BLOCK_BETAS: ClassVar[dict[str, str]] = {
@@ -271,6 +274,28 @@ class AIToolAdapterAnthropic(AIToolAdapter):
             REGEX_TYPE_DATE.sub("", str_type.strip().lower())
         )
 
+    @classmethod
+    def provider_type(cls, tool: AIBuiltinTool, str_model: str) -> str:
+        """As the base class says: the Messages tool type."""
+        if tool.native:
+            # Early return: already the provider's name.
+            return tool.kind
+        if tool.kind == KIND_MCP:
+            # Early return: the one tool type that offers a server's tools.
+            return TYPE_MCP_TOOLSET
+        if tool.options.get("type"):
+            # Early return with the version the call picked.
+            return str(tool.options["type"])
+        if tool.kind == KIND_TOOL_SEARCH:
+            str_variant: str = str(
+                tool.options.get(OPTION_VARIANT) or STR_DEFAULT_TOOL_SEARCH_VARIANT
+            ).lower()
+            # Early return with the variant's type; the request builder
+            # refuses an unknown one.
+            return DICT_TOOL_SEARCH_VARIANTS.get(str_variant, (tool.kind,))[0]
+        # Normal return with the version the library sends.
+        return cls.DICT_TOOL_TYPES.get(tool.kind, (tool.kind,))[0]
+
     # ── Request ──────────────────────────────────────────────────────────
 
     @classmethod
@@ -412,7 +437,7 @@ class AIToolAdapterAnthropic(AIToolAdapter):
     def _mcp_toolset(dict_options: dict[str, Any]) -> dict[str, Any]:
         """The `mcp_toolset` tool that offers one server's tools."""
         dict_toolset: dict[str, Any] = {
-            "type": "mcp_toolset",
+            "type": TYPE_MCP_TOOLSET,
             "mcp_server_name": str(dict_options.get(OPTION_SERVER_LABEL) or ""),
         }
         list_allowed: Any = dict_options.get(OPTION_ALLOWED_TOOLS)

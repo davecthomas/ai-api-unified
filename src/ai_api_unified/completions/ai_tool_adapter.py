@@ -39,6 +39,7 @@ from ..builtin_tools import (
     AIBuiltinTool,
     AIBuiltinToolKind,
     AIBuiltinToolOptionSpec,
+    AIBuiltinToolPolicy,
     AIBuiltinToolReport,
     AIBuiltinToolRunsOn,
     AIBuiltinToolSpec,
@@ -205,6 +206,44 @@ class AIToolAdapter:
         """
         # Normal return with the kind, or None.
         return cls.DICT_TYPE_KINDS.get(str_type.strip().lower())
+
+    @classmethod
+    def provider_type(cls, tool: AIBuiltinTool, str_model: str) -> str:
+        """
+        The provider's name for the tool a request would carry, with the
+        version or variant its options pick: `web_search_20250305` for
+        Claude's `web_search`.
+
+        Args:
+            tool: The built-in tool a call offers.
+            str_model: The model id.
+        """
+        # Normal return: the provider uses the same name.
+        return tool.kind
+
+    @classmethod
+    def denial_reason(
+        cls, policy: AIBuiltinToolPolicy, tool: AIBuiltinTool, str_model: str
+    ) -> str | None:
+        """
+        Why the models.json lists refuse a tool, or None when they allow it.
+        Both of the tool's names count: its kind, and the provider's name.
+
+        Args:
+            policy: The lists.
+            tool: The built-in tool a call offers.
+            str_model: The model id.
+        """
+        # Normal return with the policy's answer for either name.
+        return policy.denial_reason(
+            cls.STR_ENGINE,
+            tool.kind,
+            other_name=(
+                cls.builtin_kind_of_type(tool.kind)
+                if tool.native
+                else cls.provider_type(tool, str_model)
+            ),
+        )
 
     @classmethod
     def offered_kinds(cls, tuple_tools: tuple[AIBuiltinTool, ...]) -> frozenset[str]:

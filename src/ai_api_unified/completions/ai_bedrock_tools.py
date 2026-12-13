@@ -145,6 +145,22 @@ class AIToolAdapterBedrock(AIToolAdapter):
             str_type
         ) or AIToolAdapterAnthropic.builtin_kind_of_type(str_type)
 
+    @classmethod
+    def provider_type(cls, tool: AIBuiltinTool, str_model: str) -> str:
+        """
+        As the base class says: Anthropic's tool type on a Claude model, and
+        the system tool's name on any other.
+        """
+        if STR_CLAUDE_MODEL_MARKER in str_model.strip().lower():
+            # Early return with Anthropic's name.
+            return AIToolAdapterAnthropic.provider_type(tool, str_model)
+        # Normal return with the system tool, or a native tool's own name.
+        return (
+            tool.kind
+            if tool.native
+            else cls.DICT_SYSTEM_TOOLS.get(tool.kind, tool.kind)
+        )
+
     # ── Request ──────────────────────────────────────────────────────────
 
     @classmethod
