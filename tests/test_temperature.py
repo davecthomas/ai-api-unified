@@ -50,18 +50,18 @@ class TestValidation:
     @pytest.mark.parametrize("value", [-0.1, 2.5, True, "0.5"])
     def test_out_of_range_or_wrong_type_raises(self, value: Any) -> None:
         with pytest.raises(ValueError, match="temperature"):
-            _claude("claude-sonnet-4-5").send_conversation(
+            _claude("claude-haiku-4-5").send_conversation(
                 "s", MESSAGES, temperature=value
             )
 
     def test_streaming_validates_before_the_stream_opens(self) -> None:
         with pytest.raises(ValueError, match="temperature"):
-            _claude("claude-sonnet-4-5").send_conversation_streaming(
+            _claude("claude-haiku-4-5").send_conversation_streaming(
                 "s", MESSAGES, temperature=3
             )
 
     def test_unset_temperature_sends_nothing_and_records_nothing(self) -> None:
-        client = _claude("claude-sonnet-4-5")
+        client = _claude("claude-haiku-4-5")
         turn = client.send_conversation(
             "s", MESSAGES, provider_options={"thinking_level": "off"}
         )
@@ -83,7 +83,7 @@ class TestAnthropic:
         assert "temperature" not in (sent.get("extra_body") or {})
 
     def test_never_sent_with_thinking_off(self, caplog) -> None:
-        client = _claude("claude-sonnet-4-5")
+        client = _claude("claude-haiku-4-5")
         turn = client.send_conversation(
             "s", MESSAGES, temperature=0.4, provider_options={"thinking_level": "off"}
         )
@@ -104,7 +104,7 @@ class TestAnthropic:
         assert turn.temperature.reason == API_VERSION_REASON
 
     def test_caller_extra_body_temperature_wins(self) -> None:
-        client = _claude("claude-sonnet-4-5")
+        client = _claude("claude-haiku-4-5")
         turn = client.send_conversation(
             "s",
             MESSAGES,
@@ -119,7 +119,7 @@ class TestAnthropic:
         assert turn.temperature.reason == "provider_option"
 
     def test_structured_output_records_temperature(self) -> None:
-        client = _claude("claude-sonnet-4-5")
+        client = _claude("claude-haiku-4-5")
         client.client.messages.create.return_value = Mock(
             content=[
                 Mock(spec=["type", "text"], type="text", text='{"color": "blue"}')
@@ -370,7 +370,7 @@ def test_async_conversation_records_temperature() -> None:
     import asyncio
     from unittest.mock import AsyncMock
 
-    client = _claude("claude-sonnet-4-5")
+    client = _claude("claude-haiku-4-5")
     client._async_client = Mock()
     client._async_client.messages.create = AsyncMock(
         return_value=client.client.messages.create.return_value

@@ -532,6 +532,9 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
             ),
+            status=ModelLifecycleStatus.RETIRED,
+            sunset=date(2026, 12, 11),
+            replacement="gpt-6.1-sol",
         ),
         _info(
             PROVIDER_OPENAI,
@@ -544,6 +547,9 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
             ),
+            status=ModelLifecycleStatus.RETIRED,
+            sunset=date(2026, 12, 11),
+            replacement="gpt-6.1-terra",
         ),
         _info(
             PROVIDER_OPENAI,
@@ -556,6 +562,9 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
             ),
+            status=ModelLifecycleStatus.RETIRED,
+            sunset=date(2026, 12, 11),
+            replacement="gpt-6-luna",
         ),
         _info(
             PROVIDER_OPENAI,
@@ -658,14 +667,14 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
         _info(
             PROVIDER_OPENAI,
             "gpt-image-1-mini",
-            status=ModelLifecycleStatus.DEPRECATED,
+            status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 12, 1),
             replacement="gpt-image-2.6-sunburst",
         ),
         _info(
             PROVIDER_OPENAI,
             "gpt-image-1.5",
-            status=ModelLifecycleStatus.DEPRECATED,
+            status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 12, 1),
             replacement="gpt-image-2.6-sunburst",
         ),
@@ -1349,6 +1358,8 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 _SRC_BEDROCK,
                 notes="Bedrock reports cacheWriteInputTokens for this model but is partner-priced, and no authoritative AWS cache-write rate has been sourced. Writes fall back to the base input rate; if AWS charges a premium, that under-reports it. Add write_5m_r once the rate is confirmed.",
             ),
+            status=ModelLifecycleStatus.RETIRED,
+            replacement="amazon.nova-pro-v1:0",
         ),
         # Amazon Ergo is priced per inference profile: the US geo profile
         # carries a 10% premium over the global one. Its cache write has a
@@ -1457,6 +1468,8 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 "rate, under-reporting the premium rather than dropping it. "
                 "Add write_5m_r once the AWS rate is confirmed.",
             ),
+            status=ModelLifecycleStatus.RETIRED,
+            replacement="us.anthropic.claude-haiku-5-5",
         ),
         # ── Anthropic completions (native API; cached rate is the documented
         # 0.1x prompt-cache read multiplier except where an entry's note says
@@ -1659,7 +1672,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 write_5m_r="3.75",
                 write_1h_r="6.00",
             ),
-            status=ModelLifecycleStatus.DEPRECATED,
+            status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 11, 30),
             replacement="claude-sonnet-5-5",
         ),

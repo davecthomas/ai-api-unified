@@ -21,10 +21,8 @@ import pytest
 
 from ai_api_unified.ai_base import AITool
 from ai_api_unified.ai_provider_exceptions import AiProviderConfigurationError
-from ai_api_unified.pricing.model_pricing import ModelLifecycleStatus
 from ai_api_unified.pricing.pricing_registry import (
     enforce_model_lifecycle,
-    get_model_info,
     get_model_pricing,
 )
 
@@ -110,21 +108,6 @@ class TestLifecycleChanges:
     def test_retired_models_raise(self, str_provider: str, str_model: str) -> None:
         with pytest.raises(AiProviderConfigurationError, match="retired"):
             enforce_model_lifecycle(str_provider, str_model)
-
-    @pytest.mark.parametrize(
-        ("str_model", "sunset", "str_replacement"),
-        [
-            ("gpt-image-1.5", date(2026, 12, 1), "gpt-image-2.6-sunburst"),
-        ],
-    )
-    def test_openai_deprecations(
-        self, str_model: str, sunset: date, str_replacement: str
-    ) -> None:
-        info = get_model_info("openai", str_model)
-        assert info is not None
-        assert info.status is ModelLifecycleStatus.DEPRECATED
-        assert info.sunset_date == sunset
-        assert info.recommended_replacement == str_replacement
 
 
 # ── Anthropic engine ────────────────────────────────────────────────────────

@@ -67,8 +67,6 @@ class AIOpenAIImages(AIOpenAIBase, AIBaseImages):
         "gpt-image-2.5-sunburst",
         "gpt-image-2.5-flare",
         "gpt-image-2",  # shuts down 2027-02-10
-        "gpt-image-1.5",  # shuts down 2026-12-01
-        "gpt-image-1-mini",  # shuts down 2026-12-01
     ]
 
     def __init__(self, model: str | None = None, **kwargs: Any):

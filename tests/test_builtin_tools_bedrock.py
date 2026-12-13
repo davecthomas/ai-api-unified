@@ -136,7 +136,7 @@ class TestCatalog:
             (HAIKU, SET_CLAUDE_KINDS),
             (SONNET, SET_CLAUDE_KINDS),
             ("us.anthropic.claude-opus-4-5-20251101-v1:0", SET_CLAUDE_KINDS),
-            ("us.anthropic.claude-3-5-haiku-20241022-v1:0", set()),
+            ("us.anthropic.claude-3-haiku-20240307-v1:0", set()),
             ("us.deepseek.r1-v1:0", set()),
         ],
     )

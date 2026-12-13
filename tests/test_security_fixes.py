@@ -93,7 +93,7 @@ def _wire_body(client: Any, engine: str, **call: Any) -> dict[str, Any]:
 class TestProviderOptionsCannotReplaceTheRequest:
     @pytest.mark.parametrize(
         ("engine", "model", "provider"),
-        [("claude", "claude-sonnet-4-5", "anthropic"), ("openai", "gpt-4.1", "openai")],
+        [("claude", "claude-sonnet-4-6", "anthropic"), ("openai", "gpt-4.1", "openai")],
     )
     def test_messages_in_provider_options_never_reach_the_provider(
         self, guarded: None, engine: str, model: str, provider: str
@@ -391,7 +391,7 @@ class TestALateRefusalCarriesItsCost:
         )
         client: Any = AIFactory.get_ai_completions_client(
             completions_engine="claude",
-            model_name="claude-sonnet-4-5",
+            model_name="claude-sonnet-4-6",
             api_keys={"anthropic": "sk-test"},
             credential_id="t",
         )

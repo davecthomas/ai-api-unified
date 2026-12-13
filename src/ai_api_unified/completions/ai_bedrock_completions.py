@@ -417,7 +417,6 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             "amazon.nova-micro-v1:0",
             "amazon.nova-lite-v1:0",
             "amazon.nova-pro-v1:0",
-            "amazon.nova-premier-v1:0",
             "us.anthropic.claude-fable-5-2",
             "us.anthropic.claude-fable-5-1",
             "us.anthropic.claude-opus-5-5",
@@ -425,7 +424,6 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             "us.anthropic.claude-haiku-5-5",
             "us.anthropic.claude-opus-5",
             "us.anthropic.claude-sonnet-5",
-            "us.anthropic.claude-3-5-haiku-20241022-v1:0",
             # Open-weight models hosted by AWS (text only). Qwen3 235B is
             # served in us-east-2 and us-west-2, not us-east-1.
             "deepseek.v3.2",
@@ -625,6 +623,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         inference_config: dict[str, Any] | None = None,
         str_force_off_reason: str | None = None,
         bool_default_max_tokens: bool = False,
+        caller_max_tokens: int | None = None,
     ) -> dict[str, Any]:
         """
         The Converse `additionalModelRequestFields` that apply this call's
@@ -650,6 +649,8 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 BUDGET_DEFAULT_MAX_TOKENS (raised in `inference_config` in
                 place) so the configured level is applied rather than
                 silently dropped as too small.
+            caller_max_tokens: The output limit the caller set, if any, so
+                that a warning is logged when the model cannot take it.
 
         Returns:
             `{"additionalModelRequestFields": {...}}`, or an empty dict.
@@ -660,8 +661,14 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             # Early return: no thinking control on this model.
             return {}
         if nova_thinking_capabilities(self.model) is not None:
+            dict_nova_fields: dict[str, Any] = nova_thinking_request_fields(level)
+            if inference_config is not None and self._is_nova_high(dict_nova_fields):
+                # High effort rejects the sampling parameters as well.
+                for str_key in ("temperature", "topP", "topK"):
+                    inference_config.pop(str_key, None)
+                self._drop_nova_max_tokens(inference_config, caller_max_tokens)
             # Early return with Nova 2's reasoningConfig.
-            return self._nova_thinking_converse_kwargs(level, inference_config)
+            return {"additionalModelRequestFields": dict_nova_fields}
         thinking_caps = getattr(self.capabilities, "thinking", None)
         bool_can_turn_off: bool = (
             thinking_caps is not None and not thinking_caps.always_on
@@ -709,21 +716,74 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         # Normal return with the Claude fields under Converse's escape hatch.
         return {"additionalModelRequestFields": dict_fields}
 
+    # AWS recommends at least this read timeout for Nova calls. The SDK waits
+    # 60 seconds, and one answer at high effort can take longer.
+    FLOAT_NOVA_HIGH_READ_TIMEOUT_SECONDS: ClassVar[float] = 3600.0
+
     @staticmethod
-    def _nova_thinking_converse_kwargs(
-        level: AIThinkingLevel, inference_config: dict[str, Any] | None
-    ) -> dict[str, Any]:
+    def _is_nova_high(dict_fields: Any) -> bool:
+        """Whether these additionalModelRequestFields ask Nova 2 for high effort."""
+        dict_reasoning: Any = (
+            dict_fields.get("reasoningConfig")
+            if isinstance(dict_fields, dict)
+            else None
+        )
+        # Normal return with the answer.
+        return (
+            isinstance(dict_reasoning, dict)
+            and str(dict_reasoning.get("type") or "").lower() != "disabled"
+            and str(dict_reasoning.get("maxReasoningEffort") or "").lower() == "high"
+        )
+
+    _bool_warned_nova_max_tokens: bool = False
+
+    def _drop_nova_max_tokens(
+        self, inference_config: dict[str, Any], caller_max_tokens: int | None
+    ) -> None:
         """
-        Nova 2's reasoningConfig for one applied level. High effort rejects
-        sampling parameters, so they are removed from `inference_config` in
-        place.
+        Removes maxTokens in place, which Nova 2 rejects at high effort: the
+        model sets its own output length. Warns once per client when that
+        drops a limit the caller set.
         """
-        if level is AIThinkingLevel.HIGH and inference_config is not None:
-            inference_config.pop("temperature", None)
-            inference_config.pop("topP", None)
-            inference_config.pop("topK", None)
-        # Normal return with the reasoning fields under Converse's escape hatch.
-        return {"additionalModelRequestFields": nova_thinking_request_fields(level)}
+        inference_config.pop("maxTokens", None)
+        if caller_max_tokens is None or self._bool_warned_nova_max_tokens:
+            # Early return: nothing the caller asked for was dropped, or the
+            # client has already said so.
+            return
+        self._bool_warned_nova_max_tokens = True
+        _LOGGER.warning(
+            "%s takes no output limit at high thinking, so the limit of %s "
+            "tokens was not sent. Use medium thinking to keep a limit.",
+            self.model,
+            caller_max_tokens,
+        )
+
+    @staticmethod
+    def _max_tokens_option(dict_merge_options: dict[str, Any]) -> int | None:
+        """The output limit the caller's own inferenceConfig sets, if any."""
+        dict_inference: Any = dict_merge_options.get("inferenceConfig")
+        # Normal return with the limit, or None.
+        return (
+            dict_inference.get("maxTokens")
+            if isinstance(dict_inference, dict)
+            else None
+        )
+
+    def _client_for_thinking(self, call_client: Any, dict_request: Any) -> Any:
+        """
+        The client for a request whose answer may outlast the SDK's 60-second
+        read timeout: Nova 2 at high effort, when the caller set no timeout of
+        their own. Every other request keeps `call_client`.
+        """
+        if (
+            call_client is not self.client
+            or getattr(self, "_bool_injected_client", False)
+            or not self._is_nova_high(dict_request.get("additionalModelRequestFields"))
+        ):
+            # Early return: the request keeps the client it has.
+            return call_client
+        # Normal return with a client that waits for a long answer.
+        return self._client_for_call(self.FLOAT_NOVA_HIGH_READ_TIMEOUT_SECONDS)
 
     def strict_schema_prompt(
         self,
@@ -820,7 +880,13 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             inference_config=inference_config,
             # Claude rejects thinking alongside an assistant prefill.
             str_force_off_reason="assistant_prefill" if bool_prefill else None,
+            caller_max_tokens=(
+                max_response_tokens
+                if max_response_tokens != self.STRUCTURED_DEFAULT_MAX_RESPONSE_TOKENS
+                else None
+            ),
         )
+        call_client: Any = self._client_for_thinking(self.client, dict_thinking_kwargs)
 
         def _execute_structured_prompt() -> (
             AiApiObservedCompletionsResultModel[AIStructuredPrompt]
@@ -830,7 +896,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             # Loop through Bedrock retries while preserving existing JSON repair and validation behavior.
             for attempt, delay in enumerate(self.backoff_delays, start=1):
                 try:
-                    resp = self.client.converse(
+                    resp = call_client.converse(
                         modelId=self.model,
                         messages=messages,
                         system=self._build_converse_system(
@@ -1037,7 +1103,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             max_tokens=int(inference_config["maxTokens"]),
             inference_config=inference_config,
             bool_default_max_tokens=max_response_tokens is None,
+            caller_max_tokens=max_response_tokens,
         )
+        call_client = self._client_for_thinking(call_client, dict_thinking_kwargs)
 
         def _execute_text_prompt() -> AiApiObservedCompletionsResultModel[str]:
             # Loop through Bedrock text retries while preserving existing backoff behavior.
@@ -1175,7 +1243,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         }
 
         def _open_stream() -> Iterator[str]:
-            response = self.client.converse_stream(
+            response = self._client_for_thinking(
+                self.client, dict_thinking_kwargs
+            ).converse_stream(
                 modelId=self.model,
                 messages=messages,
                 system=self._build_converse_system(
@@ -1997,11 +2067,21 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         "claude-mythos",
     )
 
-    def _apply_converse_call_options(self, dict_request_kwargs: dict[str, Any]) -> None:
+    def _apply_converse_call_options(
+        self,
+        dict_request_kwargs: dict[str, Any],
+        caller_max_tokens: int | None = None,
+    ) -> None:
         """
         Applies the call's thinking-text request and temperature to a built
         Converse request, after provider_options are merged so a caller's
-        own inferenceConfig or thinking fields are taken into account.
+        own inferenceConfig or thinking fields are taken into account. An
+        output limit Nova 2 rejects at high effort is removed here too, since
+        provider_options can set either one.
+
+        Args:
+            dict_request_kwargs: The built request, edited in place.
+            caller_max_tokens: The call's max_response_tokens, if set.
         """
         dict_fields: Any = dict_request_kwargs.get("additionalModelRequestFields")
         dict_thinking: Any = (
@@ -2038,6 +2118,8 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             dict(raw_inference) if isinstance(raw_inference, dict) else {}
         )
         dict_request_kwargs["inferenceConfig"] = inference_config
+        if self._is_nova_high(dict_request_kwargs.get("additionalModelRequestFields")):
+            self._drop_nova_max_tokens(inference_config, caller_max_tokens)
         inference_config.update(
             self._temperature_request_kwargs(
                 str_reject_reason=self._converse_temperature_reject_reason(
@@ -2077,15 +2159,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         ):
             # Early return: Claude thinking requires the default temperature.
             return TEMPERATURE_REASON_THINKING_ON
-        dict_reasoning: Any = (
-            dict_fields.get("reasoningConfig")
-            if isinstance(dict_fields, dict)
-            else None
-        )
-        if (
-            isinstance(dict_reasoning, dict)
-            and str(dict_reasoning.get("maxReasoningEffort") or "").lower() == "high"
-        ):
+        if self._is_nova_high(dict_fields):
             # Early return: Nova 2 at high effort rejects sampling parameters.
             return TEMPERATURE_REASON_THINKING_ON
         # Normal return: the request can carry a temperature.
@@ -2290,7 +2364,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         AIToolAdapterBedrock.apply_request_fields(
             dict_request_kwargs, tool_request, messages
         )
-        self._apply_converse_call_options(dict_request_kwargs)
+        self._apply_converse_call_options(
+            dict_request_kwargs,
+            max_response_tokens or self._max_tokens_option(dict_merge_options),
+        )
         # Normal return with the request.
         return dict_request_kwargs
 
@@ -2322,6 +2399,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             dict_merge_options=dict_merge_options,
             prompt_cache=prompt_cache,
         )
+        call_client = self._client_for_thinking(call_client, dict_request_kwargs)
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
             self._build_conversation_observability_metadata(
                 system_prompt=system_prompt,
@@ -2383,6 +2461,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             dict_merge_options=dict_merge_options,
             prompt_cache=prompt_cache,
         )
+        call_client = self._client_for_thinking(call_client, dict_request_kwargs)
 
         def _open() -> OpenTurnStream:
             event_stream: Any = self._execute_converse_with_retries(
@@ -2874,7 +2953,15 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             )
         )
         dict_request_kwargs.update(dict_merge_options)
-        self._apply_converse_call_options(dict_request_kwargs)
+        self._apply_converse_call_options(
+            dict_request_kwargs,
+            (
+                max_response_tokens
+                if max_response_tokens != self.STRUCTURED_DEFAULT_MAX_RESPONSE_TOKENS
+                else self._max_tokens_option(dict_merge_options)
+            ),
+        )
+        call_client = self._client_for_thinking(call_client, dict_request_kwargs)
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = {
             "response_mode": self.RESPONSE_MODE_STRUCTURED,
             "prompt_char_count": len(prompt) if prompt else 0,

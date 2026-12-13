@@ -1,4 +1,4 @@
-# ai-api-unified 4.16.0
+# ai-api-unified 4.16.1
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -51,12 +51,12 @@ models is a configuration change: set the capability's engine and model in
 <!-- supported-models:start -->
 | Capability | Provider | Engine (`<section>.engine`) | Models |
 | --- | --- | --- | --- |
-| Completions | OpenAI | `openai`, `openai-responses` | `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` (default), `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano` ⚠ until 2027-04-01, `gpt-5.2`, `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-4.1` ⚠ until 2027-01-14, `gpt-4.1-mini` ⚠ until 2027-01-14, `gpt-4o` ⚠ until 2027-01-14, `gpt-4o-mini` ⚠ until 2027-01-14 |
+| Completions | OpenAI | `openai`, `openai-responses` | `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` (default), `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano` ⚠ until 2027-04-01, `gpt-5.2`, `gpt-4.1` ⚠ until 2027-01-14, `gpt-4.1-mini` ⚠ until 2027-01-14, `gpt-4o` ⚠ until 2027-01-14, `gpt-4o-mini` ⚠ until 2027-01-14 |
 | Completions | Anthropic | `claude` | `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5` (default), `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-haiku-4-5` |
 | Completions | Google | `google-gemini` | `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-3.8-flash` (default), `gemini-3.7-flash` ⚠, `gemini-3.6-flash`, `gemini-3.5-flash` ⚠, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` ⚠ until 2027-05-07, `gemini-3.1-pro-preview`, `gemini-2.5-pro` ⚠ until 2026-12-01, `gemini-2.5-flash` ⚠ until 2026-12-01, `gemini-2.5-flash-lite` |
-| Completions | Amazon Bedrock: Amazon Nova | `bedrock`, `nova` | `us.amazon.nova-2-lite-v1:0`, `amazon.nova-micro-v1:0`, `amazon.nova-lite-v1:0` (default), `amazon.nova-pro-v1:0`, `amazon.nova-premier-v1:0` |
+| Completions | Amazon Bedrock: Amazon Nova | `bedrock`, `nova` | `us.amazon.nova-2-lite-v1:0`, `amazon.nova-micro-v1:0`, `amazon.nova-lite-v1:0` (default), `amazon.nova-pro-v1:0` |
 | Completions | Amazon Bedrock: Amazon Ergo | `bedrock` | `us.amazon.ergo-1.0`, `global.amazon.ergo-1.0` |
-| Completions | Amazon Bedrock: Anthropic Claude | `bedrock`, `anthropic` | `us.anthropic.claude-fable-5-2`, `us.anthropic.claude-fable-5-1`, `us.anthropic.claude-opus-5-5`, `us.anthropic.claude-sonnet-5-5`, `us.anthropic.claude-haiku-5-5`, `us.anthropic.claude-opus-5`, `us.anthropic.claude-sonnet-5`, `us.anthropic.claude-3-5-haiku-20241022-v1:0` |
+| Completions | Amazon Bedrock: Anthropic Claude | `bedrock`, `anthropic` | `us.anthropic.claude-fable-5-2`, `us.anthropic.claude-fable-5-1`, `us.anthropic.claude-opus-5-5`, `us.anthropic.claude-sonnet-5-5`, `us.anthropic.claude-haiku-5-5`, `us.anthropic.claude-opus-5`, `us.anthropic.claude-sonnet-5` |
 | Completions | Amazon Bedrock: DeepSeek | `bedrock` | `deepseek.v3.2`, `us.deepseek.r1-v1:0` |
 | Completions | Amazon Bedrock: Qwen (Alibaba) | `bedrock` | `qwen.qwen3-next-80b-a3b`, `qwen.qwen3-235b-a22b-2507-v1:0`, `qwen.qwen3-coder-next`, `qwen.qwen3-32b-v1:0` |
 | Completions | Amazon Bedrock: GLM (Z.ai) | `bedrock` | `zai.glm-5`, `zai.glm-4.7`, `zai.glm-4.7-flash` |
@@ -70,7 +70,7 @@ models is a configuration change: set the capability's engine and model in
 | Classification | Google Gemini Decisions API | `google-gemini-decisions` | `gemini-decision-1` (default) |
 | Classification | TypeSafe Jev | `jev` | `jev-latest` (default), `jev-1.14.0`, `jev-1.13.0` |
 | Classification | Any completions engine with structured output | `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` | the engine's completions models above, except Nova |
-| Images | OpenAI | `openai` | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst` (default), `gpt-image-2.5-flare`, `gpt-image-2` ⚠ until 2027-02-10, `gpt-image-1.5` ⚠ until 2026-12-01, `gpt-image-1-mini` ⚠ until 2026-12-01 |
+| Images | OpenAI | `openai` | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst` (default), `gpt-image-2.5-flare`, `gpt-image-2` ⚠ until 2027-02-10 |
 | Images | Google | `google-gemini` | `gemini-nano-banana-2.1` (default), `gemini-3.1-flash-image` ⚠, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-2.5-flash-image` ⚠ until 2026-10-02 |
 | Images | Amazon Bedrock: Nova Canvas | `nova-canvas`, `bedrock`, `nova` | `amazon.nova-canvas-v1:0` (default) |
 | Video | Google | `google-gemini` | `veo-3.1-generate-preview`, `veo-3.1-fast-generate-preview`, `veo-3.1-lite-generate-preview` (default) |
@@ -645,12 +645,18 @@ How each engine applies a level:
 | `google-gemini` | Gemini 3 Pro | nearest: `low` | nearest: `low` | `LOW` / nearest / `HIGH` / nearest: `HIGH` |
 | `google-gemini` | Gemini 2.5 Flash, Flash Lite | `thinking_budget: 0` | nearest: `off` | `thinking_budget` 1024 / 8192 / 16384 / 24576 |
 | `google-gemini` | Gemini 2.5 Pro | nearest: `low` | nearest: `low` | `thinking_budget` 1024 / 8192 / 16384 / 32768 |
-| Bedrock | Nova 2 Lite, Nova 2 Pro | `reasoningConfig.type: disabled` | nearest: `off` | `maxReasoningEffort` `low` / `medium` / `high` / nearest: `high`; `high` drops temperature, topP, and topK |
+| Bedrock | Nova 2 Lite, Nova 2 Pro | `reasoningConfig.type: disabled` | nearest: `off` | `maxReasoningEffort` `low` / `medium` / `high` / nearest: `high`; `high` drops temperature, topP, topK, and the output limit |
 | Bedrock | Nova 1, DeepSeek, Qwen, GLM | no control | no control | no control |
 
 On Bedrock the Claude and Nova 2 fields travel under
 `additionalModelRequestFields`. AWS documents no thinking control for the
 DeepSeek, Qwen, and GLM models it hosts, so those record no control.
+
+Nova 2 accepts no output limit at `high`: the library leaves out
+`max_response_tokens` and logs a warning if you set it. An answer can then run
+to 128K tokens and take minutes, so the library waits up to 60 minutes for it
+unless you set `request_timeout_seconds` or pass your own `bedrock_client`. Use
+`medium` to keep a limit on length and cost.
 
 An OpenAI-compatible server's thinking control cannot be discovered, so
 `providers.openai_compatible.thinking_control` declares it:
@@ -1770,11 +1776,15 @@ enrichment can still price usage recorded before the withdrawal date. As of
 API shut down 2026-09-24 with no replacement), `dall-e-2` / `dall-e-3`,
 Google Imagen 4, and Veo 2.0 / 3.0 are retired. As of 3.31.0, `o4-mini`,
 `gpt-4.1-nano`, and `gpt-image-1` (shut down 2026-10-23) and
-`gpt-5.1-codex-max` (2026-07-23) are retired. Deprecated, with the
-provider's shutdown date: `claude-sonnet-4-5` (2026-11-30), `gemini-2.5-pro`
-and `gemini-2.5-flash` (2026-12-01), `gpt-image-1-mini` and `gpt-image-1.5`
-(2026-12-01), `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, and `gpt-4.1-mini`
-(2027-01-14), `gpt-image-2` (2027-02-10), `gpt-5.4-nano` (2027-04-01),
+`gpt-5.1-codex-max` (2026-07-23) are retired. As of 4.16.1, `gpt-5`,
+`gpt-5-mini`, and `gpt-5-nano` (2026-12-11), `gpt-image-1.5` and
+`gpt-image-1-mini` (2026-12-01), `claude-sonnet-4-5` (2026-11-30), and, on
+Bedrock, `amazon.nova-premier-v1:0` and
+`us.anthropic.claude-3-5-haiku-20241022-v1:0` are retired. Azure keeps its own
+dates, so a deployment mapped to a model OpenAI retired still works there.
+Deprecated, with the provider's shutdown date: `gemini-2.5-pro`
+and `gemini-2.5-flash` (2026-12-01), `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, and
+`gpt-4.1-mini` (2027-01-14), `gpt-image-2` (2027-02-10), `gpt-5.4-nano` (2027-04-01),
 `gemini-3.1-flash-lite` (2027-05-07), and `gemini-2.5-flash-image`
 (2026-10-02). `gemini-3.7-flash`, `gemini-3.5-flash`, and
 `gemini-3.1-flash-image` are deprecated with no shutdown date.

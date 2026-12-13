@@ -158,8 +158,8 @@ class TestClaudeMapping:
             "claude-3-5-haiku-20241022", L.MEDIUM, max_tokens=16000
         )
         assert fields == {} and reason == "no_thinking_control"
-        # The native engine retires this id; Bedrock still catalogs it.
-        client = _bedrock("us.anthropic.claude-3-5-haiku-20241022-v1:0")
+        # A model ID the catalog does not list is still classified by name.
+        client = _bedrock("us.anthropic.claude-3-haiku-20240307-v1:0")
         client.send_prompt("hi")
         assert (
             "additionalModelRequestFields"
@@ -883,6 +883,41 @@ class TestBatchThinking:
         assert job.thinking["b"].applied is L.HIGH
 
 
+def _nova_2() -> Any:
+    """A Nova 2 client whose per-timeout clients are distinct from its own."""
+    client: Any = _bedrock("us.amazon.nova-2-lite-v1:0")
+    client.client.converse.return_value = {
+        "output": {
+            "message": {"role": "assistant", "content": [{"text": '{"word": "hi"}'}]}
+        },
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 9, "outputTokens": 2, "totalTokens": 11},
+    }
+    client.client.converse_stream.side_effect = lambda **kwargs: {
+        "stream": iter(
+            [
+                {"messageStart": {"role": "assistant"}},
+                {
+                    "contentBlockDelta": {
+                        "contentBlockIndex": 0,
+                        "delta": {"text": "hi"},
+                    }
+                },
+                {"contentBlockStop": {"contentBlockIndex": 0}},
+                {"messageStop": {"stopReason": "end_turn"}},
+            ]
+        )
+    }
+    # Its calls land on the same mocks, so a test can read every request.
+    client._create_runtime_client = Mock(
+        return_value=Mock(
+            converse=client.client.converse,
+            converse_stream=client.client.converse_stream,
+        )
+    )
+    return client
+
+
 class TestNovaReasoning:
     @pytest.mark.parametrize(
         ("level", "expected", "applied"),
@@ -896,18 +931,107 @@ class TestNovaReasoning:
     def test_levels_map_to_reasoning_config(
         self, level: AIThinkingLevel, expected: dict, applied: AIThinkingLevel
     ) -> None:
-        client = _bedrock("us.amazon.nova-2-lite-v1:0")
+        client = _nova_2()
         client.send_prompt("hi", other_params=_Params(thinking=level))
         kwargs = client.client.converse.call_args.kwargs
         assert kwargs["additionalModelRequestFields"] == {"reasoningConfig": expected}
         assert client.last_thinking.applied is applied
 
-    def test_high_effort_drops_sampling_parameters(self) -> None:
-        client = _bedrock("us.amazon.nova-2-lite-v1:0")
-        client.send_prompt("hi", other_params=_Params(thinking=L.HIGH))
-        assert "temperature" not in client.client.converse.call_args.kwargs.get(
-            "inferenceConfig", {}
+    def test_high_effort_sends_no_limit_and_no_sampling_on_any_path(self) -> None:
+        # AWS refuses the request otherwise.
+        params = _Params(thinking=L.HIGH)
+        options: dict[str, Any] = {"thinking_level": "high"}
+        messages = [{"role": "user", "content": [{"text": "hi"}]}]
+        schema: dict[str, Any] = {"type": "object", "properties": {}}
+        client = _nova_2()
+        client.send_prompt("hi", other_params=params)
+        client.strict_schema_prompt("hi", _Word, other_params=params)
+        client.send_conversation("s", messages, provider_options=options)
+        client.send_structured_output(
+            prompt="hi", response_schema=schema, provider_options=options
         )
+        list(client.send_prompt_streaming("hi", other_params=params))
+        list(
+            client.send_conversation_streaming("s", messages, provider_options=options)
+        )
+        list_calls = [
+            *client.client.converse.call_args_list,
+            *client.client.converse_stream.call_args_list,
+        ]
+        assert len(list_calls) == 6
+        for call in list_calls:
+            dict_reasoning = call.kwargs["additionalModelRequestFields"]
+            assert dict_reasoning["reasoningConfig"]["maxReasoningEffort"] == "high"
+            assert not {"maxTokens", "temperature", "topP", "topK"} & set(
+                call.kwargs["inferenceConfig"]
+            )
+
+    def test_medium_effort_keeps_the_callers_limit(self) -> None:
+        client = _nova_2()
+        client.send_prompt(
+            "hi", max_response_tokens=300, other_params=_Params(thinking=L.MEDIUM)
+        )
+        call = client.client.converse.call_args
+        assert call.kwargs["inferenceConfig"]["maxTokens"] == 300
+
+    def test_a_dropped_limit_is_logged_once(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = _nova_2()
+        params = _Params(thinking=L.HIGH)
+        with caplog.at_level(logging.WARNING):
+            client.send_prompt("hi", other_params=params)
+            assert "output limit" not in caplog.text
+            for _ in range(2):
+                client.send_prompt("hi", max_response_tokens=300, other_params=params)
+        assert caplog.text.count("the limit of 300 tokens was not sent") == 1
+
+    def test_high_effort_set_in_provider_options_sends_no_limit(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = _nova_2()
+        options: dict[str, Any] = {
+            "inferenceConfig": {"maxTokens": 300, "stopSequences": ["END"]},
+            "additionalModelRequestFields": {
+                "reasoningConfig": {"type": "enabled", "maxReasoningEffort": "high"}
+            },
+        }
+        with caplog.at_level(logging.WARNING):
+            client.send_conversation(
+                "s",
+                [{"role": "user", "content": [{"text": "hi"}]}],
+                provider_options=options,
+            )
+        call = client.client.converse.call_args
+        assert call.kwargs["inferenceConfig"] == {"stopSequences": ["END"]}
+        assert options["inferenceConfig"]["maxTokens"] == 300
+        assert "the limit of 300 tokens was not sent" in caplog.text
+
+    def test_high_effort_waits_longer_than_the_sdk_default(self) -> None:
+        client = _nova_2()
+        params = _Params(thinking=L.HIGH)
+        client.send_prompt("hi", other_params=_Params(thinking=L.MEDIUM))
+        client._create_runtime_client.assert_not_called()
+        client.send_prompt("hi", other_params=params)
+        list(client.send_prompt_streaming("hi", other_params=params))
+        # One client, kept for later calls.
+        client._create_runtime_client.assert_called_once()
+        config = client._create_runtime_client.call_args.kwargs["config"]
+        assert config.read_timeout == 3600
+
+    def test_the_callers_timeout_or_client_wins_at_high_effort(self) -> None:
+        client = _nova_2()
+        params = _Params(thinking=L.HIGH)
+        client.send_prompt("hi", request_timeout_seconds=5, other_params=params)
+        client._create_runtime_client.assert_called_once()
+        config = client._create_runtime_client.call_args.kwargs["config"]
+        assert config.read_timeout == 5
+
+        injected = _nova_2()
+        injected._bool_injected_client = True
+        injected.send_prompt("hi", other_params=params)
+        injected._create_runtime_client.assert_not_called()
+        injected.client.converse.assert_called_once()
 
     def test_forced_tool_choice_does_not_turn_nova_reasoning_off(self) -> None:
         from ai_api_unified.ai_base import AITool

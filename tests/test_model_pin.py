@@ -266,13 +266,13 @@ class TestFactory:
     def test_single_client_gets_pin_support(self) -> None:
         client = self._build(fallbacks=[])
         pin = resolve_model_pin(
-            "claude:claude-sonnet-4-5", client._known_pin_candidates()
+            "claude:claude-sonnet-4-6", client._known_pin_candidates()
         )
         chain = client._model_pin_target(pin)
         assert isinstance(chain, AiFallbackCompletions)
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
             int_index = chain._pin_index(pin)
-        assert chain._clients[int_index].model_name == "claude-sonnet-4-5"
+        assert chain._clients[int_index].model_name == "claude-sonnet-4-6"
         assert chain.config_id == client.config_id
 
     def test_policy_denies_a_pinned_model(self, models_file: Any) -> None:

@@ -159,7 +159,7 @@ class TestCapabilityFlags:
             ("us.anthropic.claude-opus-5", True),
             ("us.anthropic.claude-3-7-sonnet-20250219-v1:0", True),
             ("amazon.nova-lite-v1:0", True),
-            ("us.anthropic.claude-3-5-haiku-20241022-v1:0", False),
+            ("us.anthropic.claude-3-haiku-20240307-v1:0", False),
             ("deepseek.v3.2", False),
         ],
     )
@@ -569,7 +569,7 @@ class TestBedrockImplicitFlag:
         [
             ("us.anthropic.claude-opus-5", True),
             ("amazon.nova-lite-v1:0", True),
-            ("us.anthropic.claude-3-5-haiku-20241022-v1:0", False),
+            ("us.anthropic.claude-3-haiku-20240307-v1:0", False),
             ("deepseek.v3.2", False),
         ],
     )

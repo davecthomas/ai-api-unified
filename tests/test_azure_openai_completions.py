@@ -208,6 +208,11 @@ class TestDeployments:
         _build(AZURE_OPENAI_DEPLOYMENTS=f"{DEPLOYMENT}=gpt-4.1")
         assert list_checked == [("openai", "gpt-4.1")]
 
+    def test_a_model_openai_retired_still_runs_on_azure(self) -> None:
+        # Azure serves gpt-5 until 2027; OpenAI shut it down on 2026-12-11.
+        client = _build(AZURE_OPENAI_DEPLOYMENTS=f"{DEPLOYMENT}=gpt-5")
+        assert client.capabilities.pricing is not None
+
     def test_unmapped_deployment_warns_and_runs_unpriced(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:

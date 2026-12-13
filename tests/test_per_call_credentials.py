@@ -65,7 +65,7 @@ TUPLE_ALL_KEYS: tuple[str, ...] = (
 
 CLAUDE_MODEL: str = "claude-haiku-4-5"
 CLAUDE_OTHER_MODEL: str = "claude-sonnet-5"
-OPENAI_MODEL: str = "gpt-5-mini"
+OPENAI_MODEL: str = "gpt-5.4-mini"
 
 DICT_BASE_ENV: dict[str, str] = {
     # Blank turns the repository's own models.json off for these tests.

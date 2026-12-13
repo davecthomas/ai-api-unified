@@ -47,9 +47,11 @@ from ..middleware.request_cost import (
     PRICING_MODEL_METADATA_KEY,
     PRICING_PROVIDER_METADATA_KEY,
 )
+from ..pricing.model_pricing import AIModelInfo, ModelLifecycleStatus
 from ..pricing.pricing_registry import (
     DICT_MODEL_INFO,
     enforce_model_lifecycle,
+    get_model_info,
     get_model_pricing,
 )
 from .ai_openai_compatible_completions import AiOpenAICompatibleCompletions
@@ -278,7 +280,15 @@ class AiAzureOpenAICompletions(AiOpenAICompatibleCompletions):
             else PROVIDER_OPENAI
         )
         self._pricing_target = (str_provider, str_model)
-        enforce_model_lifecycle(str_provider, str_model)
+        model_info: AIModelInfo | None = get_model_info(str_provider, str_model)
+        if (
+            str_provider == PROVIDER_AZURE_OPENAI
+            or model_info is None
+            or model_info.status is not ModelLifecycleStatus.RETIRED
+        ):
+            # Azure sets its own retirement dates, often months after
+            # OpenAI's, so a model OpenAI retired may still be served here.
+            enforce_model_lifecycle(str_provider, str_model)
         # The capabilities were built during init, before the mapping was
         # read, so they are rebuilt to pick up the deployment's price.
         self._capabilities = self._build_capabilities()

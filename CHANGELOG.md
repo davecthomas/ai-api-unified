@@ -4,6 +4,30 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.16.1
+
+### Fixed
+
+- Nova 2 failed on every call at `high` thinking, because AWS rejects an
+  output limit there and the library always sent one. It now leaves the limit
+  out, and logs a warning if the caller set one. An answer at `high` can run to
+  128K tokens; use `medium` to keep a limit.
+- A Nova 2 call at `high` waits up to 60 minutes for the answer, as AWS
+  recommends, and not the AWS SDK's 60 seconds. `request_timeout_seconds` and a
+  caller's own `bedrock_client` still decide when given.
+- Azure deployments mapped to a model OpenAI has retired are no longer refused.
+  Azure sets its own retirement dates, and still serves `gpt-4.1-nano`, for
+  example.
+
+### Changed
+
+- These models no longer exist at their providers, and now raise
+  `AiProviderConfigurationError` with a replacement when a client is built.
+  Before, the first call failed: `gpt-5`, `gpt-5-mini`, `gpt-5-nano`,
+  `gpt-image-1.5`, `gpt-image-1-mini`, `claude-sonnet-4-5`, and, on Bedrock,
+  `amazon.nova-premier-v1:0` and
+  `us.anthropic.claude-3-5-haiku-20241022-v1:0`.
+
 ## 4.16.0
 
 ### Added
