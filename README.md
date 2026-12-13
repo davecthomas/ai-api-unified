@@ -905,21 +905,21 @@ sandbox. You name it on the call and write no schema for it. The provider
 runs most of them while the model writes, and the turn comes back finished.
 Four of them run on your side: the model asks, and your code does the work.
 
-| Kind | What the model can do | Runs on | `claude` | `openai-responses` | `google-gemini` | `bedrock` (Nova 2) |
+| Kind | What the model can do | Runs on | `claude` | `openai-responses` | `google-gemini` | `bedrock` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `web_search` | Search the web and cite the pages it used | Provider | Yes | Yes | Yes | Yes |
+| `web_search` | Search the web and cite the pages it used | Provider | Yes | Yes | Yes | Nova 2 |
 | `web_fetch` | Read the page at a URL | Provider | Yes | | Yes | |
-| `code_execution` | Write code and run it in a sandbox | Provider | Yes | Yes | Yes | Yes |
+| `code_execution` | Write code and run it in a sandbox | Provider | Yes | Yes | Yes | Nova 2 |
 | `file_search` | Search files you stored with the provider | Provider | | Yes | Yes | |
 | `image_generation` | Make or edit an image | Provider | | Yes | | |
 | `maps` | Look up places | Provider | | | Yes | |
 | `mcp` | Call the tools of a remote MCP server | Provider | Yes | Yes | | |
 | `tool_search` | Find your own tools that you marked `defer_loading` | Provider | Yes | Yes | | |
 | `advisor` | Ask a stronger model for advice | Provider | Yes | | | |
-| `shell` | Ask you to run a shell command | Your code | Yes | Yes | | |
-| `text_editor` | Ask you to view or edit a file | Your code | Yes | | | |
+| `shell` | Ask you to run a shell command | Your code | Yes | Yes | | Claude 4 and later |
+| `text_editor` | Ask you to view or edit a file | Your code | Yes | | | Claude 4 and later |
 | `apply_patch` | Ask you to create, change, or delete a file | Your code | | Yes | | |
-| `memory` | Ask you to read or write its memory files | Your code | Yes | | | |
+| `memory` | Ask you to read or write its memory files | Your code | Yes | | | Claude 4 and later |
 
 Pass `builtin_tools` on a conversation call:
 
@@ -1020,7 +1020,7 @@ rule under Options raises `ValueError`.
 | `claude` | `web_search`, `web_fetch`: `max_uses`, domain lists. `mcp`: **`server_label`**, **`server_url`**, `authorization`, `allowed_tools`. `tool_search`: `variant` (`bm25`, `regex`). `advisor`: **`model`**, `max_uses`, `max_tokens`, `caching`. `text_editor`: `max_characters`. |
 | `openai-responses` | `web_search`: `max_uses`, domain lists, `search_context_size`, `user_location`. `file_search`: **`vector_store_ids`**, `max_uses`, `max_num_results`, `filters`. `code_execution`: `container`. `mcp`: **`server_label`**, **`server_url`**, `authorization`, `allowed_tools`, `require_approval`. `image_generation`: `size`, `quality`, `output_format`, `background`. `shell`: `environment`. |
 | `google-gemini` | `web_search`: `time_range_filter`. `maps`: `latitude`, `longitude`, `language_code`, `enable_widget`. `file_search`: **`file_search_store_names`**, `top_k`, `metadata_filter`. |
-| `bedrock` | None. |
+| `bedrock` | `text_editor`: `max_characters`. |
 
 Per provider:
 
@@ -1049,7 +1049,13 @@ Per provider:
   system tool, for example
   `arn:aws:bedrock::<account>:system-tool/amazon.nova_grounding`. AWS runs
   the web search in US regions only, so it needs a US inference profile
-  (`us.amazon.nova-2-lite-v1:0`). A source has a URL and no title.
+  (`us.amazon.nova-2-lite-v1:0`). A source has a URL and no title. Nova can spend
+  the whole token limit on reasoning and return no text. The library allows 4,096
+  tokens on these calls by default, and a search can need more, so raise
+  `max_response_tokens` if an answer comes back empty.
+- **Claude on Bedrock.** AWS runs none of Claude's tools, so web search and the
+  other tools that run at the provider need the `claude` engine. Offer a tool
+  again on every later turn of a conversation that used it.
 
 The `openai`, `azure-openai`, and `openai-compatible` engines have no built-in
 tools, and neither does a `claude` or `openai-responses` client pointed at

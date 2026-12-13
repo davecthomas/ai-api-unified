@@ -880,17 +880,21 @@ BEDROCK_MESSAGES: list[dict[str, Any]] = [
 
 
 class TestBedrock:
-    def test_only_nova_2_has_system_tools(self) -> None:
+    def test_the_catalog_depends_on_the_model_family(self) -> None:
         assert set(
             _bedrock_client("us.amazon.nova-2-lite-v1:0").capabilities.builtin_tools
         ) == {AIBuiltinToolKind.WEB_SEARCH, AIBuiltinToolKind.CODE_EXECUTION}
         assert _bedrock_client("amazon.nova-lite-v1:0").capabilities.builtin_tools == ()
-        assert (
+        # AWS runs none of Claude's tools; Claude can still ask the caller to.
+        assert set(
             _bedrock_client(
                 "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
             ).capabilities.builtin_tools
-            == ()
-        )
+        ) == {
+            AIBuiltinToolKind.SHELL,
+            AIBuiltinToolKind.TEXT_EDITOR,
+            AIBuiltinToolKind.MEMORY,
+        }
 
     def test_a_search_aws_ran_is_a_use_and_not_a_tool_call(self) -> None:
         client = _bedrock_client("us.amazon.nova-2-lite-v1:0")
