@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import mimetypes
 import re
 from typing import Any, ClassVar
 
@@ -75,6 +76,10 @@ DICT_TYPED_CALL_KINDS: dict[str, str | None] = {
 STR_TYPED_ID_SEPARATOR: str = ":"
 
 REGEX_GPT_VERSION: re.Pattern[str] = re.compile(r"^gpt-(\d+)(?:\.(\d+))?")
+
+# The API leaves a code run's output out of the response unless asked.
+INCLUDE_CODE_OUTPUTS: str = "code_interpreter_call.outputs"
+REGEX_DATA_URL: re.Pattern[str] = re.compile(r"^data:([^;,]+);base64,(.*)$", re.DOTALL)
 
 STR_SHARED_LIMIT: str = (
     "Most built-in tool calls in the response. OpenAI takes one limit for "
@@ -137,7 +142,11 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
     SPEC_CODE_EXECUTION: ClassVar[AIBuiltinToolSpec] = AIBuiltinToolSpec(
         kind=KIND_CODE_EXECUTION,
         provider_type="code_interpreter",
-        description="Runs Python in OpenAI's sandboxed container.",
+        description=(
+            "Runs Python in OpenAI's sandboxed container. The call reports "
+            "what the code printed and the images it showed. OpenAI marks "
+            "code that raised as completed, with no output."
+        ),
         options=(
             AIBuiltinToolOptionSpec(
                 name="container",
@@ -330,6 +339,7 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
                 if dict_filters:
                     dict_tool["filters"] = dict_filters
             elif tool.kind == KIND_CODE_EXECUTION:
+                request.request_fields["include"] = [INCLUDE_CODE_OUTPUTS]
                 dict_tool = {
                     "type": "code_interpreter",
                     "container": dict_options.pop("container", None)
@@ -435,7 +445,7 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
             }
         if str_type == ITEM_TOOL_SEARCH_CALL:
             # Normal return with the search arguments.
-            return dict(_parsed_json(dict_item.get("arguments")) or {})
+            return _parsed_object(dict_item.get("arguments"))
         # A computer call: its actions and pending safety checks.
         return {
             str_key: value
@@ -474,10 +484,12 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
                 "output": output if isinstance(output, str) else json.dumps(result),
             }
         if str_type == ITEM_MCP_APPROVAL_REQUEST:
+            # Only an explicit true approves: a result that says nothing, or
+            # says it some other way, must not let the call run.
             dict_response: dict[str, Any] = {
                 "type": "mcp_approval_response",
                 "approval_request_id": str_call_id,
-                "approve": bool(result.get("approve", not is_error)),
+                "approve": result.get("approve") is True and not is_error,
             }
             if result.get("reason"):
                 dict_response["reason"] = str(result["reason"])
@@ -531,7 +543,8 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
         item. For web search that is each `web_search_call` that searched:
         opening a result page or finding text in it is part of the same
         search. Sources are the pages the answer's `url_citation`
-        annotations cite.
+        annotations cite. A file the answer cites is listed on the call
+        that found it or made it.
 
         Args:
             payload: The response's output items.
@@ -540,7 +553,10 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
         set_answered: set[str] = cls._answered_shell_ids(list_items)
         report: AIBuiltinToolReport = AIBuiltinToolReport()
         dict_by_call_id: dict[str, AIBuiltinToolCall] = {}
-        call_code: AIBuiltinToolCall | None = None
+        # The calls a file citation can belong to: the one that ran in the
+        # file's container, and the latest file search.
+        dict_by_container: dict[str, AIBuiltinToolCall] = {}
+        call_files: AIBuiltinToolCall | None = None
         # Loop over the output items, recording each tool the API ran.
         for item in list_items:
             str_type: str = str(item_field(item, "type") or "")
@@ -560,16 +576,16 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
                     bool_count=str_action in ("", "search"),
                 )
             elif str_type == "file_search_call":
-                report.add_call(
-                    AIBuiltinToolCall(
-                        id=str_id,
-                        kind=KIND_FILE_SEARCH,
-                        ok=bool_done,
-                        input={"queries": list(item_field(item, "queries") or [])},
-                    )
+                call_files = AIBuiltinToolCall(
+                    id=str_id,
+                    kind=KIND_FILE_SEARCH,
+                    ok=bool_done,
+                    input={"queries": list(item_field(item, "queries") or [])},
                 )
+                report.add_call(call_files)
             elif str_type == "code_interpreter_call":
-                call_code = AIBuiltinToolCall(
+                str_container: str = str(item_field(item, "container_id") or "")
+                call_code: AIBuiltinToolCall = AIBuiltinToolCall(
                     id=str_id,
                     kind=KIND_CODE_EXECUTION,
                     ok=bool_done,
@@ -578,8 +594,10 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
                         "container_id": item_field(item, "container_id"),
                     },
                     output=cls._code_logs(item_field(item, "outputs")),
+                    files=cls._code_images(item_field(item, "outputs")),
                 )
                 report.add_call(call_code)
+                dict_by_container[str_container] = call_code
             elif str_type == "image_generation_call":
                 report.add_call(cls._image_call(item, str_id))
             elif str_type == "mcp_call":
@@ -603,7 +621,7 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
                     id=str_id,
                     kind=KIND_TOOL_SEARCH,
                     ok=bool_done,
-                    input=dict(_parsed_json(item_field(item, "arguments")) or {}),
+                    input=_parsed_object(item_field(item, "arguments")),
                 )
                 report.add_call(call_search)
                 dict_by_call_id["tool_search"] = call_search
@@ -624,14 +642,22 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
             elif str_type == ITEM_SHELL_CALL:
                 str_call_id: str = str(item_field(item, "call_id") or "")
                 if str_call_id in set_answered:
+                    str_shell_container: str = str(
+                        item_field(item_field(item, "environment"), "container_id")
+                        or ""
+                    )
                     call_shell: AIBuiltinToolCall = AIBuiltinToolCall(
                         id=str_call_id or str_id,
                         kind=KIND_SHELL,
                         ok=bool_done,
-                        input=item_dict(item_field(item, "action")),
+                        input={
+                            **item_dict(item_field(item, "action")),
+                            "container_id": str_shell_container or None,
+                        },
                     )
                     report.add_call(call_shell)
                     dict_by_call_id[str_call_id] = call_shell
+                    dict_by_container[str_shell_container] = call_shell
             elif str_type == "shell_call_output":
                 call_ran: AIBuiltinToolCall | None = dict_by_call_id.get(
                     str(item_field(item, "call_id") or "")
@@ -648,23 +674,15 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
                                 item_field(annotation, "url"),
                                 item_field(annotation, "title"),
                             )
-                        elif (
-                            str_annotation == "container_file_citation"
-                            and call_code is not None
-                        ):
-                            call_code.files.append(
-                                AIBuiltinToolFile(
-                                    file_id=_text_or_none(
-                                        item_field(annotation, "file_id")
-                                    ),
-                                    container_id=_text_or_none(
-                                        item_field(annotation, "container_id")
-                                    ),
-                                    name=_text_or_none(
-                                        item_field(annotation, "filename")
-                                    ),
-                                )
+                        elif str_annotation == "container_file_citation":
+                            _add_cited_file(
+                                dict_by_container.get(
+                                    str(item_field(annotation, "container_id") or "")
+                                ),
+                                annotation,
                             )
+                        elif str_annotation == "file_citation":
+                            _add_cited_file(call_files, annotation)
         # Normal return with the turn's report.
         return report
 
@@ -682,8 +700,27 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
         )
 
     @staticmethod
+    def _code_images(outputs: Any) -> list[AIBuiltinToolFile]:
+        """The images a code interpreter call showed, such as a plot."""
+        list_files: list[AIBuiltinToolFile] = []
+        # Loop over the outputs; an image is a data URL.
+        for output in outputs or []:
+            match: re.Match[str] | None = REGEX_DATA_URL.match(
+                str(item_field(output, "url") or "")
+            )
+            bytes_image: bytes | None = (
+                _decoded_base64(match.group(2)) if match is not None else None
+            )
+            if match is not None and bytes_image is not None:
+                list_files.append(
+                    AIBuiltinToolFile(mime_type=match.group(1), data=bytes_image)
+                )
+        # Normal return with the images.
+        return list_files
+
+    @staticmethod
     def _shell_text(outputs: Any) -> str | None:
-        """The text a hosted shell call printed."""
+        """What a hosted shell call printed, and how a failed command ended."""
         list_parts: list[str] = []
         # Loop over the commands' results, keeping what each printed.
         for output in outputs or []:
@@ -691,6 +728,12 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
                 str_text: str = str(item_field(output, str_stream) or "")
                 if str_text:
                     list_parts.append(str_text)
+            outcome: Any = item_field(output, "outcome")
+            exit_code: Any = item_field(outcome, "exit_code")
+            if str(item_field(outcome, "type") or "") == "timeout":
+                list_parts.append("[timed out]")
+            elif exit_code:
+                list_parts.append(f"[exit code {exit_code}]")
         # Normal return with the text, or None.
         return "\n".join(list_parts) or None
 
@@ -698,13 +741,7 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
     def _image_call(item: Any, str_id: str | None) -> AIBuiltinToolCall:
         """One image generation call, with the image's bytes."""
         str_format: str = str(item_field(item, "output_format") or "png").lower()
-        result: Any = item_field(item, "result")
-        bytes_image: bytes | None = None
-        if isinstance(result, str) and result:
-            try:
-                bytes_image = base64.b64decode(result, validate=True)
-            except (binascii.Error, ValueError):
-                bytes_image = None
+        bytes_image: bytes | None = _decoded_base64(item_field(item, "result"))
         dict_input: dict[str, Any] = {
             str_name: item_field(item, str_name)
             for str_name in ("revised_prompt", "size", "quality", "background")
@@ -722,6 +759,55 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
                 else []
             ),
         )
+
+
+def _decoded_base64(value: Any) -> bytes | None:
+    """Base64 text as bytes; None when it is empty or not base64."""
+    if not isinstance(value, str) or not value:
+        # Early return: nothing to decode.
+        return None
+    try:
+        # Normal return with the bytes.
+        return base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        # Normal return: not base64.
+        return None
+
+
+def _add_cited_file(call: AIBuiltinToolCall | None, annotation: Any) -> None:
+    """Lists a file the answer cites on the call it belongs to, once."""
+    str_file_id: str | None = _text_or_none(item_field(annotation, "file_id"))
+    if call is None or str_file_id is None:
+        # Early return: no call to list it on.
+        return None
+    str_name: str | None = _text_or_none(item_field(annotation, "filename"))
+    bool_known: bool = any(file.file_id == str_file_id for file in call.files)
+    # An image the code showed is also cited, under a name made from its id;
+    # the call already has its bytes.
+    bool_shown_image: bool = str(str_name or "").startswith(str_file_id) and any(
+        file.data is not None for file in call.files
+    )
+    if not bool_known and not bool_shown_image:
+        call.files.append(
+            AIBuiltinToolFile(
+                mime_type=mimetypes.guess_type(str_name or "")[0],
+                file_id=str_file_id,
+                container_id=_text_or_none(item_field(annotation, "container_id")),
+                name=str_name,
+            )
+        )
+    # Normal return after listing it.
+    return None
+
+
+def _parsed_object(value: Any) -> dict[str, Any]:
+    """Call arguments as a dict; any other value goes under `arguments`."""
+    parsed: Any = _parsed_json(value)
+    if parsed is None or parsed == "":
+        # Early return: no arguments.
+        return {}
+    # Normal return with the arguments.
+    return dict(parsed) if isinstance(parsed, dict) else {"arguments": parsed}
 
 
 def _parsed_json(value: Any) -> Any:

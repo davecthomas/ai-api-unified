@@ -682,7 +682,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         if list_provider_tools:
             dict_request_kwargs["tools"] = list_provider_tools
         # What the built-in tools need beside their definitions: one limit
-        # on their uses, which the API takes for the whole response.
+        # on their uses, which the API takes for the whole response, and the
+        # outputs the API leaves out unless asked.
         dict_request_kwargs.update(tool_request.request_fields)
         if tool_choice == AI_TOOL_CHOICE_ANY:
             dict_request_kwargs["tool_choice"] = "required"
@@ -694,6 +695,14 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         dict_request_kwargs.update(self._thinking_request_kwargs())
         # provider_options merge last so callers can extend the raw request.
         dict_request_kwargs.update(dict_merge_options)
+        list_include: list[Any] = list(tool_request.request_fields.get("include") or [])
+        if list_include:
+            # A caller's own `include` adds to what the tools ask for.
+            dict_request_kwargs["include"] = list(
+                dict.fromkeys(
+                    [*list_include, *(dict_merge_options.get("include") or [])]
+                )
+            )
         self._apply_reasoning_summary(dict_request_kwargs)
         apply_openai_temperature(self, dict_request_kwargs)
         # Normal return with the Responses-shaped conversation request.
