@@ -4,6 +4,49 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.16.0
+
+### Added
+
+- `send_conversation_streaming` and `asend_conversation_streaming` send text
+  as the model writes it on the `openai`, `openai-responses`, `google-gemini`,
+  and `bedrock` engines, and on Azure and the OpenAI-compatible engines.
+  Before, only `claude` did, and the others sent the whole answer as one
+  piece. `event.thinking` arrives the same way. The finished turn is the one
+  `send_conversation` returns, so callers change nothing.
+- `send_prompt_streaming` with built-in tools gains the same on
+  `openai-responses`, `google-gemini`, and `bedrock`.
+
+### Changed
+
+These apply to streamed conversations, and to streamed prompts with built-in
+tools, on the engines above.
+
+- A fallback chain or router moves to another model only before the first
+  event. A failure partway through an answer now reaches the caller. Before,
+  these engines sent nothing until the answer was complete, so a chain could
+  still switch.
+- Bedrock needs the `bedrock:InvokeModelWithResponseStream` permission. A role
+  with only `bedrock:InvokeModel` gets an `AiProviderRequestError` with status
+  403. `send_conversation` is unaffected.
+- OpenAI may refuse to stream some models for an organization it has not
+  verified. `send_conversation` is the way around it.
+- A stream that ends early raises `AiProviderRequestError`, and so does a turn
+  that stopped in the middle of a tool call. When the provider reported the
+  tokens, the call is still metered.
+- `request_timeout_seconds` limits the wait for each piece, not the whole
+  answer.
+- A turn the caller stops reading early is metered with the tokens reported so
+  far. OpenAI and Bedrock report them only at the end, so such a call shows no
+  tokens.
+
+### Fixed
+
+- On Bedrock, a blank system prompt failed, because Converse refuses an empty
+  text block. The request now leaves the block out.
+- On Bedrock, `AITurnResult.text` left out text that arrived together with its
+  citations.
+
 ## 4.15.0
 
 ### Added

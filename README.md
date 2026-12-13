@@ -1,4 +1,4 @@
-# ai-api-unified 4.15.0
+# ai-api-unified 4.16.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -885,11 +885,24 @@ for event in client.send_conversation_streaming("You are a support agent.", mess
         turn = event.turn                # tool calls, raw_content, usage, cost
 ```
 
-`claude` streams natively, including thinking and tool calls. Other engines
-send the whole answer as one piece, then the turn. A fallback chain or router
-moves to another model only before the first event. Streamed turns skip the
-response cache and the output guardrail checks, and a model pin
-(`provider_options["model"]`) is refused.
+Every engine streams the answer as the model writes it (from 4.16.0; earlier
+versions did so only on `claude`). The finished turn equals the one
+`send_conversation` returns. A tool call arrives whole, on that turn.
+
+- A fallback chain or router moves to another model only before the first
+  event. A failure after that reaches you.
+- A stream that ends early raises `AiProviderRequestError`. So does a turn
+  that stopped in the middle of a tool call, for example at
+  `max_response_tokens`, because the tool would run on incomplete input.
+- `request_timeout_seconds` limits the wait for each piece, not the whole
+  answer.
+- On Bedrock, streamed turns need the `bedrock:InvokeModelWithResponseStream`
+  permission. `send_conversation` needs only `bedrock:InvokeModel`.
+- If an OpenAI-compatible server refuses the `stream_options` field, pass
+  `provider_options={"stream_options": None}`. The turn may then report no
+  token counts.
+- Streamed turns skip the response cache and the output guardrail checks, and
+  a model pin (`provider_options["model"]`) is refused.
 
 `AITurnResult.thinking_text` holds the model's reasoning, on blocking and
 streamed turns. Claude Opus 4.7 and later, Sonnet 5 and 5.5, Haiku 5.5,
@@ -1164,8 +1177,7 @@ for source in stream.sources:
 ```
 
 `asend_prompt_streaming` returns a stream with the same fields. They stay empty
-if you stop reading early. With built-in tools, the `claude` engine sends the
-text as it arrives. The other engines send the whole answer as one piece.
+if you stop reading early.
 
 #### Allow and deny lists for built-in tools
 
