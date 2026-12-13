@@ -1095,7 +1095,8 @@ AIBuiltinTool.native_tool("computer_20251124", name="computer",
 ```
 
 `capabilities.supports_native_builtin_tools` says whether the engine takes
-one. The provider checks the fields.
+one. The provider checks the fields and which models take the tool: this
+example runs on `claude-opus-4-8`, and `claude-haiku-5-5` rejects it.
 
 #### What comes back
 
