@@ -915,8 +915,9 @@ FROZENSET_REQUEST_OWNED_OPTION_KEYS: frozenset[str] = frozenset(
         # Responses API: pull a stored conversation in, unchecked.
         "previous_response_id",
         "conversation",
-        # Adds a web tool.
+        # Add a provider's tools outside `tools`.
         "web_search_options",
+        "mcp_servers",
         # Gemini: per-request base_url, headers and extra_body, which would
         # send the key to any host and replace the checked contents.
         "http_options",
@@ -1574,11 +1575,13 @@ class AIBase(ABC):
                     try:
                         yield item
                     except GeneratorExit:
-                        if not bool_served:
-                            raise
+                        # Closed here, inside the scope, so the provider
+                        # call's cost is recorded in this request's report.
                         close: Any = getattr(iterator, "close", None)
                         if callable(close):
                             close()
+                        if not bool_served:
+                            raise
                         # Early return: the caller stopped after the turn.
                         return
                 if not bool_served:
@@ -6050,7 +6053,13 @@ class AIBaseCompletions(AIBase):
         # Loop over the tools for the first one the policy denies.
         for builtin_tool in tuple_tools:
             str_reason: str | None = policy.denial_reason(
-                adapter.STR_ENGINE, builtin_tool.kind
+                adapter.STR_ENGINE,
+                builtin_tool.kind,
+                native_kind=(
+                    adapter.builtin_kind_of_type(builtin_tool.kind)
+                    if builtin_tool.native
+                    else None
+                ),
             )
             if str_reason is not None:
                 raise AiBuiltinToolDeniedError(

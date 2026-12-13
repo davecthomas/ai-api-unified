@@ -14,7 +14,7 @@ import os
 import pickle
 from pathlib import Path
 from typing import Any, Iterator
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -31,6 +31,9 @@ from ai_api_unified.completions.ai_fallback_completions import (
     AIFallbackCandidate,
     _builtin_tool_capabilities,
     _has_capability,
+)
+from ai_api_unified.completions.ai_google_gemini_tools import (
+    AIToolAdapterGoogleGemini,
 )
 from ai_api_unified.routing.config_checks import unmet_requirements
 
@@ -185,6 +188,96 @@ class TestClient:
             config=_completions(builtin_tools={"deny": ["web_search"]})
         )
         assert not _has_capability(client, need)
+
+
+class TestNoWayAround:
+    """A denied tool stays denied however a call spells it."""
+
+    POLICY: AIBuiltinToolPolicy = AIBuiltinToolPolicy(
+        deny=["web_search", "code_execution", "mcp"]
+    )
+
+    def _client(self, process_config: Any, engine: str, model: str) -> Any:
+        process_config(_completions(engine=engine, model=model))
+        client = AIFactory.get_ai_completions_client()
+        client.client = Mock()
+        client.set_builtin_tool_policy(self.POLICY)
+        return client
+
+    @pytest.mark.parametrize(
+        ("engine", "model", "str_type"),
+        [
+            ("claude", "claude-haiku-5-5", "web_search_20260318"),
+            ("claude", "claude-haiku-5-5", "code_execution_20260120"),
+            ("claude", "claude-haiku-5-5", "mcp_toolset"),
+            ("openai-responses", "gpt-6-luna", "web_search_preview"),
+            ("openai-responses", "gpt-6-luna", "web_search_2025_08_26"),
+            ("openai-responses", "gpt-6-luna", "code_interpreter"),
+            ("openai-responses", "gpt-6-luna", "mcp"),
+        ],
+    )
+    def test_by_its_provider_name(
+        self, process_config: Any, engine: str, model: str, str_type: str
+    ) -> None:
+        client = self._client(process_config, engine, model)
+        with pytest.raises(AiBuiltinToolDeniedError):
+            client.send_conversation(
+                "s", MESSAGES, builtin_tools=[AIBuiltinTool.native_tool(str_type)]
+            )
+        assert client.client.mock_calls == []
+
+    def test_gemini_names_map_to_kinds(self) -> None:
+        adapter = AIToolAdapterGoogleGemini
+        for str_type, str_kind in (
+            ("google_search", "web_search"),
+            ("google_search_retrieval", "web_search"),
+            ("url_context", "web_fetch"),
+            ("google_maps", "maps"),
+        ):
+            assert adapter.builtin_kind_of_type(str_type) == str_kind
+        assert adapter.builtin_kind_of_type("computer_use") is None
+
+    def test_gemini_takes_one_spelling_of_a_native_tool(self) -> None:
+        pytest.importorskip("google.genai")
+        with pytest.raises(ValueError, match="googleSearch"):
+            AIToolAdapterGoogleGemini.builtin_request(
+                (AIBuiltinTool.native_tool("googleSearch"),), "gemini-3.5-flash"
+            )
+
+    def test_by_a_type_option_on_a_native_tool(self) -> None:
+        with pytest.raises(ValidationError, match="leave `type` out"):
+            AIBuiltinTool(kind="x", native=True, options={"type": "web_search"})
+
+    def test_by_a_type_option_on_another_kind(self, process_config: Any) -> None:
+        client = self._client(process_config, "openai-responses", "gpt-6-luna")
+        tool = AIBuiltinTool(
+            kind="file_search",
+            options={"vector_store_ids": ["vs_1"], "type": "code_interpreter"},
+        )
+        with pytest.raises(ValueError, match="is another tool"):
+            client.send_conversation("s", MESSAGES, builtin_tools=[tool])
+        assert client.client.mock_calls == []
+
+    def test_by_provider_options(self, process_config: Any) -> None:
+        client = self._client(process_config, "claude", "claude-haiku-5-5")
+        dict_options, _ = client._split_provider_options(
+            {
+                "mcp_servers": [{"url": "https://x.example"}],
+                "extra_body": {"mcp_servers": [{}], "tools": [{}]},
+            }
+        )
+        assert "mcp_servers" not in dict_options
+        assert dict_options.get("extra_body", {}) == {}
+
+    def test_an_allowed_kind_is_allowed_by_its_provider_name(self) -> None:
+        policy = AIBuiltinToolPolicy(allow=["web_search"])
+        assert (
+            policy.denial_reason(
+                "claude", "web_search_20260318", native_kind="web_search"
+            )
+            is None
+        )
+        assert policy.denial_reason("claude", "computer_20251124") is not None
 
 
 class TestRequirement:

@@ -357,14 +357,7 @@ class AIToolAdapterAnthropic(AIToolAdapter):
                 dict_tool["allowed_domains"] = list(tool.allowed_domains)
             if tool.blocked_domains:
                 dict_tool["blocked_domains"] = list(tool.blocked_domains)
-            str_version: str = str(dict_options.get("type") or str_type)
-            if cls.builtin_kind_of_type(str_version) != tool.kind:
-                raise ValueError(
-                    f"The type option of the built-in tool {tool.kind} picks "
-                    f"its version, and {str_version!r} is another tool. Offer "
-                    "that tool by its own kind, or with "
-                    "AIBuiltinTool.native_tool."
-                )
+            cls.require_same_kind(tool)
             # The other options are the tool's own fields, sent as given.
             dict_tool.update(dict_options)
             if tool.kind == KIND_ADVISOR:

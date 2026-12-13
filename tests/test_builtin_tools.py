@@ -1157,3 +1157,28 @@ def test_a_turn_group_is_shared_when_nested_and_gone_afterwards() -> None:
     with resumed_turn_scope() as str_outer, resumed_turn_scope() as str_inner:
         assert str_inner == str_outer == RESUMED_TURN_ID.get()
     assert RESUMED_TURN_ID.get() is None
+
+
+def test_a_stream_the_caller_abandons_keeps_its_cost_scope() -> None:
+    client = _claude_client()
+    list_order: list[str] = []
+
+    def _provider() -> Any:
+        try:
+            yield "one"
+            yield "two"
+        finally:
+            list_order.append("provider call closed")
+
+    class _Scope(RequestCostScope):
+        def build_report(self, *args: Any, **kwargs: Any) -> Any:
+            list_order.append("report built")
+            return super().build_report(*args, **kwargs)
+
+    with patch("ai_api_unified.middleware.request_cost.RequestCostScope", _Scope):
+        stream = client._stream_with_request_cost_scope("send_prompt", _provider)
+        assert next(stream) == "one"
+        stream.close()
+    # The provider call ends, and records its cost, before the report.
+    assert list_order[0] == "provider call closed"
+    assert "report built" in list_order

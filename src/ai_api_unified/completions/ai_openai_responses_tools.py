@@ -75,6 +75,8 @@ DICT_TYPED_CALL_KINDS: dict[str, str | None] = {
 # Separates the item type from the provider's call id in an AIToolCall id.
 STR_TYPED_ID_SEPARATOR: str = ":"
 
+# The date a dated tool type ends with: web_search_2025_08_26.
+REGEX_TYPE_DATE: re.Pattern[str] = re.compile(r"_\d{4}_\d{2}_\d{2}$")
 REGEX_GPT_VERSION: re.Pattern[str] = re.compile(r"^gpt-(\d+)(?:\.(\d+))?")
 
 # The API leaves a code run's output out of the response unless asked.
@@ -95,6 +97,18 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
 
     STR_ENGINE: ClassVar[str] = "openai-responses"
     BOOL_NATIVE_TOOLS: ClassVar[bool] = True
+    DICT_TYPE_KINDS: ClassVar[dict[str, str]] = {
+        "web_search": KIND_WEB_SEARCH,
+        "web_search_preview": KIND_WEB_SEARCH,
+        "file_search": KIND_FILE_SEARCH,
+        "code_interpreter": KIND_CODE_EXECUTION,
+        "mcp": KIND_MCP,
+        "image_generation": KIND_IMAGE_GENERATION,
+        "tool_search": KIND_TOOL_SEARCH,
+        "shell": KIND_SHELL,
+        "local_shell": KIND_SHELL,
+        "apply_patch": KIND_APPLY_PATCH,
+    }
 
     SPEC_WEB_SEARCH: ClassVar[AIBuiltinToolSpec] = AIBuiltinToolSpec(
         kind=KIND_WEB_SEARCH,
@@ -312,6 +326,14 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
         return list_provider_tools
 
     @classmethod
+    def builtin_kind_of_type(cls, str_type: str) -> str | None:
+        """As the base class says, for a dated type too."""
+        # Normal return with the kind, or None.
+        return super().builtin_kind_of_type(
+            REGEX_TYPE_DATE.sub("", str_type.strip().lower())
+        )
+
+    @classmethod
     def needs_caller(cls, tool: AIBuiltinTool, spec: AIBuiltinToolSpec) -> bool:
         """
         As the base class says, with the two options that change it: a shell
@@ -346,6 +368,7 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
             if tool.native:
                 request.tools.append({"type": tool.kind, **dict_options})
                 continue
+            cls.require_same_kind(tool)
             dict_tool: dict[str, Any]
             if tool.kind == KIND_WEB_SEARCH:
                 dict_tool = {"type": "web_search"}

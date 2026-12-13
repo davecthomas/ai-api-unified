@@ -393,3 +393,14 @@ class TestPolicy:
     def test_an_allow_list_leaves_only_its_kinds(self) -> None:
         client = self._client_with({"allow": ["web_search"]})
         assert client.capabilities.builtin_tools == (AIBuiltinToolKind.WEB_SEARCH,)
+
+    def test_a_denied_kind_is_refused_by_its_gemini_name(self) -> None:
+        client = self._client_with({"deny": ["web_search", "web_fetch"]})
+        for str_type in ("google_search", "google_search_retrieval", "url_context"):
+            with pytest.raises(AiBuiltinToolDeniedError):
+                client.send_conversation(
+                    "s",
+                    MESSAGES,
+                    builtin_tools=[AIBuiltinTool.native_tool(str_type)],
+                )
+        client.client.models.generate_content.assert_not_called()

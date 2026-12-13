@@ -312,6 +312,12 @@ class AIBuiltinTool(BaseModel):
                     "a native tool takes its fields in options, as the "
                     "provider names them."
                 )
+            if "type" in self.options:
+                # It would replace the name the models.json lists check.
+                raise ValueError(
+                    "a native tool's type is its name; leave `type` out of "
+                    "its options."
+                )
             # Early return: the provider checks a native tool's name.
             return self
         if self.kind not in FROZENSET_KIND_NAMES:
@@ -720,7 +726,9 @@ class AIBuiltinToolPolicy(BaseModel):
         # Normal return: no pattern matched.
         return None
 
-    def denial_reason(self, str_engine: str, kind: Any) -> str | None:
+    def denial_reason(
+        self, str_engine: str, kind: Any, *, native_kind: str | None = None
+    ) -> str | None:
         """
         Why a built-in tool may not be offered, or None when it may.
 
@@ -728,18 +736,28 @@ class AIBuiltinToolPolicy(BaseModel):
             str_engine: The engine token of the client (`claude`,
                 `openai-responses`, `google-gemini`, `bedrock`).
             kind: The tool's kind name, or a native tool's provider name.
+            native_kind: For a native tool, the kind its provider name is
+                another spelling of. An entry for either name applies, so a
+                denied kind cannot be offered by its provider name.
 
         Returns:
             A one-line reason naming the pattern, or None.
         """
-        str_label: str = (
-            f"{policy_engine(str_engine)}:{kind_name(kind).strip().lower()}"
-        )
-        str_denied: str | None = self._matches(str_label, self.deny)
-        if str_denied is not None:
-            # Early return: denied outright.
-            return f"denied by policy pattern {str_denied!r}"
-        if self.allow and self._matches(str_label, self.allow) is None:
+        str_token: str = policy_engine(str_engine)
+        list_labels: list[str] = [
+            f"{str_token}:{str_name.strip().lower()}"
+            for str_name in (kind_name(kind), native_kind)
+            if str_name
+        ]
+        # Loop over the tool's names for one the deny list matches.
+        for str_label in list_labels:
+            str_denied: str | None = self._matches(str_label, self.deny)
+            if str_denied is not None:
+                # Early return: denied outright.
+                return f"denied by policy pattern {str_denied!r}"
+        if self.allow and not any(
+            self._matches(str_label, self.allow) for str_label in list_labels
+        ):
             # Early return: not on the allow list.
             return "not on the allow list"
         # Normal return: permitted.

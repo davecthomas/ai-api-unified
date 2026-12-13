@@ -166,7 +166,41 @@ class AIToolAdapter:
     # True when the API takes a provider tool the library has no kind for.
     BOOL_NATIVE_TOOLS: ClassVar[bool] = False
 
+    # The kind behind each provider tool name that is one of the library's
+    # kinds, lowercase. A native tool is checked against the models.json
+    # lists by its kind as well as by its own name.
+    DICT_TYPE_KINDS: ClassVar[dict[str, str]] = {}
+
     # ── Catalog ──────────────────────────────────────────────────────────
+
+    @classmethod
+    def builtin_kind_of_type(cls, str_type: str) -> str | None:
+        """
+        The kind a provider's tool name stands for; None when the library
+        has no kind for it.
+        """
+        # Normal return with the kind, or None.
+        return cls.DICT_TYPE_KINDS.get(str_type.strip().lower())
+
+    @classmethod
+    def require_same_kind(cls, tool: AIBuiltinTool) -> None:
+        """
+        Refuses a `type` option that turns a tool into another one. The
+        option picks a version of the tool; the models.json lists were
+        checked against the kind the call named.
+
+        Raises:
+            ValueError: The type is not a version of the tool's kind.
+        """
+        str_version: str = str(tool.options.get("type") or "")
+        if str_version and cls.builtin_kind_of_type(str_version) != tool.kind:
+            raise ValueError(
+                f"The type option of the built-in tool {tool.kind} picks its "
+                f"version, and {str_version!r} is another tool. Offer that "
+                "tool by its own kind, or with AIBuiltinTool.native_tool."
+            )
+        # Normal return: no type, or a version of the same tool.
+        return None
 
     @classmethod
     def specs(cls, str_model: str, **context: Any) -> dict[str, AIBuiltinToolSpec]:

@@ -1029,7 +1029,9 @@ Per provider:
   result, or an earlier search or fetch result. An organization admin can turn
   web search off in the Claude Console, and the API then rejects the request.
   `AIBuiltinTool(options={"type": "web_search_20260318"}, ...)` picks another
-  version of a tool.
+  version of a tool. The advisor model must be at least as capable as the model
+  that asks it, and the API rejects a weaker one. Once a conversation has used
+  `tool_search`, keep offering it on later turns.
 - **OpenAI.** The tools are on the Responses API, so use the
   `openai-responses` engine. Web search, file search, code execution, and MCP
   are on every model. `apply_patch` needs GPT-5.1 or later, `shell` and
@@ -1118,7 +1120,8 @@ example runs on `claude-opus-4-8`, and `claude-haiku-5-5` rejects it.
 An `AIBuiltinToolFile` is an image or a file the tool made. It has `data` (the
 bytes) and `mime_type`, or a `file_id` to download from the provider. On
 OpenAI, images and plots come as bytes. A file the code wrote comes as a
-`file_id` and a `container_id`:
+`file_id` and a `container_id`. On Claude, a file comes as a `file_id`, which
+`client.client.files.download(file_id)` reads:
 
 ```python
 turn = client.send_conversation(
@@ -1166,7 +1169,9 @@ fails when the file loads. A name that matches no kind logs a warning.
 A denied tool is missing from `client.capabilities`. A call that offers one
 raises `AiBuiltinToolDeniedError` before any request, with `engine`, `kind`,
 and `reason`, and a fallback chain does not retry it on another model. A
-client built with `config=` follows that document's lists.
+client built with `config=` follows that document's lists. A tool offered by its
+provider name is checked under that name and under its kind: denying
+`web_search` also denies `native_tool("web_search_20260318")`.
 
 To require a tool on every route, add `builtin_tool:<kind>` to
 [`completions.require.capabilities`](#startup-requirements).
@@ -1255,8 +1260,8 @@ first, then pass the answer to the structured call.
   answer with `{"approve": true}`.
 - **Uses cost money.** Set `max_uses` where the provider accepts it.
 - **Built-in tools run only through `builtin_tools`.** `provider_options`
-  still drops `tools` and `web_search_options`, so the lists cannot be
-  bypassed.
+  drops `tools`, `mcp_servers`, and `web_search_options`, so it cannot add a
+  tool the lists deny.
 
 ### Temperature
 

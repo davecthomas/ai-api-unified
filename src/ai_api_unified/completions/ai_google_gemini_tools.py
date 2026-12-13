@@ -89,6 +89,16 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
         KIND_FILE_SEARCH: "file_search",
     }
 
+    DICT_TYPE_KINDS: ClassVar[dict[str, str]] = {
+        "google_search": KIND_WEB_SEARCH,
+        "google_search_retrieval": KIND_WEB_SEARCH,
+        "enterprise_web_search": KIND_WEB_SEARCH,
+        "url_context": KIND_WEB_FETCH,
+        "code_execution": KIND_CODE_EXECUTION,
+        "google_maps": KIND_MAPS,
+        "file_search": KIND_FILE_SEARCH,
+    }
+
     # Built-in tools beside the caller's own tools are a preview on
     # Gemini 3 and later that needs every response part echoed back with
     # its thought signature; the library does not offer the combination.
@@ -249,12 +259,13 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
         The kinds a call offers. A native tool that names one of the
         library's own (`google_search`) counts as that kind.
         """
-        dict_kinds: dict[str, str] = {
-            str_field: str_kind for str_kind, str_field in cls.DICT_TOOL_FIELDS.items()
-        }
         # Normal return with the kinds.
         return frozenset(
-            dict_kinds.get(tool.kind, tool.kind) if tool.native else tool.kind
+            (
+                (cls.builtin_kind_of_type(tool.kind) or tool.kind)
+                if tool.native
+                else tool.kind
+            )
             for tool in tuple_tools
         )
 
@@ -295,6 +306,13 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
         for tool in tuple_tools:
             dict_options: dict[str, Any] = dict(tool.options)
             if tool.native:
+                if tool.kind not in genai.types.Tool.model_fields:
+                    # The SDK also takes googleSearch for google_search. One
+                    # spelling, so the models.json lists cannot miss it.
+                    raise ValueError(
+                        f"{tool.kind!r} is not a Gemini tool. Use the SDK's "
+                        "field name, such as 'computer_use'."
+                    )
                 request.tools.append(genai.types.Tool(**{tool.kind: dict_options}))
                 continue
             if tool.kind == KIND_MAPS:
