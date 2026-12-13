@@ -3608,9 +3608,13 @@ class StreamInterrupter:
             if self._bool_closed:
                 # Early return: the connection may belong to another request.
                 return
-            sock: Any = self._get_extra_info("socket")
-            if sock is not None:
-                sock.shutdown(socket.SHUT_RDWR)
+            self._wake()
+
+    def _wake(self) -> None:
+        """Shuts the stream's socket down. Runs with the lock held."""
+        sock: Any = self._get_extra_info("socket")
+        if sock is not None:
+            sock.shutdown(socket.SHUT_RDWR)
 
     def mark_closed(self) -> None:
         """Disarms the interrupter; call before closing the stream."""
@@ -7915,10 +7919,11 @@ class AIBaseCompletions(AIBase):
         route, and cost. The caller runs the tool loop from that turn exactly
         as it would from send_conversation's.
 
-        Engines with no native conversation stream (every engine but
-        Anthropic for now) send the turn as one text piece followed by the
-        turn. A fallback chain or router moves to another model only before
-        the first event; after that a failure propagates. Streamed turns are
+        Every built-in completions engine streams natively. An engine of
+        your own that does not override _send_conversation_streaming_provider
+        sends the turn as one text piece followed by the turn. A fallback
+        chain or router moves to another model only before the first event;
+        after that a failure propagates. Streamed turns are
         never served from or stored in the response cache, and output
         guardrail checks do not run on them, as with send_prompt_streaming.
 

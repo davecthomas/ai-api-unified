@@ -29,6 +29,7 @@ Error Handling:
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import logging
 import time
@@ -63,6 +64,7 @@ from ..ai_base import (
     AIStructuredOutputResult,
     AIStructuredPrompt,
     AICompletionsPromptParamsBase,
+    AIConversationStreamEvent,
     AIPromptCacheHint,
     AITokenUsage,
     AITool,
@@ -72,6 +74,7 @@ from ..ai_base import (
     RETRY_POLICY_NONE,
     SupportedDataType,
     normalize_retry_policy,
+    register_stream_closer,
     resolve_retry_policy,
 )
 from ..builtin_tools import (
@@ -79,6 +82,13 @@ from ..builtin_tools import (
     AIBuiltinToolReport,
     builtin_tools_for_call,
     uses_metadata,
+)
+from .ai_conversation_stream import OpenTurnStream, stream_conversation_turn
+from .ai_google_gemini_streams import (
+    GeminiStreamInterrupter,
+    GeminiTurnRebuilder,
+    install_stream_hooks,
+    read_with_interrupter,
 )
 from .ai_google_gemini_tools import AIToolAdapterGoogleGemini
 from .ai_tool_adapter import AIToolRequest
@@ -1776,6 +1786,91 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         )
         # Normal return with the caller-facing conversation turn.
         return observed_result.return_value
+
+    def _send_conversation_streaming_provider(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[AITool],
+        tool_choice: str | None,
+        max_response_tokens: int | None,
+        request_timeout_seconds: float | None,
+        provider_options: dict[str, Any] | None,
+        prompt_cache: AIPromptCacheHint | None = None,
+    ) -> Iterator[AIConversationStreamEvent]:
+        """
+        Streams one conversation turn via generate_content_stream.
+        """
+        dict_merge_options, str_retry_override = self._split_provider_options(
+            provider_options
+        )
+        dict_config_kwargs: dict[str, Any] = (
+            self._build_gemini_conversation_config_kwargs(
+                system_prompt=system_prompt,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_response_tokens=max_response_tokens,
+                request_timeout_seconds=request_timeout_seconds,
+                dict_merge_options=dict_merge_options,
+            )
+        )
+
+        def _open() -> OpenTurnStream:
+            install_stream_hooks(self.client)
+            interrupter: GeminiStreamInterrupter = GeminiStreamInterrupter()
+            # Registered before the request, which the SDK sends only when
+            # the first chunk is asked for.
+            register_stream_closer(interrupter)
+
+            def _first_chunk() -> tuple[Iterator[Any], list[Any]]:
+                sdk_stream: Iterator[Any] = iter(
+                    self.client.models.generate_content_stream(
+                        model=self.completions_model,
+                        contents=messages,
+                        config=genai.types.GenerateContentConfig(**dict_config_kwargs),
+                    )
+                )
+                # Normal return with the stream and its first chunk, if any.
+                return sdk_stream, list(
+                    itertools.islice(read_with_interrupter(sdk_stream, interrupter), 1)
+                )
+
+            sdk_stream, list_first = self._retry_with_exponential_backoff(
+                _first_chunk,
+                max_retries=self._effective_max_retries(str_retry_override),
+            )
+
+            def _close() -> None:
+                close: Any = getattr(sdk_stream, "close", None)
+                if callable(close):
+                    close()
+                interrupter.close_response()
+
+            # Normal return with the stream, its first chunk put back.
+            return OpenTurnStream(
+                events=itertools.chain(
+                    list_first, read_with_interrupter(sdk_stream, interrupter)
+                ),
+                close=_close,
+                interrupter=interrupter,
+            )
+
+        # Normal return with the event stream.
+        return stream_conversation_turn(
+            self,
+            rebuilder=GeminiTurnRebuilder("Google Gemini", self.PROVIDER_ENGINE_TOKEN),
+            callable_open=_open,
+            callable_observe=self._observed_gemini_turn_result,
+            callable_raise_error=self._raise_gemini_request_error,
+            dict_input_metadata=self._build_conversation_observability_metadata(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_response_tokens=max_response_tokens,
+            ),
+        )
 
     async def _asend_conversation_provider(
         self,
