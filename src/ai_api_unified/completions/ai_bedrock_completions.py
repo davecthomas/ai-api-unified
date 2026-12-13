@@ -32,6 +32,7 @@ from .ai_tool_adapter import AIToolRequest
 from ..builtin_tools import (
     AIBuiltinToolReport,
     builtin_tools_for_call,
+    kinds_of,
     uses_metadata,
 )
 from ..conversation_media import (
@@ -566,6 +567,12 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
     DICT_DEFAULT_MAX_TOKENS_FLOOR_MODEL_MARKERS: ClassVar[dict[str, int]] = {
         "amazon.ergo": 8192,
     }
+
+    # maxTokens for a turn with a Converse system tool and no caller cap.
+    # Nova 2 reasons before and after the tool runs, within the same limit;
+    # the engine's 1024 often ended the turn before any answer (seen live,
+    # where complete turns took up to 2755).
+    SYSTEM_TOOL_DEFAULT_MAX_TOKENS: ClassVar[int] = 4096
 
     def _default_max_tokens(self, int_engine_default: int) -> int:
         """The maxTokens for a call with no caller cap on this model."""
@@ -2074,6 +2081,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         list_text_parts: list[str] = []
         list_thinking_parts: list[str] = []
         list_tool_calls: list[AIToolCall] = []
+        # A tool call for a built-in tool the caller runs is marked with its
+        # kind, when the call offered that kind.
+        set_offered_kinds: set[str] = set(kinds_of(builtin_tools_for_call()))
         # Loop over content blocks so text and tool calls align with replay.
         for dict_block in list_content:
             if "text" in dict_block:
@@ -2098,11 +2108,20 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                     # A system tool AWS ran (web search); its result is the
                     # next block, and the caller has nothing to run.
                     continue
+                str_tool_name: str = str(dict_tool_use.get("name") or "")
+                str_builtin_kind: str | None = (
+                    AIToolAdapterBedrock.builtin_kind_of_call(str_tool_name)
+                )
                 list_tool_calls.append(
                     AIToolCall(
                         id=str(dict_tool_use.get("toolUseId") or ""),
-                        name=str(dict_tool_use.get("name") or ""),
+                        name=str_tool_name,
                         input=dict(dict_tool_use.get("input") or {}),
+                        builtin_tool=(
+                            str_builtin_kind
+                            if str_builtin_kind in set_offered_kinds
+                            else None
+                        ),
                     )
                 )
         str_stop_reason: str = str(dict_response.get("stopReason", "") or "").lower()
@@ -2216,17 +2235,14 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         tool_request: AIToolRequest = AIToolAdapterBedrock.builtin_request(
             builtin_tools_for_call(), self.completions_model
         )
+        if tool_request.tools and not max_response_tokens:
+            dict_request_kwargs["inferenceConfig"]["maxTokens"] = (
+                self._default_max_tokens(self.SYSTEM_TOOL_DEFAULT_MAX_TOKENS)
+            )
         if tools or tool_request.tools:
             dict_request_kwargs["toolConfig"] = self._build_converse_tool_config(
                 tools, tool_choice, tool_request.tools
             )
-        # Loop over the request fields a native tool needs, merging each
-        # into what the request already holds under that name.
-        for str_field, dict_value in tool_request.request_fields.items():
-            dict_request_kwargs[str_field] = {
-                **(dict_request_kwargs.get(str_field) or {}),
-                **dict_value,
-            }
         dict_request_kwargs.update(
             self._thinking_converse_kwargs(
                 max_tokens=int(dict_request_kwargs["inferenceConfig"]["maxTokens"]),
@@ -2235,6 +2251,11 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             )
         )
         dict_request_kwargs.update(dict_merge_options)
+        # After the thinking fields and the caller's options, which share
+        # additionalModelRequestFields with Claude's built-in tools.
+        AIToolAdapterBedrock.apply_request_fields(
+            dict_request_kwargs, tool_request, messages
+        )
         self._apply_converse_call_options(dict_request_kwargs)
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
             self._build_conversation_observability_metadata(

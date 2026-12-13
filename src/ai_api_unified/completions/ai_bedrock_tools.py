@@ -5,18 +5,23 @@ Tool adapter for Amazon Bedrock's Converse API (the `bedrock` engine).
 Built-in tools AWS runs are Converse system tools, and Amazon Nova 2 has
 two: web grounding (web search) and the code interpreter (code execution).
 Claude models on Bedrock have none of Anthropic's server tools (no web
-search, web fetch, code execution, or MCP connector). They do take
-Anthropic's caller-run tools, in `additionalModelRequestFields`, which a
-caller reaches through a native tool.
+search, web fetch, code execution, or MCP connector). Claude 4 and later do
+take Anthropic's caller-run shell, text editor, and memory tools, as
+Anthropic's own definitions in `additionalModelRequestFields`, with no beta
+flag.
 
 Sources: docs.aws.amazon.com/nova/latest/nova2-userguide (using-tools,
 web-grounding), the Bedrock API reference for Tool and SystemTool, and
-the Bedrock pricing page, read 2026-12-13.
+the Bedrock pricing page, read 2026-12-13; and live Converse calls on that
+date, which settled what AWS does not document: both system tools on the
+`us.` profile of Nova 2 Lite, only the code interpreter on its `global.`
+profile, and the three Claude tools on Haiku 4.5 and Sonnet 4.6.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, ClassVar
 
 from ..builtin_tools import (
@@ -26,10 +31,17 @@ from ..builtin_tools import (
     AIBuiltinToolReport,
     AIBuiltinToolSpec,
 )
+from .ai_anthropic_tools import AIToolAdapterAnthropic
 from .ai_tool_adapter import AIToolAdapter, AIToolRequest
 
 KIND_WEB_SEARCH: str = AIBuiltinToolKind.WEB_SEARCH.value
 KIND_CODE_EXECUTION: str = AIBuiltinToolKind.CODE_EXECUTION.value
+# Anthropic's caller-run tools that Converse takes on a Claude model.
+TUPLE_CLAUDE_CALLER_KINDS: tuple[str, ...] = (
+    AIBuiltinToolKind.SHELL.value,
+    AIBuiltinToolKind.TEXT_EDITOR.value,
+    AIBuiltinToolKind.MEMORY.value,
+)
 
 NOVA_GROUNDING_TOOL: str = "nova_grounding"
 NOVA_CODE_INTERPRETER_TOOL: str = "nova_code_interpreter"
@@ -38,6 +50,11 @@ NOVA_GROUNDING_RESULT_TYPE: str = "nova_grounding_result"
 NOVA_CODE_INTERPRETER_RESULT_TYPE: str = "nova_code_interpreter_result"
 
 STR_CLAUDE_MODEL_MARKER: str = "anthropic.claude"
+# The generation in a Claude 4 or later model id (claude-sonnet-4-6). Claude
+# 3 ids put the number first and do not match.
+REGEX_CLAUDE_GENERATION: re.Pattern[str] = re.compile(r"anthropic\.claude-[a-z]+-(\d+)")
+INT_CALLER_TOOLS_CLAUDE_GENERATION: int = 4
+FIELD_ADDITIONAL: str = "additionalModelRequestFields"
 STR_NOVA_2_MODEL_MARKER: str = "nova-2"
 STR_US_INFERENCE_PROFILE_PREFIX: str = "us."
 
@@ -53,13 +70,25 @@ class AIToolAdapterBedrock(AIToolAdapter):
         KIND_WEB_SEARCH: NOVA_GROUNDING_TOOL,
         KIND_CODE_EXECUTION: NOVA_CODE_INTERPRETER_TOOL,
     }
-    DICT_SYSTEM_TOOL_KINDS: ClassVar[dict[str, str]] = {
+    # Converse takes a system tool's name only as written here (checked
+    # live: another case, a prefix, and an ARN are all refused).
+    DICT_TYPE_KINDS: ClassVar[dict[str, str]] = {
         NOVA_GROUNDING_TOOL: KIND_WEB_SEARCH,
         NOVA_CODE_INTERPRETER_TOOL: KIND_CODE_EXECUTION,
     }
     DICT_RESULT_KINDS: ClassVar[dict[str, str]] = {
         NOVA_GROUNDING_RESULT_TYPE: KIND_WEB_SEARCH,
         NOVA_CODE_INTERPRETER_RESULT_TYPE: KIND_CODE_EXECUTION,
+    }
+
+    # Listed only so Converse accepts a history with tool blocks; see
+    # apply_request_fields.
+    DICT_PLACEHOLDER_TOOL: ClassVar[dict[str, Any]] = {
+        "toolSpec": {
+            "name": "unused_placeholder",
+            "description": "Not a tool. Never call it.",
+            "inputSchema": {"json": {"type": "object", "properties": {}}},
+        }
     }
 
     # Neither system tool takes a use limit or a domain filter.
@@ -85,17 +114,36 @@ class AIToolAdapterBedrock(AIToolAdapter):
     @classmethod
     def specs(cls, str_model: str, **context: Any) -> dict[str, AIBuiltinToolSpec]:
         """
-        The system tools a Bedrock model offers: Nova 2 only. Web
+        The built-in tools a Bedrock model offers: Amazon's system tools on
+        Nova 2, and Anthropic's caller-run tools on Claude 4 and later. Web
         grounding also needs a US inference profile (`us.` model id).
         """
         str_name: str = str_model.strip().lower()
         list_specs: list[AIBuiltinToolSpec] = []
+        match: re.Match[str] | None = REGEX_CLAUDE_GENERATION.search(str_name)
+        if match and int(match.group(1)) >= INT_CALLER_TOOLS_CLAUDE_GENERATION:
+            dict_claude: dict[str, AIBuiltinToolSpec] = AIToolAdapterAnthropic.specs(
+                str_name
+            )
+            list_specs.extend(dict_claude[kind] for kind in TUPLE_CLAUDE_CALLER_KINDS)
         if STR_NOVA_2_MODEL_MARKER in str_name:
             if str_name.startswith(STR_US_INFERENCE_PROFILE_PREFIX):
                 list_specs.append(cls.SPEC_WEB_SEARCH)
             list_specs.append(cls.SPEC_CODE_EXECUTION)
         # Normal return with the catalog.
         return {spec.kind: spec for spec in list_specs}
+
+    @classmethod
+    def builtin_kind_of_type(cls, str_type: str) -> str | None:
+        """
+        The kind a Converse system tool name stands for, or one of
+        Anthropic's tool types, which a Claude model takes: `shell` for
+        `bash_20250124`. None when the library has no kind for it.
+        """
+        # Normal return with the kind, or None.
+        return super().builtin_kind_of_type(
+            str_type
+        ) or AIToolAdapterAnthropic.builtin_kind_of_type(str_type)
 
     # ── Request ──────────────────────────────────────────────────────────
 
@@ -121,25 +169,39 @@ class AIToolAdapterBedrock(AIToolAdapter):
         cls, tuple_tools: tuple[AIBuiltinTool, ...], str_model: str, **context: Any
     ) -> AIToolRequest:
         """
-        Maps built-in tools onto Converse system tools.
+        Maps built-in tools onto Converse.
 
-        A native tool on a Claude model is one of Anthropic's own tool
-        definitions, which Converse takes in `additionalModelRequestFields`
-        (its `betas` option becomes `anthropic_beta`). On any other model
-        it is a system tool, by name.
+        On a Claude model, a named or native tool is one of Anthropic's own
+        tool definitions, which Converse takes in
+        `additionalModelRequestFields` (a native tool's `betas` option
+        becomes `anthropic_beta`). On any other model it is a system tool,
+        which Converse takes by name alone.
+
+        Raises:
+            ValueError: A system tool has options, which Converse has no
+                field for.
         """
+        if not tuple_tools:
+            # Early return: the call offers none.
+            return AIToolRequest()
         request: AIToolRequest = AIToolRequest()
-        bool_claude: bool = STR_CLAUDE_MODEL_MARKER in str_model.strip().lower()
-        list_claude_tools: list[dict[str, Any]] = []
+        if STR_CLAUDE_MODEL_MARKER in str_model.strip().lower():
+            claude_request: AIToolRequest = AIToolAdapterAnthropic.builtin_request(
+                tuple_tools, str_model
+            )
+            dict_fields: dict[str, Any] = {"tools": claude_request.tools}
+            if claude_request.betas:
+                dict_fields["anthropic_beta"] = list(claude_request.betas)
+            request.request_fields[FIELD_ADDITIONAL] = dict_fields
+            # Early return with Anthropic's definitions.
+            return request
         # Loop over the call's built-in tools so each maps to its definition.
         for tool in tuple_tools:
-            if tool.native and bool_claude:
-                dict_options: dict[str, Any] = dict(tool.options)
-                # Loop over the beta flags the tool names for itself.
-                for str_beta in dict_options.pop("betas", None) or []:
-                    request.add_beta(str(str_beta))
-                list_claude_tools.append({"type": tool.kind, **dict_options})
-                continue
+            if tool.options:
+                raise ValueError(
+                    f"The Bedrock system tool {tool.kind} takes no options; "
+                    f"remove {', '.join(sorted(tool.options))}."
+                )
             request.tools.append(
                 {
                     "systemTool": {
@@ -151,15 +213,74 @@ class AIToolAdapterBedrock(AIToolAdapter):
                     }
                 }
             )
-        if list_claude_tools:
-            dict_fields: dict[str, Any] = {"tools": list_claude_tools}
-            if request.betas:
-                dict_fields["anthropic_beta"] = list(request.betas)
-            request.request_fields["additionalModelRequestFields"] = dict_fields
         # Normal return with the definitions and what they need.
         return request
 
+    @classmethod
+    def apply_request_fields(
+        cls,
+        dict_request_kwargs: dict[str, Any],
+        request: AIToolRequest,
+        messages: list[dict[str, Any]],
+    ) -> None:
+        """
+        Adds Claude's built-in tools to a Converse request that already
+        holds its thinking fields and the caller's provider_options, and
+        keeps both.
+
+        Converse refuses a history with tool blocks unless `toolConfig`
+        lists a tool, and does not count the ones in
+        `additionalModelRequestFields`. When the call has no tool of its
+        own to list, an unused placeholder stands in on those turns only.
+
+        Args:
+            dict_request_kwargs: The Converse request, edited in place.
+            request: The call's built-in tools, from `builtin_request`.
+            messages: The conversation, to see whether it has tool blocks.
+        """
+        dict_tools: dict[str, Any] | None = request.request_fields.get(FIELD_ADDITIONAL)
+        if dict_tools is None:
+            # Early return: no tool rides in the model's own fields.
+            return None
+        existing: Any = dict_request_kwargs.get(FIELD_ADDITIONAL)
+        dict_fields: dict[str, Any] = {
+            **(existing if isinstance(existing, dict) else {}),
+            "tools": dict_tools["tools"],
+        }
+        caller_betas: Any = dict_fields.get("anthropic_beta") or []
+        list_betas: list[str] = (
+            [caller_betas] if isinstance(caller_betas, str) else list(caller_betas)
+        )
+        # Loop over the tools' beta flags, adding each the caller did not set.
+        for str_beta in dict_tools.get("anthropic_beta") or []:
+            if str_beta not in list_betas:
+                list_betas.append(str_beta)
+        if list_betas:
+            dict_fields["anthropic_beta"] = list_betas
+        dict_request_kwargs[FIELD_ADDITIONAL] = dict_fields
+        if "toolConfig" not in dict_request_kwargs and cls._has_tool_blocks(messages):
+            dict_request_kwargs["toolConfig"] = {"tools": [cls.DICT_PLACEHOLDER_TOOL]}
+        # Normal return after adding the tools.
+        return None
+
+    @staticmethod
+    def _has_tool_blocks(messages: list[dict[str, Any]]) -> bool:
+        """True when a message holds a toolUse or toolResult block."""
+        # Normal return with whether any content block is a tool's.
+        return any(
+            isinstance(block, dict) and ("toolUse" in block or "toolResult" in block)
+            for message in messages
+            if isinstance(message.get("content"), list)
+            for block in message["content"]
+        )
+
     # ── Reading ──────────────────────────────────────────────────────────
+
+    @classmethod
+    def builtin_kind_of_call(cls, str_name: str) -> str | None:
+        """The kind a toolUse name stands for on a Claude model."""
+        # Normal return with the kind, or None for the caller's own tool.
+        return AIToolAdapterAnthropic.builtin_kind_of_call(str_name)
 
     @classmethod
     def report(cls, payload: Any, **context: Any) -> AIBuiltinToolReport:
@@ -187,7 +308,7 @@ class AIToolAdapterBedrock(AIToolAdapter):
                 dict_input: Any = dict_use.get("input")
                 call: AIBuiltinToolCall = AIBuiltinToolCall(
                     id=str_id or None,
-                    kind=cls.DICT_SYSTEM_TOOL_KINDS.get(str_name, str_name),
+                    kind=cls.DICT_TYPE_KINDS.get(str_name, str_name),
                     input=dict(dict_input) if isinstance(dict_input, dict) else {},
                 )
                 dict_calls[str_id] = call
