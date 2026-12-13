@@ -74,6 +74,8 @@ DICT_TYPED_CALL_KINDS: dict[str, str | None] = {
 }
 # Separates the item type from the provider's call id in an AIToolCall id.
 STR_TYPED_ID_SEPARATOR: str = ":"
+# The request field that caps built-in tool calls for the whole response.
+FIELD_MAX_TOOL_CALLS: str = "max_tool_calls"
 
 # The date a dated tool type ends with: web_search_2025_08_26.
 REGEX_TYPE_DATE: re.Pattern[str] = re.compile(r"_\d{4}_\d{2}_\d{2}$")
@@ -421,9 +423,46 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
             dict_tool.update(dict_options)
             request.tools.append(dict_tool)
         if list_limits:
-            request.request_fields["max_tool_calls"] = min(list_limits)
+            request.request_fields[FIELD_MAX_TOOL_CALLS] = min(list_limits)
         # Normal return with the definitions and what they need.
         return request
+
+    @staticmethod
+    def keep_use_limit(
+        dict_request_kwargs: dict[str, Any], request: AIToolRequest
+    ) -> None:
+        """
+        Keeps a tool's `max_uses` after the caller's provider_options are
+        merged: they may lower the request's limit and never raise it.
+
+        Args:
+            dict_request_kwargs: The merged request, edited in place.
+            request: The call's built-in tools, from `builtin_request`.
+        """
+        int_limit: int | None = request.request_fields.get(FIELD_MAX_TOOL_CALLS)
+        if int_limit is None:
+            # Early return: no tool set a limit; the caller's own one stands.
+            return None
+        list_limits: list[int] = [int_limit]
+        extra_body: Any = dict_request_kwargs.get("extra_body")
+        # Loop over the two places provider_options can set the field.
+        for holder in (dict_request_kwargs, extra_body):
+            value: Any = (
+                holder.get(FIELD_MAX_TOOL_CALLS) if isinstance(holder, dict) else None
+            )
+            if isinstance(value, int) and not isinstance(value, bool):
+                list_limits.append(value)
+        dict_request_kwargs[FIELD_MAX_TOOL_CALLS] = min(list_limits)
+        if isinstance(extra_body, dict) and FIELD_MAX_TOOL_CALLS in extra_body:
+            # The SDK merges extra_body over the request. A copy, so the
+            # caller's own dict stays as it was.
+            dict_request_kwargs["extra_body"] = {
+                str_key: value
+                for str_key, value in extra_body.items()
+                if str_key != FIELD_MAX_TOOL_CALLS
+            }
+        # Normal return after keeping the lowest limit.
+        return None
 
     # ── Reading ──────────────────────────────────────────────────────────
 
@@ -561,8 +600,9 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
                 "tools": list(result.get("tools") or []),
             }
         # A computer call: the result holds the screenshot, as OpenAI
-        # names it.
-        return {"type": "computer_call_output", "call_id": str_call_id, **result}
+        # names it. The type and the call id come last, so the result cannot
+        # pass for another item or answer another call.
+        return {**result, "type": "computer_call_output", "call_id": str_call_id}
 
     @staticmethod
     def _shell_output(result: dict[str, Any], is_error: bool) -> list[dict[str, Any]]:

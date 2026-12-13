@@ -687,6 +687,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         dict_request_kwargs.update(self._thinking_request_kwargs())
         # provider_options merge last so callers can extend the raw request.
         dict_request_kwargs.update(dict_merge_options)
+        AIToolAdapterOpenAIResponses.keep_use_limit(dict_request_kwargs, tool_request)
         list_include: list[Any] = list(tool_request.request_fields.get("include") or [])
         if list_include:
             # A caller's own `include` adds to what the tools ask for.

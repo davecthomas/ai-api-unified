@@ -6,6 +6,7 @@ how their results are sent back, and the models.json policy on this engine.
 The response items copy what the live API returned on 2026-12-13.
 """
 
+import copy
 import base64
 import os
 from typing import Any
@@ -798,3 +799,53 @@ class TestPrompt:
             AiProviderCapabilityUnsupportedError, match="asked the caller to run"
         ):
             self._send(AIBuiltinTool.native_tool("computer"), [item])
+
+
+class TestNothingWidensACall:
+    @pytest.mark.parametrize(
+        ("dict_options", "int_sent"),
+        [
+            ({"max_tool_calls": 9}, 2),
+            ({"max_tool_calls": 1}, 1),
+            ({"max_tool_calls": None}, 2),
+            ({"extra_body": {"max_tool_calls": 9, "x": 1}}, 2),
+            ({"max_tool_calls": 9, "extra_body": {"max_tool_calls": 1}}, 1),
+        ],
+    )
+    def test_provider_options_never_raise_max_uses(
+        self, dict_options: dict[str, Any], int_sent: int
+    ) -> None:
+        dict_before = copy.deepcopy(dict_options)
+        _, dict_sent = _turn(
+            [],
+            [AIBuiltinTool(kind="web_search", max_uses=2)],
+            provider_options=dict_options,
+        )
+        assert dict_sent["max_tool_calls"] == int_sent
+        # The SDK merges extra_body over the request.
+        assert "max_tool_calls" not in (dict_sent.get("extra_body") or {})
+        if "extra_body" in dict_options:
+            assert dict_sent["extra_body"].get("x") == (
+                dict_options["extra_body"].get("x")
+            )
+        assert dict_options == dict_before
+
+    def test_the_callers_limit_stands_when_no_tool_sets_one(self) -> None:
+        _, dict_sent = _turn([], ["web_search"], provider_options={"max_tool_calls": 9})
+        assert dict_sent["max_tool_calls"] == 9
+
+    def test_a_computer_result_keeps_its_type_and_call(self) -> None:
+        message = Adapter.tool_result_message(
+            tool_call_id="computer_call:call_1",
+            result={
+                "type": "message",
+                "call_id": "call_2",
+                "output": {"type": "computer_screenshot", "image_url": "data:AAAA"},
+            },
+            is_error=False,
+        )
+        assert message == {
+            "type": "computer_call_output",
+            "call_id": "call_1",
+            "output": {"type": "computer_screenshot", "image_url": "data:AAAA"},
+        }

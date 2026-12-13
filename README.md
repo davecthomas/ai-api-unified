@@ -1042,7 +1042,8 @@ Per provider:
   are on every model. `apply_patch` needs GPT-5.1 or later, `shell` and
   `image_generation` GPT-5.2, and `tool_search` GPT-5.4. OpenAI takes one
   limit for all built-in tools on a call, so the library sends the lowest
-  `max_uses` as `max_tool_calls`. `shell` runs at OpenAI, and needs no answer
+  `max_uses` as `max_tool_calls`. `provider_options` can lower
+  that limit and never raise it. `shell` runs at OpenAI, and needs no answer
   from you, with `options={"environment": {"type": "container_auto"}}`.
   Code that raises an error still reports `ok` as true, with no output.
 - **Gemini.** Built-in tools cannot share a turn with your own `tools`.
