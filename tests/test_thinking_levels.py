@@ -1018,6 +1018,24 @@ class TestNovaReasoning:
         assert options["inferenceConfig"]["maxTokens"] == 300
         assert "the limit of 300 tokens was not sent" in caplog.text
 
+    def test_options_that_replace_high_effort_keep_the_limit(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = _nova_2()
+        with caplog.at_level(logging.WARNING):
+            client.send_conversation(
+                "s",
+                [{"role": "user", "content": [{"text": "hi"}]}],
+                max_response_tokens=300,
+                provider_options={
+                    "thinking_level": "high",
+                    "additionalModelRequestFields": {},
+                },
+            )
+        call = client.client.converse.call_args
+        assert call.kwargs["inferenceConfig"]["maxTokens"] == 300
+        assert "was not sent" not in caplog.text
+
     def test_high_effort_waits_longer_than_the_sdk_default(self) -> None:
         client = _nova_2()
         params = _Params(thinking=L.HIGH)

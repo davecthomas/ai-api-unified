@@ -2349,13 +2349,18 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             dict_request_kwargs["toolConfig"] = self._build_converse_tool_config(
                 tools, tool_choice, tool_request.tools
             )
+        int_max_tokens: int = int(dict_request_kwargs["inferenceConfig"]["maxTokens"])
         dict_request_kwargs.update(
             self._thinking_converse_kwargs(
-                max_tokens=int(dict_request_kwargs["inferenceConfig"]["maxTokens"]),
+                max_tokens=int_max_tokens,
                 tool_choice=tool_choice,
                 inference_config=dict_request_kwargs["inferenceConfig"],
             )
         )
+        # The caller's options can still replace the thinking fields, so
+        # _apply_converse_call_options decides on the finished request whether
+        # Nova 2 takes a limit.
+        dict_request_kwargs["inferenceConfig"].setdefault("maxTokens", int_max_tokens)
         dict_request_kwargs.update(dict_merge_options)
         # After the thinking fields and the caller's options, which share
         # additionalModelRequestFields with Claude's built-in tools.
