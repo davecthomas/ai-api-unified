@@ -32,7 +32,7 @@ BASE: dict[str, Any] = {
     "embeddings": {"engine": "openai", "model": "text-embedding-3-small"},
     "environments": {
         "prod": {
-            "completions": {"model": "claude-sonnet-4-5", "fallbacks": []},
+            "completions": {"model": "claude-sonnet-4-6", "fallbacks": []},
             "service": "billing",
         },
         "dev": {"embeddings": {"model": "text-embedding-3-large"}},
@@ -63,7 +63,7 @@ class TestMerge:
 class TestLoad:
     def test_environment_overrides_and_keeps_the_rest(self, models_file: Any) -> None:
         config = load_models_config(str(models_file(BASE)), "prod")
-        assert config.completions.model == "claude-sonnet-4-5"
+        assert config.completions.model == "claude-sonnet-4-6"
         assert config.completions.engine == "claude"
         assert config.completions.fallbacks == []
         assert config.embeddings.model == "text-embedding-3-small"
@@ -148,7 +148,7 @@ class TestSelection:
             },
         ):
             base = AIFactory.get_ai_completions_client()
-        assert prod.model_name == "claude-sonnet-4-5"
+        assert prod.model_name == "claude-sonnet-4-6"
         assert prod._dict_config_tags["config_env"] == "prod"
         assert prod._dict_config_tags["service"] == "billing"
         assert "config_env" not in base._dict_config_tags

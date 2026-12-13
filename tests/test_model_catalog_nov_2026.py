@@ -119,7 +119,6 @@ class TestLifecycleChanges:
     @pytest.mark.parametrize(
         ("str_provider", "str_model", "sunset", "str_replacement"),
         [
-            ("anthropic", "claude-sonnet-4-5", date(2026, 11, 30), "claude-sonnet-5-5"),
             ("google", "gemini-2.5-pro", date(2026, 12, 1), "gemini-3.8-flash"),
             ("google", "gemini-2.5-flash", date(2026, 12, 1), "gemini-3.5-flash-lite"),
             ("google", "gemini-3.7-flash", None, "gemini-3.8-flash"),
@@ -149,6 +148,34 @@ class TestLifecycleChanges:
         assert info.status is ModelLifecycleStatus.DEPRECATED
         assert info.sunset_date == sunset
         assert info.recommended_replacement == str_replacement
+
+
+class TestDecember2026Retirements:
+    """Models each provider refused as gone when called on 2026-12-13."""
+
+    @pytest.mark.parametrize(
+        ("str_provider", "str_model", "str_replacement"),
+        [
+            ("openai", "gpt-5", "gpt-6.1-sol"),
+            ("openai", "gpt-5-mini", "gpt-6.1-terra"),
+            ("openai", "gpt-5-nano", "gpt-6-luna"),
+            ("openai", "gpt-image-1.5", "gpt-image-2.6-sunburst"),
+            ("openai", "gpt-image-1-mini", "gpt-image-2.6-sunburst"),
+            ("anthropic", "claude-sonnet-4-5", "claude-sonnet-5-5"),
+            ("bedrock", "amazon.nova-premier-v1:0", "amazon.nova-pro-v1:0"),
+            (
+                "bedrock",
+                "us.anthropic.claude-3-5-haiku-20241022-v1:0",
+                "us.anthropic.claude-haiku-5-5",
+            ),
+        ],
+    )
+    def test_refused_with_a_replacement(
+        self, str_provider: str, str_model: str, str_replacement: str
+    ) -> None:
+        with pytest.raises(AiProviderConfigurationError, match="retired") as raised:
+            enforce_model_lifecycle(str_provider, str_model)
+        assert f"'{str_replacement}'" in str(raised.value)
 
 
 class TestThinking:

@@ -411,10 +411,6 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             "gpt-5.4-mini",  # smaller, cheaper 5.4 variant
             "gpt-5.4-nano",  # lowest-cost 5.4 variant
             "gpt-5.2",  # older 5.x generation, still served
-            # --- GPT-5 Family (previous generation, still available) ---
-            "gpt-5",  # flagship
-            "gpt-5-mini",  # smaller, cheaper variant
-            "gpt-5-nano",  # lowest cost, optimized for speed
             # --- GPT-4.1 Family (still supported, introduced Apr 2025) ---
             "gpt-4.1",  # high context (1M tokens), not deprecated yet
             "gpt-4.1-mini",  # lower-cost variant

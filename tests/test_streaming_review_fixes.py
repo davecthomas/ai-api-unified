@@ -64,7 +64,7 @@ def _blocking_reply() -> Mock:
     )
 
 
-def _claude(model: str = "claude-sonnet-4-5") -> AiAnthropicCompletions:
+def _claude(model: str = "claude-haiku-4-5") -> AiAnthropicCompletions:
     with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
         client = AiAnthropicCompletions(model=model)
     client.client = Mock()
@@ -140,7 +140,7 @@ class TestThinkingDisplay:
         )
 
     def test_not_sent_on_models_that_return_thinking_by_default(self) -> None:
-        client = _claude("claude-sonnet-4-5")
+        client = _claude("claude-haiku-4-5")
         client.send_conversation(
             "s", MESSAGES, provider_options={"include_thinking": True}
         )
@@ -323,6 +323,7 @@ def test_bedrock_leaves_the_callers_options_unchanged() -> None:
 
 def test_nova_high_reasoning_drops_temperature() -> None:
     client = _nova("us.amazon.nova-2-lite-v1:0")
+    client._create_runtime_client = Mock(return_value=client.client)
     turn = client.send_conversation(
         "s",
         [{"role": "user", "content": [{"text": "Hi"}]}],
