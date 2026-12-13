@@ -8,6 +8,7 @@ from ..ai_base import (
     AICompletionsPromptParamsBase,
     SupportedDataType,
 )
+from ..builtin_tools import AIBuiltinToolKind
 from ..pricing.pricing_registry import PROVIDER_GOOGLE, get_model_pricing
 from ..thinking import gemini_thinking_capabilities
 
@@ -103,6 +104,15 @@ class AICompletionsCapabilitiesGoogle(AICompletionsCapabilitiesBase):
 
         capabilities["pricing"] = get_model_pricing(PROVIDER_GOOGLE, model_name)
         capabilities["thinking"] = gemini_thinking_capabilities(model_name)
+        # Google Search grounding arrived with Gemini 2.0, the URL context
+        # tool (web fetch) with 2.5.
+        if model_name.startswith(("gemini-3", "gemini-4")) or "2.5" in model_name:
+            capabilities["builtin_tools"] = (
+                AIBuiltinToolKind.WEB_SEARCH,
+                AIBuiltinToolKind.WEB_FETCH,
+            )
+        elif "2.0" in model_name:
+            capabilities["builtin_tools"] = (AIBuiltinToolKind.WEB_SEARCH,)
         return cls(**capabilities)
 
 

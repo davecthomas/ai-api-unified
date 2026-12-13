@@ -35,6 +35,7 @@ from ai_api_unified.middleware.observability_runtime import (
 from ai_api_unified.middleware.request_cost import (
     OBSERVABILITY_EVENT_REQUEST_COST,
     AIRequestCostReport,
+    builtin_tool_call_cost,
     compute_call_cost,
     reported_call_cost,
     resolve_call_pricing,
@@ -520,6 +521,12 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
         if usd_cost is None:
             # Early return because there is no usage to cost.
             return None
+        dict_builtin_uses, usd_builtin = builtin_tool_call_cost(
+            call_context, call_result_summary
+        )
+        if reported is None and usd_builtin is not None:
+            # The provider's fee for built-in tool uses, on top of tokens.
+            usd_cost += usd_builtin
         int_input_tokens: int | None = call_result_summary.provider_prompt_tokens
         int_output_tokens: int | None = call_result_summary.provider_completion_tokens
         int_cached_input_tokens: int | None = (
@@ -563,6 +570,13 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
                 exception.__class__.__name__ if exception is not None else None
             ),
         }
+        if dict_builtin_uses:
+            # Only on a call that ran a built-in tool, so other events keep
+            # their shape. The fee is already inside usd_cost.
+            dict_cost_fields["builtin_tool_uses"] = dict(dict_builtin_uses)
+            dict_cost_fields["builtin_tool_usd"] = (
+                str(usd_builtin) if usd_builtin is not None else None
+            )
         self._merge_context_tag_fields(
             dict_event_fields=dict_cost_fields,
             call_context=call_context,

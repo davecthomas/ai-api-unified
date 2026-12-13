@@ -27,6 +27,13 @@ from ..thinking import (
     nova_thinking_capabilities,
     nova_thinking_request_fields,
 )
+from ..builtin_tools import (
+    AIBuiltinToolKind,
+    AIBuiltinToolOption,
+    AIBuiltinToolReport,
+    builtin_tools_for_call,
+    uses_metadata,
+)
 from ..conversation_media import (
     MEDIA_KIND_IMAGE,
     MEDIA_KIND_PDF,
@@ -205,6 +212,11 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
             "amazon.ergo",
         )
     )
+    # Models with Amazon's web search system tool (nova_grounding): Nova 2,
+    # through a US cross-region inference profile. Nova 1 rejects the tool
+    # (verified live on 2026-12-13), and AWS runs it in US regions only.
+    TUPLE_WEB_GROUNDING_MODEL_MARKERS: ClassVar[tuple[str, ...]] = ("nova-2",)
+    STR_US_INFERENCE_PROFILE_PREFIX: ClassVar[str] = "us."
     # Training-data cutoffs the Bedrock model cards state.
     DICT_KNOWLEDGE_CUTOFF_MODEL_MARKERS: ClassVar[dict[str, date]] = {
         "amazon.ergo": date(2026, 5, 1),
@@ -236,6 +248,12 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         bool_prompt_cache: bool = any(
             marker in normalized_name for marker in cls.TUPLE_PROMPT_CACHE_MODEL_MARKERS
         )
+        bool_web_grounding: bool = normalized_name.startswith(
+            cls.STR_US_INFERENCE_PROFILE_PREFIX
+        ) and any(
+            marker in normalized_name
+            for marker in cls.TUPLE_WEB_GROUNDING_MODEL_MARKERS
+        )
         list_data_types: list[SupportedDataType] = (
             [SupportedDataType.TEXT]
             if bool_open_weight
@@ -265,6 +283,14 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
             supports_async=True,
             supports_token_counting=not bool_open_weight,
             supports_tool_use=bool_supports_tool_use,
+            builtin_tools=(
+                (AIBuiltinToolKind.WEB_SEARCH,) if bool_web_grounding else ()
+            ),
+            # The system tool takes no use limit and no domain filter; it
+            # does run beside the caller's own tools.
+            builtin_tool_options=(
+                (AIBuiltinToolOption.WITH_OWN_TOOLS,) if bool_web_grounding else ()
+            ),
             supports_structured_output=bool_supports_structured_output,
             # AWS documents implicit caching for Nova, Ergo, and the Claude models
             # that support prompt caching, which is the same set that accepts
@@ -1896,6 +1922,12 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             if ai_tool.strict:
                 dict_tool_spec["strict"] = True
             list_provider_tools.append({"toolSpec": dict_tool_spec})
+        # Loop over the call's built-in tools; web search is the only kind,
+        # and Converse names it as a system tool.
+        for _builtin_tool in builtin_tools_for_call():
+            list_provider_tools.append(
+                {"systemTool": {"name": AiBedrockCompletions.NOVA_GROUNDING_TOOL}}
+            )
         dict_tool_config: dict[str, Any] = {"tools": list_provider_tools}
         if tool_choice == AI_TOOL_CHOICE_ANY:
             dict_tool_config["toolChoice"] = {"any": {}}
@@ -2062,6 +2094,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                     list_thinking_parts.append(str_reasoning)
             elif "toolUse" in dict_block:
                 dict_tool_use: dict[str, Any] = dict_block.get("toolUse") or {}
+                if dict_tool_use.get("type") == self.SERVER_TOOL_USE_TYPE:
+                    # A system tool AWS ran (web search); its result is the
+                    # next block, and the caller has nothing to run.
+                    continue
                 list_tool_calls.append(
                     AIToolCall(
                         id=str(dict_tool_use.get("toolUseId") or ""),
@@ -2075,6 +2111,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             self.DICT_FINISH_REASON_MAP,
         )
         str_text: str = "".join(list_text_parts)
+        report: AIBuiltinToolReport = self._converse_builtin_report(list_content)
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
@@ -2083,7 +2120,54 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             finish_reason=finish_reason,
             raw_content=list_content,
             usage=self._usage_from_converse(dict_response),
+            builtin_tool_uses=report.uses,
+            sources=report.sources,
         )
+
+    # Amazon's web search system tool on Converse, and the block types that
+    # mark a tool AWS ran and its result.
+    NOVA_GROUNDING_TOOL: ClassVar[str] = "nova_grounding"
+    SERVER_TOOL_USE_TYPE: ClassVar[str] = "server_tool_use"
+    NOVA_GROUNDING_RESULT_TYPE: ClassVar[str] = "nova_grounding_result"
+
+    @classmethod
+    def _converse_builtin_report(
+        cls, list_content: list[dict[str, Any]]
+    ) -> AIBuiltinToolReport:
+        """
+        What a turn's web search did, read from its Converse content blocks:
+        a use for each search result that succeeded, and a source for each
+        page a `citationsContent` block cites.
+        """
+        report: AIBuiltinToolReport = AIBuiltinToolReport()
+        # Loop over the blocks, counting searches and collecting citations.
+        for dict_block in list_content:
+            dict_result: Any = dict_block.get("toolResult")
+            if (
+                isinstance(dict_result, dict)
+                and dict_result.get("type") == cls.NOVA_GROUNDING_RESULT_TYPE
+                and dict_result.get("status") in (None, "success")
+            ):
+                report.add_use(AIBuiltinToolKind.WEB_SEARCH)
+            dict_citations: Any = dict_block.get("citationsContent")
+            if not isinstance(dict_citations, dict):
+                continue
+            # Loop over the block's citations; each names a web page.
+            for dict_citation in dict_citations.get("citations") or []:
+                dict_location: Any = (
+                    dict_citation.get("location")
+                    if isinstance(dict_citation, dict)
+                    else None
+                )
+                dict_web: Any = (
+                    dict_location.get("web")
+                    if isinstance(dict_location, dict)
+                    else None
+                )
+                if isinstance(dict_web, dict):
+                    report.add_source(dict_web.get("url"), dict_citation.get("title"))
+        # Normal return with the turn's report.
+        return report
 
     def _observed_converse_turn_result(
         self, dict_response: dict[str, Any]
@@ -2103,7 +2187,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             provider_cached_input_tokens=turn_result.usage.cached_input_tokens,
             **self._cache_write_kwargs(dict_response),
             provider_total_tokens=turn_result.usage.total_tokens,
-            dict_metadata={"tool_call_count": len(turn_result.tool_calls)},
+            dict_metadata={
+                "tool_call_count": len(turn_result.tool_calls),
+                **uses_metadata(turn_result.builtin_tool_uses),
+            },
         )
 
     def _build_conversation_observability_metadata(
@@ -2170,7 +2257,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 "maxTokens": max_response_tokens or self._default_max_tokens(1024)
             },
         }
-        if tools:
+        if tools or builtin_tools_for_call():
             dict_request_kwargs["toolConfig"] = self._build_converse_tool_config(
                 tools, tool_choice
             )

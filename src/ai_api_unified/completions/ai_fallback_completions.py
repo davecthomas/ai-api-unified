@@ -59,6 +59,7 @@ from typing import Any, ClassVar, Type, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 
+from ..builtin_tools import kinds_of, normalize_builtin_tools
 from ..conversation_media import has_neutral_images, is_neutral_content
 from ..ai_base import (
     iterate_in_copied_context,
@@ -348,6 +349,36 @@ def _image_capability(messages: Any) -> tuple[str, ...]:
     """
     # Normal return with the flag, or nothing.
     return ("accepts_conversation_images",) if has_neutral_images(messages) else ()
+
+
+# Prefix of a capability that names a built-in tool kind a candidate needs.
+STR_BUILTIN_TOOL_CAPABILITY_PREFIX: str = "builtin_tool:"
+
+
+def _builtin_tool_capabilities(builtin_tools: Any) -> tuple[str, ...]:
+    """The capabilities a candidate needs to run a call's built-in tools.
+
+    A candidate whose model lacks one of the kinds is skipped, so a failure
+    on the starting model moves to one that has them all.
+    """
+    # Normal return with one capability per requested kind.
+    return tuple(
+        f"{STR_BUILTIN_TOOL_CAPABILITY_PREFIX}{kind.value}"
+        for kind in kinds_of(normalize_builtin_tools(builtin_tools))
+    )
+
+
+def _has_capability(client: Any, str_capability: str) -> bool:
+    """True when a candidate's model has the named capability."""
+    if str_capability.startswith(STR_BUILTIN_TOOL_CAPABILITY_PREFIX):
+        str_kind: str = str_capability[len(STR_BUILTIN_TOOL_CAPABILITY_PREFIX) :]
+        # Early return with whether the model has that built-in tool.
+        return str_kind in {
+            getattr(kind, "value", kind)
+            for kind in getattr(client.capabilities, "builtin_tools", ()) or ()
+        }
+    # Normal return with the capability flag.
+    return bool(getattr(client.capabilities, str_capability, False))
 
 
 def history_family_of(messages: list[dict[str, Any]]) -> str | None:
@@ -881,7 +912,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                 list_missing: list[str] = [
                     str_capability
                     for str_capability in tuple_capabilities
-                    if not getattr(client.capabilities, str_capability, False)
+                    if not _has_capability(client, str_capability)
                 ]
                 if list_missing:
                     _LOGGER.warning(
@@ -1515,6 +1546,9 @@ class AiFallbackCompletions(AIBaseCompletions):
                 request_timeout_seconds=request_timeout_seconds,
                 other_params=other_params,
             ),
+            tuple_capabilities=_builtin_tool_capabilities(
+                getattr(other_params, "builtin_tools", None)
+            ),
         )
 
     async def asend_prompt(
@@ -1537,7 +1571,12 @@ class AiFallbackCompletions(AIBaseCompletions):
                 request_timeout_seconds=request_timeout_seconds,
                 other_params=other_params,
             ),
-            tuple_capabilities=("supports_async",),
+            tuple_capabilities=(
+                "supports_async",
+                *_builtin_tool_capabilities(
+                    getattr(other_params, "builtin_tools", None)
+                ),
+            ),
         )
 
     def send_prompt_streaming(
@@ -1571,7 +1610,12 @@ class AiFallbackCompletions(AIBaseCompletions):
         for int_index, client, bool_is_last, int_next in self._attempts(
             int_start=0,
             bool_allow_fallback=True,
-            tuple_capabilities=("supports_streaming",),
+            tuple_capabilities=(
+                "supports_streaming",
+                *_builtin_tool_capabilities(
+                    getattr(other_params, "builtin_tools", None)
+                ),
+            ),
             set_failed_accounts=set_failed_accounts,
         ):
             iterator: Iterator[str] = client.send_prompt_streaming(
@@ -1785,6 +1829,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         messages: list[dict[str, Any]],
         *,
         tools: list[AITool] | None = None,
+        builtin_tools: Any = None,
         tool_choice: str | None = None,
         max_response_tokens: int | None = None,
         request_timeout_seconds: float | None = None,
@@ -1809,6 +1854,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     system_prompt,
                     messages,
                     tools=tools,
+                    builtin_tools=builtin_tools,
                     tool_choice=tool_choice,
                     max_response_tokens=max_response_tokens,
                     request_timeout_seconds=request_timeout_seconds,
@@ -1816,7 +1862,11 @@ class AiFallbackCompletions(AIBaseCompletions):
                     prompt_cache=prompt_cache,
                     temperature=temperature,
                 ),
-                tuple_capabilities=("supports_tool_use", *_image_capability(messages)),
+                tuple_capabilities=(
+                    "supports_tool_use",
+                    *_image_capability(messages),
+                    *_builtin_tool_capabilities(builtin_tools),
+                ),
                 bool_allow_fallback=bool_allowed,
                 int_start=int_start,
                 str_family=str_family,
@@ -1829,6 +1879,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         messages: list[dict[str, Any]],
         *,
         tools: list[AITool] | None = None,
+        builtin_tools: Any = None,
         tool_choice: str | None = None,
         max_response_tokens: int | None = None,
         request_timeout_seconds: float | None = None,
@@ -1848,6 +1899,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     system_prompt,
                     messages,
                     tools=tools,
+                    builtin_tools=builtin_tools,
                     tool_choice=tool_choice,
                     max_response_tokens=max_response_tokens,
                     request_timeout_seconds=request_timeout_seconds,
@@ -1859,6 +1911,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     "supports_async",
                     "supports_tool_use",
                     *_image_capability(messages),
+                    *_builtin_tool_capabilities(builtin_tools),
                 ),
                 bool_allow_fallback=bool_allowed,
                 int_start=int_start,
@@ -1871,6 +1924,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         messages: list[dict[str, Any]],
         *,
         tools: list[AITool] | None = None,
+        builtin_tools: Any = None,
         tool_choice: str | None = None,
         max_response_tokens: int | None = None,
         request_timeout_seconds: float | None = None,
@@ -1895,6 +1949,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                     system_prompt=system_prompt,
                     messages=messages,
                     tools=tools,
+                    builtin_tools=builtin_tools,
                     tool_choice=tool_choice,
                     max_response_tokens=max_response_tokens,
                     request_timeout_seconds=request_timeout_seconds,
@@ -1919,6 +1974,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         system_prompt: str,
         messages: list[dict[str, Any]],
         tools: list[AITool] | None,
+        builtin_tools: Any = None,
         tool_choice: str | None,
         max_response_tokens: int | None,
         request_timeout_seconds: float | None,
@@ -1940,7 +1996,11 @@ class AiFallbackCompletions(AIBaseCompletions):
             for int_index, client, bool_is_last, int_next in self._attempts(
                 int_start=int_start,
                 bool_allow_fallback=bool_allowed,
-                tuple_capabilities=("supports_tool_use", *_image_capability(messages)),
+                tuple_capabilities=(
+                    "supports_tool_use",
+                    *_image_capability(messages),
+                    *_builtin_tool_capabilities(builtin_tools),
+                ),
                 set_failed_accounts=set_failed_accounts,
                 str_family=str_family,
             ):
@@ -1955,6 +2015,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                                 system_prompt,
                                 messages,
                                 tools=tools,
+                                builtin_tools=builtin_tools,
                                 tool_choice=tool_choice,
                                 max_response_tokens=max_response_tokens,
                                 request_timeout_seconds=request_timeout_seconds,

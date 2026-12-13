@@ -19,9 +19,18 @@ import json
 import logging
 from collections.abc import Iterator
 from typing import Any, ClassVar, Type
+from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
+from ..builtin_tools import (
+    AIBuiltinTool,
+    AIBuiltinToolKind,
+    AIBuiltinToolOption,
+    AIBuiltinToolReport,
+    builtin_tools_for_call,
+    uses_metadata,
+)
 from ..thinking import DICT_OPENAI_EFFORT, THINKING_TEXT_REQUESTED, AIThinkingLevel
 from ..ai_base import (
     AI_TOOL_CHOICE_ANY,
@@ -57,14 +66,104 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
     `client.responses`.
     """
 
+    # Hosts that run OpenAI's built-in tools: OpenAI's own API. A gateway or
+    # proxy behind a base-URL override may not.
+    TUPLE_OPENAI_API_HOST_SUFFIXES: ClassVar[tuple[str, ...]] = ("api.openai.com",)
+    RESPONSES_WEB_SEARCH_TOOL: ClassVar[str] = "web_search"
+    RESPONSES_WEB_SEARCH_CALL: ClassVar[str] = "web_search_call"
+
+    def _targets_openai_api(self) -> bool:
+        """True when requests go to OpenAI's own API, not another host."""
+        str_host: str = (urlparse(str(self.base_url or "")).hostname or "").lower()
+        # Normal return with whether the host is OpenAI's.
+        return any(
+            str_host == str_suffix or str_host.endswith("." + str_suffix)
+            for str_suffix in self.TUPLE_OPENAI_API_HOST_SUFFIXES
+        )
+
     @property
     def capabilities(self) -> AICompletionsCapabilitiesBase:
         """Return text-only capabilities for the Responses engine."""
         # This engine handles text input only; restrict the inherited model
-        # capabilities so callers do not assume media support here.
+        # capabilities so callers do not assume media support here. Web
+        # search is the Responses API's own tool, on OpenAI's API only.
+        bool_own_host: bool = self._targets_openai_api()
         return self._capabilities.model_copy(
-            update={"supported_data_types": [SupportedDataType.TEXT]}
+            update={
+                "supported_data_types": [SupportedDataType.TEXT],
+                "builtin_tools": (
+                    (AIBuiltinToolKind.WEB_SEARCH,) if bool_own_host else ()
+                ),
+                "builtin_tool_options": (
+                    (
+                        AIBuiltinToolOption.MAX_USES,
+                        AIBuiltinToolOption.DOMAIN_FILTERS,
+                        AIBuiltinToolOption.WITH_OWN_TOOLS,
+                    )
+                    if bool_own_host
+                    else ()
+                ),
+            }
         )
+
+    @classmethod
+    def _build_responses_builtin_tools(
+        cls, tuple_tools: tuple[AIBuiltinTool, ...]
+    ) -> list[dict[str, Any]]:
+        """
+        Maps built-in tools onto the Responses API's own tool definitions.
+        """
+        list_provider_tools: list[dict[str, Any]] = []
+        # Loop over the call's built-in tools; web search is the only kind.
+        for builtin_tool in tuple_tools:
+            dict_tool: dict[str, Any] = {"type": cls.RESPONSES_WEB_SEARCH_TOOL}
+            dict_filters: dict[str, Any] = {}
+            if builtin_tool.allowed_domains:
+                dict_filters["allowed_domains"] = list(builtin_tool.allowed_domains)
+            if builtin_tool.blocked_domains:
+                dict_filters["blocked_domains"] = list(builtin_tool.blocked_domains)
+            if dict_filters:
+                dict_tool["filters"] = dict_filters
+            list_provider_tools.append(dict_tool)
+        # Normal return with the Responses tool definitions.
+        return list_provider_tools
+
+    @classmethod
+    def _responses_builtin_report(cls, response: Any) -> AIBuiltinToolReport:
+        """
+        What a turn's web search did, read from its output items.
+
+        The API reports no search count, so a use is each completed
+        `web_search_call` item that searched (opening a result page or
+        finding text in it is part of the same search). Sources are the
+        pages the answer's `url_citation` annotations cite.
+        """
+
+        def _field(value: Any, name: str) -> Any:
+            # A dict (a replayed item) or an SDK object.
+            if isinstance(value, dict):
+                return value.get(name)
+            return getattr(value, name, None)
+
+        report: AIBuiltinToolReport = AIBuiltinToolReport()
+        # Loop over the output items, counting searches and collecting citations.
+        for item in getattr(response, "output", None) or []:
+            str_item_type: str = str(_field(item, "type") or "")
+            if str_item_type == cls.RESPONSES_WEB_SEARCH_CALL:
+                str_action: str = str(_field(_field(item, "action"), "type") or "")
+                str_status: str = str(_field(item, "status") or "completed")
+                if str_status == "completed" and str_action in ("", "search"):
+                    report.add_use(AIBuiltinToolKind.WEB_SEARCH)
+            elif str_item_type == "message":
+                # Loop over the message's parts, then each part's citations.
+                for content_part in _field(item, "content") or []:
+                    for annotation in _field(content_part, "annotations") or []:
+                        if str(_field(annotation, "type") or "") == "url_citation":
+                            report.add_source(
+                                _field(annotation, "url"), _field(annotation, "title")
+                            )
+        # Normal return with the turn's report.
+        return report
 
     @staticmethod
     def _extract_responses_usage(
@@ -561,6 +660,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             bool_has_tool_calls=bool(list_tool_calls),
             bool_has_refusal=bool_has_refusal,
         )
+        report: AIBuiltinToolReport = self._responses_builtin_report(response)
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
@@ -569,6 +669,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             finish_reason=finish_reason,
             raw_content=list_raw_items,
             usage=self._usage_from_responses(response),
+            builtin_tool_uses=report.uses,
+            sources=report.sources,
         )
 
     def _observed_responses_turn_result(
@@ -588,7 +690,10 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             provider_reasoning_tokens=turn_result.usage.reasoning_tokens,
             provider_cached_input_tokens=turn_result.usage.cached_input_tokens,
             provider_total_tokens=turn_result.usage.total_tokens,
-            dict_metadata={"tool_call_count": len(turn_result.tool_calls)},
+            dict_metadata={
+                "tool_call_count": len(turn_result.tool_calls),
+                **uses_metadata(turn_result.builtin_tool_uses),
+            },
         )
 
     def _thinking_request_kwargs(
@@ -633,8 +738,18 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         }
         if max_response_tokens is not None:
             dict_request_kwargs["max_output_tokens"] = max_response_tokens
-        if tools:
-            dict_request_kwargs["tools"] = self._build_responses_provider_tools(tools)
+        tuple_builtin_tools: tuple[AIBuiltinTool, ...] = builtin_tools_for_call()
+        list_provider_tools: list[dict[str, Any]] = [
+            *self._build_responses_provider_tools(tools),
+            *self._build_responses_builtin_tools(tuple_builtin_tools),
+        ]
+        if list_provider_tools:
+            dict_request_kwargs["tools"] = list_provider_tools
+        # Loop over the built-in tools for a limit on their uses; the API
+        # takes one limit for all of its own tools on the response.
+        for builtin_tool in tuple_builtin_tools:
+            if builtin_tool.max_uses is not None:
+                dict_request_kwargs["max_tool_calls"] = builtin_tool.max_uses
         if tool_choice == AI_TOOL_CHOICE_ANY:
             dict_request_kwargs["tool_choice"] = "required"
         elif tool_choice is not None:

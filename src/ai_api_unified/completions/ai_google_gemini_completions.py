@@ -74,6 +74,13 @@ from ..ai_base import (
     normalize_retry_policy,
     resolve_retry_policy,
 )
+from ..builtin_tools import (
+    TUPLE_GOOGLE_PER_PROMPT_MODEL_PREFIXES,
+    AIBuiltinToolKind,
+    AIBuiltinToolReport,
+    builtin_tools_for_call,
+    uses_metadata,
+)
 from ..thinking import (
     THINKING_TEXT_REQUESTED,
     AIThinkingLevel,
@@ -1415,6 +1422,9 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             bool_has_tool_calls=bool(list_tool_calls),
         )
         str_text: str = "".join(list_text_parts)
+        report: AIBuiltinToolReport = self._gemini_builtin_report(
+            candidates[0] if candidates else None
+        )
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
@@ -1423,7 +1433,59 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             finish_reason=finish_reason,
             raw_content=list_raw_parts,
             usage=self._usage_from_gemini(response),
+            builtin_tool_uses=report.uses,
+            sources=report.sources,
         )
+
+    # url_retrieval_status of a page the URL context tool read.
+    URL_RETRIEVAL_STATUS_SUCCESS: ClassVar[str] = "URL_RETRIEVAL_STATUS_SUCCESS"
+
+    def _gemini_builtin_report(self, candidate: Any) -> AIBuiltinToolReport:
+        """
+        What a turn's built-in tools did, read from the candidate's
+        grounding and URL context metadata.
+
+        The response carries no billed count. Gemini 3 and later bill each
+        search query, so a use is each query in `web_search_queries`; the
+        older models bill each grounded answer, so a grounded answer is one
+        use. A use of web fetch is each page the URL context tool read.
+        Search sources are the grounding chunks, whose URIs can be Google
+        redirect links.
+        """
+
+        def _items(value: Any, name: str) -> list[Any]:
+            # The named list field, or nothing when it is absent or not a list.
+            field: Any = getattr(value, name, None)
+            return list(field) if isinstance(field, (list, tuple)) else []
+
+        report: AIBuiltinToolReport = AIBuiltinToolReport()
+        grounding: Any = getattr(candidate, "grounding_metadata", None)
+        list_queries: list[Any] = _items(grounding, "web_search_queries")
+        list_chunks: list[Any] = _items(grounding, "grounding_chunks")
+        if list_queries:
+            # Queries mark a search: the URL context tool also returns
+            # grounding chunks, with no query.
+            bool_per_prompt: bool = self.completions_model.startswith(
+                TUPLE_GOOGLE_PER_PROMPT_MODEL_PREFIXES
+            )
+            report.add_use(
+                AIBuiltinToolKind.WEB_SEARCH,
+                1 if bool_per_prompt else len(list_queries),
+            )
+        # Loop over the grounding chunks; each web chunk is a cited page.
+        for chunk in list_chunks:
+            web: Any = getattr(chunk, "web", None)
+            report.add_source(getattr(web, "uri", None), getattr(web, "title", None))
+        url_context: Any = getattr(candidate, "url_context_metadata", None)
+        # Loop over the pages the URL context tool tried to read.
+        for url_metadata in _items(url_context, "url_metadata"):
+            status: Any = getattr(url_metadata, "url_retrieval_status", None)
+            str_status: str = str(getattr(status, "name", None) or status or "")
+            if str_status.endswith(self.URL_RETRIEVAL_STATUS_SUCCESS):
+                report.add_use(AIBuiltinToolKind.WEB_FETCH)
+                report.add_source(getattr(url_metadata, "retrieved_url", None))
+        # Normal return with the turn's report.
+        return report
 
     _FROZENSET_CONFIG_KEYS: ClassVar[frozenset[str] | None] = None
     TUPLE_NATIVE_THINKING_OPTION_PATHS: ClassVar[tuple[tuple[str, ...], ...]] = (
@@ -1591,6 +1653,22 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             dict_config_kwargs["tools"] = [
                 genai.types.Tool(function_declarations=list_declarations)
             ]
+        list_builtin_tools: list[Any] = []
+        # Loop over the call's built-in tools so each maps to Gemini's own.
+        for builtin_tool in builtin_tools_for_call():
+            if builtin_tool.kind == AIBuiltinToolKind.WEB_SEARCH:
+                list_builtin_tools.append(
+                    genai.types.Tool(google_search=genai.types.GoogleSearch())
+                )
+            elif builtin_tool.kind == AIBuiltinToolKind.WEB_FETCH:
+                list_builtin_tools.append(
+                    genai.types.Tool(url_context=genai.types.UrlContext())
+                )
+        if list_builtin_tools:
+            dict_config_kwargs["tools"] = [
+                *dict_config_kwargs.get("tools", []),
+                *list_builtin_tools,
+            ]
         if tool_choice is not None:
             dict_config_kwargs["tool_config"] = genai.types.ToolConfig(
                 function_calling_config=genai.types.FunctionCallingConfig(
@@ -1634,7 +1712,10 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             provider_reasoning_tokens=turn_result.usage.reasoning_tokens,
             provider_cached_input_tokens=turn_result.usage.cached_input_tokens,
             provider_total_tokens=turn_result.usage.total_tokens,
-            dict_metadata={"tool_call_count": len(turn_result.tool_calls)},
+            dict_metadata={
+                "tool_call_count": len(turn_result.tool_calls),
+                **uses_metadata(turn_result.builtin_tool_uses),
+            },
         )
 
     def _build_conversation_observability_metadata(

@@ -4,6 +4,45 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.15.0
+
+### Added
+
+- Built-in tools: a model can use a tool its provider runs. The kinds are
+  `web_search` and `web_fetch`. Pass `builtin_tools=[...]` to
+  `send_conversation`, `asend_conversation`, `send_conversation_streaming`,
+  or `asend_conversation_streaming`, or set
+  `AICompletionsPromptParamsBase(builtin_tools=[...])` on a one-shot prompt.
+  An entry is a kind name, an `AIBuiltinToolKind`, or an `AIBuiltinTool` with
+  `max_uses`, `allowed_domains`, or `blocked_domains`.
+- `capabilities.builtin_tools` lists the kinds a model has. Claude on
+  Anthropic's API has both. The `openai-responses` engine has `web_search`.
+  Gemini 2.5, 3, and 4 have both. Amazon Nova 2 on a US inference profile has
+  `web_search`. Every other engine and model has none.
+- `capabilities.builtin_tool_options` lists what those tools accept on the
+  model: `max_uses`, `domain_filters`, and `with_own_tools`.
+- `AITurnResult` and `AIPromptResult` report `builtin_tool_uses` (how many
+  times each kind ran) and `sources` (the pages the answer cites, as
+  `AISource`).
+- `AIRequestCostLineItem` reports `builtin_tool_uses` and `builtin_tool_usd`.
+  The provider's fee for each use is part of `usd_cost` and `total_usd`.
+- `AIFinishReason.PAUSED` (`"paused"`), for a Claude turn that is still
+  paused after the library's 5 resumes.
+- `AIBuiltinTool`, `AIBuiltinToolKind`, `AIBuiltinToolOption`, and `AISource`
+  are exported from `ai_api_unified`.
+
+### Changed
+
+- Claude's `pause_turn` stop reason reported `finish_reason` `"complete"`.
+  The `claude` engine now resumes a paused turn, up to 5 times, and returns
+  the whole turn. A turn it cannot finish reports `"paused"`.
+- The response cache never stores or serves a call that offers a built-in
+  tool.
+- A fallback chain skips a candidate whose model lacks a requested built-in
+  tool kind.
+- `strict_schema_prompt` raises `AiProviderCapabilityUnsupportedError` when
+  its parameters offer a built-in tool.
+
 ## 4.14.1
 
 ### Fixed

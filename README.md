@@ -1,4 +1,4 @@
-# ai-api-unified 4.14.1
+# ai-api-unified 4.15.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -93,6 +93,10 @@ models run on AWS under your AWS account; AWS serves Qwen3 235B only in
 us-east-2 and us-west-2. The list matches each provider's live model list as
 of 2026-09-25 (Bedrock: the AWS model cards), and each model carries pricing
 in the [cost registry](#model-pricing).
+
+Some completions models can search the web or read a page themselves; see
+[Built-in tools](#built-in-tools-web-search-and-web-fetch-from-4150) for
+which ones.
 
 ## Overview
 
@@ -815,6 +819,9 @@ tool-result shape, so the loop above runs unchanged on `claude`, `openai`,
 Bedrock models (Nova, Claude, DeepSeek V3.2, Qwen3, and GLM). On Gemini, tool calls carry no provider ids, so
 `AIToolCall.id` is the function name.
 
+For a tool the provider runs, such as web search, see
+[Built-in tools](#built-in-tools-web-search-and-web-fetch-from-4150).
+
 ### Images, PDFs, and files in conversations (from 4.1.0)
 
 A user message's `content` may be a list of text and media parts. Build a
@@ -889,6 +896,213 @@ Fable, Mythos, Gemini, and the OpenAI Responses API return it only when
 asked: pass `provider_options={"include_thinking": True}`. Older Claude
 models, Bedrock, and OpenAI-compatible servers return it whenever the model
 reasons. A Responses reasoning summary needs a verified OpenAI organization.
+
+### Built-in tools: web search and web fetch (from 4.15.0)
+
+A built-in tool is a tool the provider runs. You name it on the call, the
+provider runs it while the model writes, and the turn comes back finished.
+Your code runs no tool loop for it. The library supports these kinds:
+
+| Kind | What the model can do |
+| --- | --- |
+| `web_search` | Search the web and cite the pages it used. |
+| `web_fetch` | Read the page at a URL. |
+
+Pass `builtin_tools` on a conversation call:
+
+```python
+turn = client.send_conversation(
+    "You answer briefly.",
+    [{"role": "user", "content": "What is the newest release of requests on PyPI?"}],
+    builtin_tools=["web_search"],
+)
+print(turn.text)
+print(turn.builtin_tool_uses)       # {"web_search": 1}
+for source in turn.sources:         # the pages the answer cites
+    print(source.url, source.title)
+```
+
+`builtin_tools` is a separate argument from `tools`, which holds the tools
+your own code runs. `send_conversation`, `asend_conversation`,
+`send_conversation_streaming`, and `asend_conversation_streaming` all take
+it.
+
+On a one-shot prompt, set it in the prompt parameters:
+
+```python
+from ai_api_unified import AICompletionsPromptParamsBase
+
+result = client.send_prompt_with_result(
+    "What is the newest release of requests on PyPI?",
+    other_params=AICompletionsPromptParamsBase(builtin_tools=["web_search"]),
+)
+print(result.text, result.builtin_tool_uses, result.sources)
+```
+
+`send_prompt`, `asend_prompt`, `send_prompt_streaming`,
+`send_prompt_with_result`, and `asend_prompt_with_result` read it from
+`other_params`.
+
+The library runs such a prompt as a one-turn conversation. The shared prompt
+parameters apply: `system_prompt`, `thinking`, `prompt_cache`, and attached
+media. A parameter only one engine's class has, such as Gemini's `top_p` or
+OpenAI's `detail_hints`, raises `AiProviderCapabilityUnsupportedError` when
+you set it. Use `send_conversation` for those calls, which takes
+`temperature` and `provider_options`.
+
+#### Options
+
+An entry is a kind name, an `AIBuiltinToolKind`, an `AIBuiltinTool`, or a
+dict with an `AIBuiltinTool`'s fields:
+
+```python
+from ai_api_unified import AIBuiltinTool
+
+builtin_tools = [
+    AIBuiltinTool(kind="web_search", max_uses=3, allowed_domains=["pypi.org"]),
+    "web_fetch",
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `max_uses` | The most times the tool may run on this call. At least 1. |
+| `allowed_domains` | The tool uses only these domains. |
+| `blocked_domains` | The tool never uses these domains. |
+
+A domain is a host name with no scheme: `pypi.org`, never
+`https://pypi.org`. A list holds up to 100 domains. Set `allowed_domains` or
+`blocked_domains`, never both. List each kind once.
+
+#### Which models have them
+
+`client.capabilities.builtin_tools` holds the kinds the configured model
+has, as a tuple of `AIBuiltinToolKind`. It is empty when the model has none.
+Build a tool picker from this tuple, so a later kind shows up without a code
+change.
+
+`client.capabilities.builtin_tool_options` holds what those tools accept on
+that model, as a tuple of `AIBuiltinToolOption`. The options are `max_uses`,
+`domain_filters`, and `with_own_tools`, which means built-in tools on the
+same call as your own `tools`. Offer a user only the options it lists.
+
+| Engine | Models | Kinds | `max_uses` | Domain filters | Same turn as your own `tools` |
+| --- | --- | --- | --- | --- | --- |
+| `claude` | Every model, on Anthropic's API | `web_search`, `web_fetch` | Yes | Yes | Yes |
+| `openai-responses` | Every model, on OpenAI's API | `web_search` | Yes | Yes | Yes |
+| `google-gemini` | Gemini 2.5, 3, and 4 | `web_search`, `web_fetch` | No | No | No |
+| `bedrock`, `nova` | Amazon Nova 2 through a US inference profile (`us.amazon.nova-2-lite-v1:0`) | `web_search` | No | No | Yes |
+| `openai`, `openai-compatible`, `azure-openai` | Every model | None | | | |
+| `bedrock`, `anthropic` | Claude and every other Bedrock model | None | | | |
+
+A kind the model lacks, or an option missing from
+`builtin_tool_options`, raises
+`AiProviderCapabilityUnsupportedError` before the library sends a request.
+The message lists the kinds the model has. An entry that breaks a rule under
+Options raises `ValueError`.
+
+Each engine that has a kind passed a live call on 2026-12-13, and the other
+rows follow each provider's documentation. Per provider:
+
+- **Claude.** Web fetch reads only a URL that is already in the conversation:
+  in a user message, a tool result, or an earlier search or fetch result. An
+  organization admin can turn web search off in the Claude Console, and the
+  API then rejects the request. A `claude` client pointed at another host
+  through a base-URL override reports no built-in tools.
+- **OpenAI.** Web search is on the Responses API only, so use the
+  `openai-responses` engine. The library sends `max_uses` as
+  `max_tool_calls`. A client pointed at another host reports no built-in
+  tools.
+- **Gemini.** A search source URL is a Google redirect link, and its title is
+  the site's domain.
+- **Amazon Nova.** AWS runs the search in US regions only. The caller's IAM
+  identity needs `bedrock:InvokeTool` on
+  `arn:aws:bedrock::<account>:system-tool/amazon.nova_grounding`. A source
+  has a URL and no title.
+
+#### What comes back
+
+`AITurnResult` and `AIPromptResult` report what the tools did:
+
+- `builtin_tool_uses` maps a kind name to the number of times it ran, for
+  example `{"web_search": 2}`. A kind you offered that the model did not use
+  is absent. A use that failed, such as a search past `max_uses` or a page
+  that could not be fetched, is not counted.
+- `sources` lists the pages the answer cites as `AISource(url, title)`, each
+  page once, in the order first cited. `title` can be `None`.
+
+`tool_calls` holds calls for your own tools only. The provider's tool blocks
+stay in `raw_content`, so `extend_messages_with_turn` replays the turn on the
+next call. A streamed conversation reports both fields on the last event's
+turn.
+
+#### Long searches on Claude
+
+Anthropic can pause a long tool run and ask for the turn back. The library
+sends it back, up to 5 times, and returns one turn with every block, the
+summed usage, and the summed uses. Each resume is its own provider call,
+with its own cost line item and observability event.
+
+A turn that is still paused after 5 resumes has `finish_reason` `"paused"`
+(`AIFinishReason.PAUSED`). To continue it, append the turn with
+`extend_messages_with_turn` and call `send_conversation` again with no new
+user message. A one-shot prompt in that state raises `RuntimeError`.
+
+#### Cost
+
+A provider charges for each use, on top of tokens. It bills the pages a
+tool reads as input tokens.
+
+| Provider | Tool | Fee |
+| --- | --- | --- |
+| Anthropic | Web search | $10 per 1,000 searches |
+| Anthropic | Web fetch | None beyond tokens |
+| OpenAI | Web search | $10 per 1,000 searches |
+| Google | Web search, Gemini 3 and later | $14 per 1,000 search queries |
+| Google | Web search, Gemini 2.5 | $35 per 1,000 answers that searched |
+| Google | Web fetch | None beyond tokens |
+| Amazon | Nova web search | No published rate |
+
+The library adds the fee to the call's `usd_cost` and to the request's
+`total_usd`. The cost line item and the cost event also carry
+`builtin_tool_uses` and `builtin_tool_usd`, the fee on its own. For Amazon
+Nova `builtin_tool_usd` is `None` and the total leaves the fee out.
+
+OpenAI and Gemini report no billed count, so the library counts the searches
+in the response. Treat their fee as an estimate. Rates are as of 2026-12-13.
+
+#### Caching, fallback, and routing
+
+- **Response cache.** A call that offers a built-in tool is never stored or
+  served from the cache: its answer depends on the pages the tool reads at
+  that moment.
+- **Fallback chain.** The chain's `capabilities.builtin_tools` are its
+  primary's. On a failure, the chain skips a candidate whose model lacks a
+  requested kind. A primary that lacks one raises the capability error.
+- **Router.** The router passes `builtin_tools` to the tier it picks, and
+  that tier's model must have the kinds.
+
+#### Structured output
+
+`strict_schema_prompt` refuses built-in tools with
+`AiProviderCapabilityUnsupportedError`, and `send_structured_output` has no
+`builtin_tools` argument. Search with `send_prompt` or `send_conversation`
+first, then pass the answer to the structured call.
+
+#### Security
+
+- **Web pages reach the model unchecked.** Input guardrails check your
+  prompt. They never see a page a built-in tool reads. Output guardrails
+  check the final answer on blocking calls.
+- **A page can carry instructions written for the model.** The risk is
+  highest when the same turn offers your own tools, because a page can
+  steer the model into calling them. Keep tools that change anything off
+  a turn that searches, or limit the search with `allowed_domains`.
+- **Search queries leave your system.** The model writes them from your
+  prompt, and the provider's search service receives them.
+- **Each use costs money.** Set `max_uses` where the provider accepts it.
+- **Built-in tools run only through `builtin_tools`.** `provider_options`
+  still drops `tools` and `web_search_options`.
 
 ### Temperature
 
@@ -1066,7 +1280,9 @@ provider-side prompt caching below, which still applies on a miss.
   cache; `operations.<name>.enabled: false` turns one off. Defaults: a day
   for embeddings and classifications, an hour for generated text;
   `ttl_seconds` at the top sets one TTL for all. Never cached: streaming,
-  calls with media attachments, batches, voice.
+  calls with media attachments, calls that offer a
+  [built-in tool](#built-in-tools-web-search-and-web-fetch-from-4150),
+  batches, voice.
 - **The key** is the client (engine, model, thinking level, `config_id`)
   plus a hash of everything that determines the answer: the prompt or
   messages (surrounding whitespace trimmed), system prompt, tools, schema,

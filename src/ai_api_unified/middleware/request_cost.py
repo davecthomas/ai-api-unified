@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ai_api_unified.builtin_tools import builtin_tool_cost, uses_from_metadata
 from ai_api_unified.pricing.model_pricing import AIModelPricing
 from ai_api_unified.pricing.pricing_registry import get_model_pricing
 
@@ -135,6 +136,12 @@ class AIRequestCostLineItem(BaseModel):
     fallback_reason: str | None = None
     served: bool = False
     elapsed_ms: float = 0.0
+    # How many times each built-in tool (web search, ...) ran on this call,
+    # by kind name, and the provider's fee for those uses. The fee is part
+    # of usd_cost; None when nothing ran or no used kind has a price on
+    # record. See builtin_tools.py.
+    builtin_tool_uses: dict[str, int] = Field(default_factory=dict)
+    builtin_tool_usd: Decimal | None = None
 
     @property
     def billed(self) -> bool:
@@ -478,6 +485,11 @@ def build_line_item(
         if pricing is not None:
             str_pricing_source = pricing.source
             pricing_effective_date = pricing.effective_date
+    dict_builtin_uses, usd_builtin = builtin_tool_call_cost(
+        call_context, call_result_summary
+    )
+    if reported is None and usd_cost is not None and usd_builtin is not None:
+        usd_cost += usd_builtin
     # Normal return with the priced (or unpriced) billed call.
     return AIRequestCostLineItem(
         call_id=call_context.call_id,
@@ -501,7 +513,44 @@ def build_line_item(
         error_type=str_error_type,
         fallback_reason=str_fallback_reason,
         elapsed_ms=float_elapsed_ms,
+        builtin_tool_uses=dict_builtin_uses,
+        builtin_tool_usd=usd_builtin,
     )
+
+
+def builtin_tool_call_cost(
+    call_context: AiApiCallContextModel,
+    call_result_summary: AiApiCallResultSummaryModel,
+) -> tuple[dict[str, int], Decimal | None]:
+    """
+    What one call's built-in tools (web search, ...) ran and cost.
+
+    The per-call cost event and the request line item both add this fee to
+    the token cost, so the two never disagree.
+
+    Args:
+        call_context: Provider-boundary call metadata.
+        call_result_summary: The call's usage summary; its metadata carries
+            the use counts the engine reported.
+
+    Returns:
+        (uses by kind name, the provider's fee for them). The fee is None
+        when nothing ran or no used kind has a price on record.
+    """
+    dict_uses: dict[str, int] = uses_from_metadata(call_result_summary.dict_metadata)
+    if not dict_uses:
+        # Early return: the call ran no built-in tool.
+        return {}, None
+    metadata: Mapping[str, Any] = call_context.dict_metadata
+    str_provider: str = str(
+        metadata.get(PRICING_PROVIDER_METADATA_KEY) or call_context.provider_vendor
+    )
+    str_model: str | None = (
+        metadata.get(PRICING_MODEL_METADATA_KEY) or call_context.model_name
+    )
+    usd_fee, _ = builtin_tool_cost(str_provider, str_model, dict_uses)
+    # Normal return with the counts and their fee.
+    return dict_uses, usd_fee
 
 
 def summary_from_exception_usage(

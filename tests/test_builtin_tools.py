@@ -1,0 +1,975 @@
+# test_builtin_tools.py
+"""
+Mocked tests for built-in tools (web search, web fetch): the neutral type and
+its fees, each engine's request and result mapping, Claude's paused-turn
+resume, the one-shot prompt path, the response cache skip, the cost line
+item, and fallback candidate skipping.
+"""
+
+import os
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import Mock, patch
+
+import pytest
+from pydantic import ValidationError
+
+from ai_api_unified import (
+    AIBuiltinTool,
+    AIBuiltinToolKind,
+    AIBuiltinToolOption,
+    AISource,
+)
+from ai_api_unified.ai_base import (
+    AICompletionsPromptParamsBase,
+    AIFinishReason,
+    AIStructuredPrompt,
+    AITool,
+)
+from ai_api_unified.ai_provider_exceptions import (
+    AiProviderCapabilityUnsupportedError,
+)
+from ai_api_unified.builtin_tools import (
+    AIBuiltinToolReport,
+    builtin_tool_cost,
+    normalize_builtin_tools,
+    uses_from_metadata,
+    uses_metadata,
+)
+from ai_api_unified.completions.ai_fallback_completions import (
+    _builtin_tool_capabilities,
+    _has_capability,
+)
+from ai_api_unified.middleware.response_cache import _has_builtin_tools
+
+MESSAGES: list[dict[str, Any]] = [{"role": "user", "content": "What is new?"}]
+
+
+def _weather_tool() -> AITool:
+    return AITool(
+        name="get_weather",
+        description="Returns the weather for a city.",
+        input_schema={"type": "object", "properties": {"city": {"type": "string"}}},
+    )
+
+
+# ── The neutral type ────────────────────────────────────────────────────────
+
+
+class TestNormalize:
+    def test_accepts_names_kinds_tools_and_mappings(self) -> None:
+        tools = normalize_builtin_tools(
+            ["web_search", {"kind": "web_fetch", "max_uses": 2}]
+        )
+        assert [tool.kind for tool in tools] == [
+            AIBuiltinToolKind.WEB_SEARCH,
+            AIBuiltinToolKind.WEB_FETCH,
+        ]
+        assert tools[1].max_uses == 2
+        assert normalize_builtin_tools([AIBuiltinToolKind.WEB_SEARCH]) == (
+            AIBuiltinTool(kind=AIBuiltinToolKind.WEB_SEARCH),
+        )
+        assert normalize_builtin_tools(None) == ()
+
+    def test_an_unknown_kind_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="code_execution"):
+            normalize_builtin_tools(["code_execution"])
+
+    def test_a_repeated_kind_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="web_search"):
+            normalize_builtin_tools(["web_search", {"kind": "web_search"}])
+
+    def test_domains_are_cleaned_and_a_scheme_is_refused(self) -> None:
+        tool = AIBuiltinTool(kind="web_search", allowed_domains=[" PyPI.org "])
+        assert tool.allowed_domains == ("pypi.org",)
+        assert tool.has_domain_filter
+        with pytest.raises(ValidationError):
+            AIBuiltinTool(kind="web_search", allowed_domains=["https://pypi.org"])
+
+    def test_both_filters_together_are_refused(self) -> None:
+        with pytest.raises(ValidationError):
+            AIBuiltinTool(
+                kind="web_search",
+                allowed_domains=["a.com"],
+                blocked_domains=["b.com"],
+            )
+
+    def test_prompt_params_normalize_the_list(self) -> None:
+        params = AICompletionsPromptParamsBase(builtin_tools=["web_search"])
+        assert params.builtin_tools == (
+            AIBuiltinTool(kind=AIBuiltinToolKind.WEB_SEARCH),
+        )
+        assert AICompletionsPromptParamsBase().builtin_tools is None
+
+
+class TestFees:
+    def test_claude_and_openai_search_cost_a_cent_each(self) -> None:
+        assert builtin_tool_cost("anthropic", "claude-opus-4-8", {"web_search": 3}) == (
+            Decimal("0.03"),
+            (),
+        )
+        assert builtin_tool_cost("openai", "gpt-6-luna", {"web_search": 1})[0] == (
+            Decimal("0.01")
+        )
+
+    def test_web_fetch_has_no_fee(self) -> None:
+        assert builtin_tool_cost("anthropic", "claude-opus-4-8", {"web_fetch": 4}) == (
+            Decimal("0"),
+            (),
+        )
+
+    def test_gemini_rate_depends_on_the_model_generation(self) -> None:
+        assert builtin_tool_cost("google", "gemini-3.8-flash", {"web_search": 2})[
+            0
+        ] == Decimal("0.028")
+        assert builtin_tool_cost("google", "gemini-2.5-flash", {"web_search": 1})[
+            0
+        ] == Decimal("0.035")
+
+    def test_a_provider_with_no_rate_on_record_is_unpriced(self) -> None:
+        assert builtin_tool_cost(
+            "bedrock", "us.amazon.nova-2-lite-v1:0", {"web_search": 1}
+        ) == (None, ("web_search",))
+
+    def test_use_counts_round_trip_through_summary_metadata(self) -> None:
+        dict_metadata = {"tool_call_count": 0, **uses_metadata({"web_search": 2})}
+        assert uses_from_metadata(dict_metadata) == {"web_search": 2}
+        assert uses_from_metadata({"tool_call_count": 1}) == {}
+
+
+def test_a_report_lists_each_source_once() -> None:
+    report = AIBuiltinToolReport()
+    report.add_source("https://a.example/x", "A")
+    report.add_source("https://a.example/x", "A again")
+    report.add_source(None)
+    report.add_use(AIBuiltinToolKind.WEB_SEARCH, 2)
+    assert report.sources == [AISource(url="https://a.example/x", title="A")]
+    assert report.uses == {"web_search": 2}
+
+
+# ── Claude ──────────────────────────────────────────────────────────────────
+
+anthropic = pytest.importorskip("anthropic")
+
+from ai_api_unified.completions.ai_anthropic_completions import (  # noqa: E402
+    AiAnthropicCompletions,
+)
+
+
+def _claude_client() -> AiAnthropicCompletions:
+    with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
+        client = AiAnthropicCompletions(model="claude-opus-4-8")
+    client.client = Mock()
+    return client
+
+
+def _block(**fields: Any) -> Mock:
+    block = Mock(spec=["type", "model_dump", *fields])
+    for name, value in fields.items():
+        setattr(block, name, value)
+    block.model_dump = Mock(return_value=dict(fields))
+    return block
+
+
+def _claude_response(blocks: list[Mock], stop_reason: str = "end_turn") -> Mock:
+    return Mock(
+        content=blocks,
+        stop_reason=stop_reason,
+        usage=Mock(
+            input_tokens=100,
+            output_tokens=20,
+            cache_read_input_tokens=None,
+            cache_creation_input_tokens=None,
+            cache_creation=None,
+        ),
+    )
+
+
+def _search_blocks(text: str = "Version 2.34.2.") -> list[Mock]:
+    return [
+        _block(type="server_tool_use", id="srvtoolu_1", name="web_search", input={}),
+        _block(
+            type="web_search_tool_result",
+            tool_use_id="srvtoolu_1",
+            content=[
+                {
+                    "type": "web_search_result",
+                    "url": "https://pypi.org/project/requests/",
+                    "title": "requests",
+                }
+            ],
+        ),
+        _block(
+            type="text",
+            text=text,
+            citations=[
+                {
+                    "type": "web_search_result_location",
+                    "url": "https://pypi.org/project/requests/",
+                    "title": "requests",
+                    "cited_text": "2.34.2",
+                }
+            ],
+        ),
+    ]
+
+
+class TestClaude:
+    def test_a_model_on_anthropics_api_has_both_kinds(self) -> None:
+        assert _claude_client().capabilities.builtin_tools == (
+            AIBuiltinToolKind.WEB_SEARCH,
+            AIBuiltinToolKind.WEB_FETCH,
+        )
+
+    def test_another_host_has_none(self) -> None:
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
+            with patch.object(
+                AiAnthropicCompletions, "_targets_anthropic_api", return_value=False
+            ):
+                client = AiAnthropicCompletions(model="claude-opus-4-8")
+        assert client.capabilities.builtin_tools == ()
+
+    def test_the_request_carries_the_server_tools_beside_the_callers(self) -> None:
+        client = _claude_client()
+        client.client.messages.create.return_value = _claude_response(_search_blocks())
+        client.send_conversation(
+            "s",
+            MESSAGES,
+            tools=[_weather_tool()],
+            builtin_tools=[
+                {"kind": "web_search", "max_uses": 3, "allowed_domains": ["pypi.org"]},
+                "web_fetch",
+            ],
+        )
+        list_tools = client.client.messages.create.call_args.kwargs["tools"]
+        assert list_tools[0]["name"] == "get_weather"
+        assert list_tools[1] == {
+            "type": "web_search_20250305",
+            "name": "web_search",
+            "max_uses": 3,
+            "allowed_domains": ["pypi.org"],
+        }
+        assert list_tools[2] == {"type": "web_fetch_20250910", "name": "web_fetch"}
+
+    def test_the_turn_reports_uses_and_sources(self) -> None:
+        client = _claude_client()
+        client.client.messages.create.return_value = _claude_response(_search_blocks())
+        turn = client.send_conversation("s", MESSAGES, builtin_tools=["web_search"])
+        assert turn.text == "Version 2.34.2."
+        assert turn.finish_reason == AIFinishReason.COMPLETE
+        assert turn.tool_calls == []
+        assert turn.builtin_tool_uses == {"web_search": 1}
+        assert turn.sources == [
+            AISource(url="https://pypi.org/project/requests/", title="requests")
+        ]
+        assert [block["type"] for block in turn.raw_content] == [
+            "server_tool_use",
+            "web_search_tool_result",
+            "text",
+        ]
+
+    def test_a_search_that_errored_is_not_a_use(self) -> None:
+        client = _claude_client()
+        client.client.messages.create.return_value = _claude_response(
+            [
+                _block(
+                    type="web_search_tool_result",
+                    tool_use_id="srvtoolu_1",
+                    content={
+                        "type": "web_search_tool_result_error",
+                        "error_code": "max_uses_exceeded",
+                    },
+                ),
+                _block(type="text", text="I could not search.", citations=None),
+            ]
+        )
+        turn = client.send_conversation("s", MESSAGES, builtin_tools=["web_search"])
+        assert turn.builtin_tool_uses == {}
+        assert turn.sources == []
+
+    def test_a_fetched_page_is_a_use_and_a_source(self) -> None:
+        client = _claude_client()
+        client.client.messages.create.return_value = _claude_response(
+            [
+                _block(
+                    type="web_fetch_tool_result",
+                    tool_use_id="srvtoolu_2",
+                    content={
+                        "type": "web_fetch_result",
+                        "url": "https://example.com/doc",
+                        "content": {"type": "document", "title": "Doc"},
+                    },
+                ),
+                _block(type="text", text="It says hello.", citations=None),
+            ]
+        )
+        turn = client.send_conversation("s", MESSAGES, builtin_tools=["web_fetch"])
+        assert turn.builtin_tool_uses == {"web_fetch": 1}
+        assert turn.sources == [AISource(url="https://example.com/doc", title="Doc")]
+
+    def test_a_paused_turn_is_resumed_and_merged(self) -> None:
+        client = _claude_client()
+        list_first = _search_blocks("Searching more.")[:2]
+        client.client.messages.create.side_effect = [
+            _claude_response(list_first, stop_reason="pause_turn"),
+            _claude_response(_search_blocks()),
+        ]
+        turn = client.send_conversation("s", MESSAGES, builtin_tools=["web_search"])
+        assert client.client.messages.create.call_count == 2
+        list_resumed = client.client.messages.create.call_args.kwargs["messages"]
+        assert list_resumed[-1]["role"] == "assistant"
+        assert [block["type"] for block in list_resumed[-1]["content"]] == [
+            "server_tool_use",
+            "web_search_tool_result",
+        ]
+        assert turn.finish_reason == AIFinishReason.COMPLETE
+        assert turn.text == "Version 2.34.2."
+        assert turn.builtin_tool_uses == {"web_search": 2}
+        assert len(turn.raw_content) == 5
+        assert turn.usage.input_tokens == 200
+        assert turn.usage.output_tokens == 40
+
+    def test_a_turn_that_stays_paused_reports_paused(self) -> None:
+        client = _claude_client()
+        client.client.messages.create.return_value = _claude_response(
+            _search_blocks()[:2], stop_reason="pause_turn"
+        )
+        turn = client.send_conversation("s", MESSAGES, builtin_tools=["web_search"])
+        assert turn.finish_reason == AIFinishReason.PAUSED
+        assert (
+            client.client.messages.create.call_count
+            == AiAnthropicCompletions.INT_MAX_PAUSE_RESUMES + 1
+        )
+
+    def test_a_streamed_turn_keeps_its_citations(self) -> None:
+        def _ns(**kwargs: Any) -> SimpleNamespace:
+            return SimpleNamespace(**kwargs)
+
+        list_events = [
+            _ns(
+                type="message_start",
+                message=_ns(
+                    usage=_ns(
+                        input_tokens=50, cache_read_input_tokens=None, output_tokens=1
+                    )
+                ),
+            ),
+            _ns(
+                type="content_block_start",
+                index=0,
+                content_block=_block(
+                    type="web_search_tool_result",
+                    tool_use_id="srvtoolu_1",
+                    content=[{"type": "web_search_result", "url": "https://a.example"}],
+                ),
+            ),
+            _ns(type="content_block_stop", index=0),
+            _ns(
+                type="content_block_start",
+                index=1,
+                content_block=_ns(type="text", text=""),
+            ),
+            _ns(
+                type="content_block_delta",
+                index=1,
+                delta=_ns(
+                    type="citations_delta",
+                    citation={"url": "https://a.example", "title": "A"},
+                ),
+            ),
+            _ns(
+                type="content_block_delta",
+                index=1,
+                delta=_ns(type="text_delta", text="Answer."),
+            ),
+            _ns(type="content_block_stop", index=1),
+            _ns(
+                type="message_delta",
+                delta=_ns(stop_reason="end_turn"),
+                usage=_ns(output_tokens=9),
+            ),
+            _ns(type="message_stop"),
+        ]
+        client = _claude_client()
+        client.client.messages.create.return_value = iter(list_events)
+        events = list(
+            client.send_conversation_streaming(
+                "s", MESSAGES, builtin_tools=["web_search"]
+            )
+        )
+        turn = events[-1].turn
+        assert turn is not None
+        assert turn.text == "Answer."
+        assert turn.builtin_tool_uses == {"web_search": 1}
+        assert turn.sources == [AISource(url="https://a.example", title="A")]
+        assert turn.raw_content[1]["citations"] == [
+            {"url": "https://a.example", "title": "A"}
+        ]
+
+    def test_a_one_shot_prompt_reports_uses_and_sources(self) -> None:
+        client = _claude_client()
+        client.client.messages.create.return_value = _claude_response(_search_blocks())
+        result = client.send_prompt_with_result(
+            "What is new?",
+            other_params=AICompletionsPromptParamsBase(builtin_tools=["web_search"]),
+        )
+        assert result.text == "Version 2.34.2."
+        assert result.builtin_tool_uses == {"web_search": 1}
+        assert [source.url for source in result.sources] == [
+            "https://pypi.org/project/requests/"
+        ]
+        kwargs = client.client.messages.create.call_args.kwargs
+        assert kwargs["tools"] == [
+            {"type": "web_search_20250305", "name": "web_search"}
+        ]
+        assert kwargs["messages"][-1]["role"] == "user"
+
+    def test_the_search_fee_is_added_to_the_request_cost(self) -> None:
+        client = _claude_client()
+        client.client.messages.create.return_value = _claude_response(_search_blocks())
+        turn = client.send_conversation("s", MESSAGES, builtin_tools=["web_search"])
+        assert turn.cost is not None
+        item = turn.cost.calls[0]
+        assert item.builtin_tool_uses == {"web_search": 1}
+        assert item.builtin_tool_usd == Decimal("0.01")
+        assert item.usd_cost is not None and item.usd_cost > Decimal("0.01")
+        assert turn.cost.total_usd == item.usd_cost
+
+    def test_a_structured_call_refuses_builtin_tools(self) -> None:
+        class _Answer(AIStructuredPrompt):
+            answer: str = ""
+
+            @staticmethod
+            def get_prompt(**kwargs: Any) -> str:
+                return "x"
+
+        client = _claude_client()
+        with pytest.raises(AiProviderCapabilityUnsupportedError, match="structured"):
+            client.strict_schema_prompt(
+                "What is new?",
+                _Answer,
+                other_params=AICompletionsPromptParamsBase(
+                    builtin_tools=["web_search"]
+                ),
+            )
+        client.client.messages.create.assert_not_called()
+
+
+# ── OpenAI ──────────────────────────────────────────────────────────────────
+
+openai = pytest.importorskip("openai")
+
+from ai_api_unified.completions.ai_openai_completions import (  # noqa: E402
+    AiOpenAICompletions,
+)
+from ai_api_unified.completions.ai_openai_responses_completions import (  # noqa: E402
+    AiOpenAIResponsesCompletions,
+)
+
+
+def _responses_client() -> AiOpenAIResponsesCompletions:
+    with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+        client = AiOpenAIResponsesCompletions(model="gpt-6-luna")
+    client.client = Mock()
+    return client
+
+
+def _responses_result(items: list[Any]) -> Mock:
+    return Mock(
+        output=items,
+        output_text="Version 2.34.2.",
+        status="completed",
+        usage=Mock(
+            input_tokens=20,
+            output_tokens=8,
+            total_tokens=28,
+            input_tokens_details=Mock(cached_tokens=None),
+            output_tokens_details=Mock(reasoning_tokens=0),
+        ),
+    )
+
+
+def _search_call(str_action: str, str_status: str = "completed") -> Mock:
+    item = Mock(spec=["type", "status", "action", "model_dump"])
+    item.type = "web_search_call"
+    item.status = str_status
+    item.action = Mock(spec=["type"], type=str_action)
+    item.model_dump = Mock(
+        return_value={
+            "type": "web_search_call",
+            "status": str_status,
+            "action": {"type": str_action},
+        }
+    )
+    return item
+
+
+def _cited_message() -> Mock:
+    annotation = Mock(spec=["type", "url", "title"])
+    annotation.type = "url_citation"
+    annotation.url = "https://pypi.org/project/requests/"
+    annotation.title = "requests"
+    part = Mock(spec=["type", "text", "annotations"])
+    part.type = "output_text"
+    part.text = "Version 2.34.2."
+    part.annotations = [annotation]
+    item = Mock(spec=["type", "content", "model_dump"])
+    item.type = "message"
+    item.content = [part]
+    item.model_dump = Mock(return_value={"type": "message", "role": "assistant"})
+    return item
+
+
+class TestOpenAIResponses:
+    def test_openais_own_host_has_web_search(self) -> None:
+        assert _responses_client().capabilities.builtin_tools == (
+            AIBuiltinToolKind.WEB_SEARCH,
+        )
+
+    def test_another_host_has_none(self) -> None:
+        client = _responses_client()
+        client.base_url = "https://gateway.example.com/v1"
+        assert client.capabilities.builtin_tools == ()
+        with pytest.raises(AiProviderCapabilityUnsupportedError, match="web_search"):
+            client.send_conversation("s", MESSAGES, builtin_tools=["web_search"])
+
+    def test_the_request_carries_the_tool_its_filter_and_its_limit(self) -> None:
+        client = _responses_client()
+        client.client.responses.create.return_value = _responses_result(
+            [_cited_message()]
+        )
+        client.send_conversation(
+            "s",
+            MESSAGES,
+            builtin_tools=[
+                {"kind": "web_search", "max_uses": 2, "blocked_domains": ["x.com"]}
+            ],
+        )
+        kwargs = client.client.responses.create.call_args.kwargs
+        assert kwargs["tools"] == [
+            {"type": "web_search", "filters": {"blocked_domains": ["x.com"]}}
+        ]
+        assert kwargs["max_tool_calls"] == 2
+
+    def test_each_search_is_a_use_and_page_reads_are_not(self) -> None:
+        client = _responses_client()
+        client.client.responses.create.return_value = _responses_result(
+            [
+                _search_call("search"),
+                _search_call("open_page"),
+                _search_call("search"),
+                _search_call("search", str_status="failed"),
+                _cited_message(),
+            ]
+        )
+        turn = client.send_conversation("s", MESSAGES, builtin_tools=["web_search"])
+        assert turn.builtin_tool_uses == {"web_search": 2}
+        assert turn.sources == [
+            AISource(url="https://pypi.org/project/requests/", title="requests")
+        ]
+        assert turn.tool_calls == []
+        assert turn.finish_reason == AIFinishReason.COMPLETE
+
+    def test_a_one_shot_prompt_runs_as_a_conversation_turn(self) -> None:
+        client = _responses_client()
+        client.client.responses.create.return_value = _responses_result(
+            [_search_call("search"), _cited_message()]
+        )
+        str_text = client.send_prompt(
+            "What is new?",
+            other_params=AICompletionsPromptParamsBase(builtin_tools=["web_search"]),
+        )
+        assert str_text == "Version 2.34.2."
+        kwargs = client.client.responses.create.call_args.kwargs
+        assert kwargs["tools"] == [{"type": "web_search"}]
+
+    def test_web_fetch_is_refused_with_what_the_model_has(self) -> None:
+        client = _responses_client()
+        with pytest.raises(
+            AiProviderCapabilityUnsupportedError, match="has: web_search"
+        ):
+            client.send_conversation("s", MESSAGES, builtin_tools=["web_fetch"])
+        client.client.responses.create.assert_not_called()
+
+
+def test_the_chat_completions_engine_has_no_builtin_tools() -> None:
+    with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+        client = AiOpenAICompletions(model="gpt-6-luna")
+    client.client = Mock()
+    assert client.capabilities.builtin_tools == ()
+    with pytest.raises(AiProviderCapabilityUnsupportedError, match="none"):
+        client.send_conversation("s", MESSAGES, builtin_tools=["web_search"])
+    with pytest.raises(AiProviderCapabilityUnsupportedError, match="none"):
+        client.send_prompt(
+            "What is new?",
+            other_params=AICompletionsPromptParamsBase(builtin_tools=["web_search"]),
+        )
+    client.client.chat.completions.create.assert_not_called()
+
+
+# ── Gemini ──────────────────────────────────────────────────────────────────
+
+pytest.importorskip("google.genai")
+
+from ai_api_unified.completions.ai_google_gemini_capabilities import (  # noqa: E402
+    AICompletionsCapabilitiesGoogle,
+)
+from ai_api_unified.completions.ai_google_gemini_completions import (  # noqa: E402
+    GoogleGeminiCompletions,
+)
+
+
+def _gemini_client(mock_client: Mock, model: str) -> GoogleGeminiCompletions:
+    with patch.object(
+        GoogleGeminiCompletions,
+        "_initialize_client",
+        lambda self: setattr(self, "client", mock_client),
+    ):
+        return GoogleGeminiCompletions(model=model)
+
+
+def _gemini_response(
+    *, list_queries: list[str], list_urls: list[str], list_fetched: list[str]
+) -> Mock:
+    part = Mock(spec=["function_call", "text", "thought", "model_dump"])
+    part.function_call = None
+    part.text = "Version 2.34.2."
+    part.thought = None
+    part.model_dump = Mock(side_effect=TypeError("test double"))
+    candidate = Mock(
+        spec=["content", "finish_reason", "grounding_metadata", "url_context_metadata"]
+    )
+    candidate.content = Mock(parts=[part])
+    candidate.finish_reason = "FinishReason.STOP"
+    candidate.grounding_metadata = SimpleNamespace(
+        web_search_queries=list_queries,
+        grounding_chunks=[
+            SimpleNamespace(web=SimpleNamespace(uri=url, title="pypi.org"))
+            for url in list_urls
+        ],
+    )
+    candidate.url_context_metadata = SimpleNamespace(
+        url_metadata=[
+            SimpleNamespace(
+                retrieved_url=url,
+                url_retrieval_status="UrlRetrievalStatus.URL_RETRIEVAL_STATUS_SUCCESS",
+            )
+            for url in list_fetched
+        ]
+    )
+    return Mock(
+        candidates=[candidate],
+        usage_metadata=Mock(
+            prompt_token_count=30,
+            candidates_token_count=12,
+            total_token_count=42,
+            cached_content_token_count=None,
+        ),
+    )
+
+
+class TestGemini:
+    def test_kinds_by_model_generation(self) -> None:
+        assert _gemini_client(
+            Mock(), "gemini-3.8-flash"
+        ).capabilities.builtin_tools == (
+            AIBuiltinToolKind.WEB_SEARCH,
+            AIBuiltinToolKind.WEB_FETCH,
+        )
+        assert AICompletionsCapabilitiesGoogle.for_model(
+            "gemini-2.0-flash"
+        ).builtin_tools == (AIBuiltinToolKind.WEB_SEARCH,)
+        assert (
+            AICompletionsCapabilitiesGoogle.for_model("gemini-1.5-flash").builtin_tools
+            == ()
+        )
+
+    def test_the_config_carries_googles_own_tools(self) -> None:
+        mock_client = Mock()
+        mock_client.models.generate_content.return_value = _gemini_response(
+            list_queries=["requests version"],
+            list_urls=["https://redirect.example/1"],
+            list_fetched=[],
+        )
+        client = _gemini_client(mock_client, "gemini-3.8-flash")
+        client.send_conversation(
+            "s", MESSAGES, builtin_tools=["web_search", "web_fetch"]
+        )
+        config = mock_client.models.generate_content.call_args.kwargs["config"]
+        assert config.tools[0].google_search is not None
+        assert config.tools[1].url_context is not None
+
+    def test_each_query_is_a_use_on_gemini_3(self) -> None:
+        mock_client = Mock()
+        mock_client.models.generate_content.return_value = _gemini_response(
+            list_queries=["a", "b"],
+            list_urls=["https://redirect.example/1", "https://redirect.example/2"],
+            list_fetched=[],
+        )
+        turn = _gemini_client(mock_client, "gemini-3.8-flash").send_conversation(
+            "s", MESSAGES, builtin_tools=["web_search"]
+        )
+        assert turn.builtin_tool_uses == {"web_search": 2}
+        assert [source.url for source in turn.sources] == [
+            "https://redirect.example/1",
+            "https://redirect.example/2",
+        ]
+
+    def test_a_grounded_answer_is_one_use_on_gemini_2(self) -> None:
+        mock_client = Mock()
+        mock_client.models.generate_content.return_value = _gemini_response(
+            list_queries=["a", "b", "c"],
+            list_urls=["https://redirect.example/1"],
+            list_fetched=[],
+        )
+        turn = _gemini_client(mock_client, "gemini-2.5-flash").send_conversation(
+            "s", MESSAGES, builtin_tools=["web_search"]
+        )
+        assert turn.builtin_tool_uses == {"web_search": 1}
+
+    def test_a_fetched_page_is_not_counted_as_a_search(self) -> None:
+        mock_client = Mock()
+        mock_client.models.generate_content.return_value = _gemini_response(
+            list_queries=[],
+            list_urls=["https://pypi.org/project/requests/"],
+            list_fetched=["https://pypi.org/project/requests/"],
+        )
+        turn = _gemini_client(mock_client, "gemini-3.8-flash").send_conversation(
+            "s", MESSAGES, builtin_tools=["web_fetch"]
+        )
+        assert turn.builtin_tool_uses == {"web_fetch": 1}
+        assert [source.url for source in turn.sources] == [
+            "https://pypi.org/project/requests/"
+        ]
+
+    @pytest.mark.parametrize(
+        ("builtin_tools", "tools", "str_match"),
+        [
+            ([{"kind": "web_search", "max_uses": 2}], None, "max_uses"),
+            (
+                [{"kind": "web_search", "allowed_domains": ["a.com"]}],
+                None,
+                "domain filter",
+            ),
+            (["web_search"], [_weather_tool()], "caller's own tools"),
+        ],
+    )
+    def test_options_gemini_lacks_are_refused(
+        self, builtin_tools: list[Any], tools: list[AITool] | None, str_match: str
+    ) -> None:
+        mock_client = Mock()
+        client = _gemini_client(mock_client, "gemini-3.8-flash")
+        with pytest.raises(AiProviderCapabilityUnsupportedError, match=str_match):
+            client.send_conversation(
+                "s", MESSAGES, tools=tools, builtin_tools=builtin_tools
+            )
+        mock_client.models.generate_content.assert_not_called()
+
+
+def test_a_prompt_with_builtin_tools_refuses_an_engine_only_parameter() -> None:
+    from ai_api_unified.completions.ai_google_gemini_capabilities import (
+        AICompletionsPromptParamsGoogle,
+    )
+
+    mock_client = Mock()
+    client = _gemini_client(mock_client, "gemini-3.8-flash")
+    with pytest.raises(AiProviderCapabilityUnsupportedError, match="top_p"):
+        client.send_prompt(
+            "What is new?",
+            other_params=AICompletionsPromptParamsGoogle(
+                builtin_tools=["web_search"], top_p=0.5
+            ),
+        )
+    mock_client.models.generate_content.assert_not_called()
+    # Without the engine-only field, the same parameter class is accepted.
+    mock_client.models.generate_content.return_value = _gemini_response(
+        list_queries=["a"], list_urls=[], list_fetched=[]
+    )
+    assert (
+        client.send_prompt(
+            "What is new?",
+            other_params=AICompletionsPromptParamsGoogle(builtin_tools=["web_search"]),
+        )
+        == "Version 2.34.2."
+    )
+
+
+# ── Bedrock ─────────────────────────────────────────────────────────────────
+
+pytest.importorskip("boto3")
+
+from ai_api_unified.completions.ai_bedrock_completions import (  # noqa: E402
+    AiBedrockCompletions,
+)
+
+
+def _bedrock_client(model: str) -> AiBedrockCompletions:
+    with patch("ai_api_unified.ai_bedrock_base.boto3"):
+        client = AiBedrockCompletions(model=model)
+    client.client = Mock()
+    client.backoff_delays = [0.0]
+    client._sleep_with_backoff = lambda base_delay: None
+    return client
+
+
+BEDROCK_MESSAGES: list[dict[str, Any]] = [
+    {"role": "user", "content": [{"text": "What is new?"}]}
+]
+
+
+class TestBedrock:
+    def test_only_nova_2_on_a_us_profile_has_web_search(self) -> None:
+        assert _bedrock_client(
+            "us.amazon.nova-2-lite-v1:0"
+        ).capabilities.builtin_tools == (AIBuiltinToolKind.WEB_SEARCH,)
+        assert _bedrock_client("amazon.nova-lite-v1:0").capabilities.builtin_tools == ()
+        assert (
+            _bedrock_client(
+                "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+            ).capabilities.builtin_tools
+            == ()
+        )
+
+    def test_a_search_aws_ran_is_a_use_and_not_a_tool_call(self) -> None:
+        client = _bedrock_client("us.amazon.nova-2-lite-v1:0")
+        client.client.converse.return_value = {
+            "output": {
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "toolUse": {
+                                "toolUseId": "tooluse_1",
+                                "name": "nova_grounding",
+                                "input": {"query": "requests version"},
+                                "type": "server_tool_use",
+                            }
+                        },
+                        {
+                            "toolResult": {
+                                "toolUseId": "tooluse_1",
+                                "content": [{"text": "[HIDDEN]"}],
+                                "status": "success",
+                                "type": "nova_grounding_result",
+                            }
+                        },
+                        {"text": "Version 2.34.2"},
+                        {
+                            "citationsContent": {
+                                "citations": [
+                                    {
+                                        "location": {
+                                            "web": {
+                                                "url": "https://pypi.org/project/requests/",
+                                                "domain": "pypi.org",
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        {"text": "."},
+                    ],
+                }
+            },
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 140, "outputTokens": 90, "totalTokens": 230},
+        }
+        turn = client.send_conversation(
+            "s", BEDROCK_MESSAGES, builtin_tools=["web_search"]
+        )
+        assert client.client.converse.call_args.kwargs["toolConfig"] == {
+            "tools": [{"systemTool": {"name": "nova_grounding"}}]
+        }
+        assert turn.text == "Version 2.34.2."
+        assert turn.tool_calls == []
+        assert turn.finish_reason == AIFinishReason.COMPLETE
+        assert turn.builtin_tool_uses == {"web_search": 1}
+        assert turn.sources == [
+            AISource(url="https://pypi.org/project/requests/", title=None)
+        ]
+        assert turn.cost is not None
+        assert turn.cost.calls[0].builtin_tool_uses == {"web_search": 1}
+        assert turn.cost.calls[0].builtin_tool_usd is None
+
+    def test_options_the_system_tool_lacks_are_refused(self) -> None:
+        client = _bedrock_client("us.amazon.nova-2-lite-v1:0")
+        with pytest.raises(AiProviderCapabilityUnsupportedError, match="max_uses"):
+            client.send_conversation(
+                "s",
+                BEDROCK_MESSAGES,
+                builtin_tools=[{"kind": "web_search", "max_uses": 1}],
+            )
+        client.client.converse.assert_not_called()
+
+
+# ── Options each model's built-in tools accept ──────────────────────────────
+
+TUPLE_ALL_OPTIONS: tuple[AIBuiltinToolOption, ...] = (
+    AIBuiltinToolOption.MAX_USES,
+    AIBuiltinToolOption.DOMAIN_FILTERS,
+    AIBuiltinToolOption.WITH_OWN_TOOLS,
+)
+
+
+def test_capabilities_list_the_options_each_model_accepts() -> None:
+    assert _claude_client().capabilities.builtin_tool_options == TUPLE_ALL_OPTIONS
+    assert _responses_client().capabilities.builtin_tool_options == TUPLE_ALL_OPTIONS
+    assert (
+        _gemini_client(Mock(), "gemini-3.8-flash").capabilities.builtin_tool_options
+        == ()
+    )
+    assert _bedrock_client(
+        "us.amazon.nova-2-lite-v1:0"
+    ).capabilities.builtin_tool_options == (AIBuiltinToolOption.WITH_OWN_TOOLS,)
+    assert (
+        _bedrock_client("amazon.nova-lite-v1:0").capabilities.builtin_tool_options == ()
+    )
+
+
+def test_a_host_without_builtin_tools_lists_no_options() -> None:
+    client = _responses_client()
+    client.base_url = "https://gateway.example.com/v1"
+    assert client.capabilities.builtin_tool_options == ()
+
+
+def test_nova_runs_web_search_beside_the_callers_tools() -> None:
+    client = _bedrock_client("us.amazon.nova-2-lite-v1:0")
+    client.client.converse.return_value = {
+        "output": {"message": {"role": "assistant", "content": [{"text": "Hi."}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 5, "outputTokens": 2, "totalTokens": 7},
+    }
+    client.send_conversation(
+        "s", BEDROCK_MESSAGES, tools=[_weather_tool()], builtin_tools=["web_search"]
+    )
+    list_tools = client.client.converse.call_args.kwargs["toolConfig"]["tools"]
+    assert [next(iter(tool)) for tool in list_tools] == ["toolSpec", "systemTool"]
+
+
+# ── Cache and fallback ──────────────────────────────────────────────────────
+
+
+def test_a_call_that_offers_builtin_tools_is_never_cached() -> None:
+    assert _has_builtin_tools({"builtin_tools": ["web_search"]})
+    assert _has_builtin_tools(
+        {"other_params": AICompletionsPromptParamsBase(builtin_tools=["web_search"])}
+    )
+    assert not _has_builtin_tools({"builtin_tools": None, "other_params": None})
+    assert not _has_builtin_tools({"other_params": AICompletionsPromptParamsBase()})
+
+
+def test_a_fallback_candidate_needs_every_requested_kind() -> None:
+    tuple_needed = _builtin_tool_capabilities(["web_search", "web_fetch"])
+    assert tuple_needed == ("builtin_tool:web_search", "builtin_tool:web_fetch")
+    assert _builtin_tool_capabilities(None) == ()
+    search_only = SimpleNamespace(
+        capabilities=SimpleNamespace(
+            builtin_tools=(AIBuiltinToolKind.WEB_SEARCH,), supports_tool_use=True
+        )
+    )
+    assert _has_capability(search_only, "builtin_tool:web_search")
+    assert not _has_capability(search_only, "builtin_tool:web_fetch")
+    assert _has_capability(search_only, "supports_tool_use")
+    assert not _has_capability(search_only, "supports_async")

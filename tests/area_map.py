@@ -201,6 +201,15 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "engine_gemini",
         "engine_bedrock",
     ),
+    "test_builtin_tools.py": (
+        "core",
+        "completions",
+        "middleware",
+        "engine_openai",
+        "engine_anthropic",
+        "engine_gemini",
+        "engine_bedrock",
+    ),
     "test_conversation_media.py": (
         "core",
         "completions",

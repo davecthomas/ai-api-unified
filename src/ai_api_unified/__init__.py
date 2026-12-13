@@ -19,6 +19,12 @@ except PackageNotFoundError:
     from .__version__ import __version__
 
 from .conversation_media import media_part
+from .builtin_tools import (
+    AIBuiltinTool,
+    AIBuiltinToolKind,
+    AIBuiltinToolOption,
+    AISource,
+)
 from .ai_base import (
     AI_TOOL_CHOICE_ANY,
     AIBase,
@@ -195,6 +201,9 @@ __all__: list[str] = [
     "AICompletionsPromptParamsBase",
     "AIEmbeddingsCapabilitiesBase",
     "AIEmbeddingsMultimodalParams",
+    "AIBuiltinTool",
+    "AIBuiltinToolKind",
+    "AIBuiltinToolOption",
     "AIFinishReason",
     "AIIncludedMediaParamsBase",
     "AIPromptCacheHint",
@@ -228,6 +237,7 @@ __all__: list[str] = [
     "AITokenUsage",
     "AI_TOOL_CHOICE_ANY",
     "media_part",
+    "AISource",
     "AITool",
     "AIToolCall",
     "AIConversationStreamEvent",

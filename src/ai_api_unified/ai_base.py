@@ -41,7 +41,14 @@ from typing import (
     TypeVar,
 )
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from ai_api_unified.ai_completions_exceptions import (
     StructuredOutputValidationError,
@@ -86,6 +93,16 @@ from ai_api_unified.middleware.request_cost import (
     note_call_tags,
     note_call_thinking,
     request_cost_scope,
+)
+from ai_api_unified.builtin_tools import (
+    BUILTIN_TOOL_REPORT_SINK,
+    BUILTIN_TOOLS_CALL,
+    AIBuiltinTool,
+    AIBuiltinToolKind,
+    AIBuiltinToolOption,
+    AIBuiltinToolReport,
+    AISource,
+    normalize_builtin_tools,
 )
 from ai_api_unified.pricing.model_pricing import AIModelPricing
 from ai_api_unified.middleware.pii_redactor import AiApiPiiMiddleware
@@ -187,6 +204,13 @@ class AICompletionsCapabilitiesBase(BaseModel):
     supports_token_counting: bool = False
     supports_batch: bool = False
     supports_tool_use: bool = False
+    # The built-in tools (run by the provider, such as web search) this
+    # model accepts; see builtin_tools.py. Empty when it accepts none.
+    builtin_tools: tuple[AIBuiltinToolKind, ...] = ()
+    # What those built-in tools accept: a use limit, domain filters, the
+    # caller's own tools on the same call. A call that needs one the model
+    # lacks is refused before any request.
+    builtin_tool_options: tuple[AIBuiltinToolOption, ...] = ()
     supports_structured_output: bool = False
     supports_async: bool = False
     implicit_prompt_caching: bool = False
@@ -337,6 +361,20 @@ class AICompletionsPromptParamsBase(AIIncludedMediaParamsBase, ABC):
     # Per-call response-cache option: "on", "off", or "bypass"; None follows
     # configuration. See middleware/response_cache.py.
     cache: str | None = None
+    # Built-in tools (run by the provider, such as web search) the model may
+    # use on this call: AIBuiltinTool entries, or kind names such as
+    # "web_search". See builtin_tools.py.
+    builtin_tools: tuple[AIBuiltinTool, ...] | None = None
+
+    @field_validator("builtin_tools", mode="before")
+    @classmethod
+    def _normalize_builtin_tools(cls, value: Any) -> Any:
+        """Accepts tools, kinds, or kind names; None stays None."""
+        if value is None:
+            # Early return: the call offers no built-in tools.
+            return None
+        # Normal return with the validated tools, or None for an empty list.
+        return normalize_builtin_tools(value) or None
 
 
 class AIBatchStatus(str, Enum):
@@ -660,12 +698,16 @@ class AIFinishReason(str, Enum):
         typically retry with a larger budget.
     TOOL_USE: The model stopped to request one or more tool invocations.
     REFUSAL: The model declined to answer; callers typically abort.
+    PAUSED: The provider paused a long built-in tool turn and the engine's
+        own resumes ran out. Append the turn (extend_messages_with_turn)
+        and send the conversation again to continue it.
     """
 
     COMPLETE = "complete"
     LENGTH = "length"
     TOOL_USE = "tool_use"
     REFUSAL = "refusal"
+    PAUSED = "paused"
 
 
 # Pass as `tool_choice` to require a call to one of the supplied tools without
@@ -793,6 +835,11 @@ class AITurnResult(BaseModel):
     guardrail_flags: list[str] = Field(default_factory=list)
     # Tool calls whose results a flagging check fired on, by id.
     guardrail_flagged_tool_calls: list[str] = Field(default_factory=list)
+    # How many times each built-in tool ran this turn, by kind name
+    # ("web_search"); empty when none ran. See builtin_tools.py.
+    builtin_tool_uses: dict[str, int] = Field(default_factory=dict)
+    # The web pages the answer cites, each once, in the order first cited.
+    sources: list[AISource] = Field(default_factory=list)
 
 
 class AIConversationStreamEvent(BaseModel):
@@ -1028,6 +1075,11 @@ class AIPromptResult(BaseModel):
     usd_saved: Decimal | None = None
     # Guardrail checks that flagged this call (input or output), by name.
     guardrail_flags: list[str] = Field(default_factory=list)
+    # How many times each built-in tool ran, by kind name ("web_search");
+    # empty when none ran. See builtin_tools.py.
+    builtin_tool_uses: dict[str, int] = Field(default_factory=dict)
+    # The web pages the answer cites, each once, in the order first cited.
+    sources: list[AISource] = Field(default_factory=list)
 
     @property
     def total_usd(self) -> Decimal:
@@ -1166,6 +1218,138 @@ class AIEmbeddingsMultimodalParams(AIIncludedMediaParamsBase):
         return self
 
 
+_BUILTIN_PROMPT_MARKER: str = "_ai_builtin_tool_prompt_wrapped"
+# The one-shot prompt methods an engine defines itself and the method that
+# serves each when the call offers built-in tools.
+DICT_BUILTIN_PROMPT_METHODS: dict[str, str] = {
+    "send_prompt": "_send_prompt_with_builtin_tools",
+    "asend_prompt": "_asend_prompt_with_builtin_tools",
+}
+# The structured-output methods, which refuse built-in tools: a provider's
+# search tool and a strict response schema do not combine on every engine,
+# and a silent drop would return an answer that never searched.
+TUPLE_BUILTIN_REFUSED_METHODS: tuple[str, ...] = (
+    "strict_schema_prompt",
+    "astrict_schema_prompt",
+)
+
+
+def _prompt_builtin_tools(other_params: Any) -> tuple[AIBuiltinTool, ...]:
+    """The built-in tools a prompt's parameters offer; empty for none."""
+    # Normal return with the tools.
+    return tuple(getattr(other_params, "builtin_tools", None) or ())
+
+
+def wrap_builtin_tool_prompt_methods(cls: type) -> None:
+    """
+    Makes an engine's own send_prompt and asend_prompt serve a call that
+    offers built-in tools (`other_params.builtin_tools`) as a one-turn
+    conversation, which is where every engine handles them. A call without
+    built-in tools runs the engine's method unchanged.
+
+    Called from AIBase.__init_subclass__. A fallback chain or router is left
+    alone: it passes the parameters to its candidates, and the candidate
+    that serves the call does this.
+    """
+    if cls.__dict__.get("BOOL_ROUTES_CALLS", False):
+        # Early return: a chain or router routes the call to an engine.
+        return None
+    # Loop over the prompt methods this class defines in its own body.
+    for str_name, str_served_by in DICT_BUILTIN_PROMPT_METHODS.items():
+        func: Any = cls.__dict__.get(str_name)
+        if (
+            func is None
+            or not callable(func)
+            or isinstance(func, (staticmethod, classmethod))
+            or getattr(func, "__isabstractmethod__", False)
+            or getattr(func, _BUILTIN_PROMPT_MARKER, False)
+        ):
+            continue
+        setattr(cls, str_name, _builtin_tool_prompt_call(func, str_served_by))
+    # Loop over the structured-output methods this class defines itself.
+    for str_name in TUPLE_BUILTIN_REFUSED_METHODS:
+        func = cls.__dict__.get(str_name)
+        if (
+            func is None
+            or not callable(func)
+            or isinstance(func, (staticmethod, classmethod))
+            or getattr(func, "__isabstractmethod__", False)
+            or getattr(func, _BUILTIN_PROMPT_MARKER, False)
+        ):
+            continue
+        setattr(cls, str_name, _builtin_tool_refusing_call(func))
+    # Normal return after wrapping.
+    return None
+
+
+def _refuse_builtin_tools_on_structured(self: Any, other_params: Any) -> None:
+    """Raises when a structured-output call's parameters offer built-in tools."""
+    if _prompt_builtin_tools(other_params):
+        raise AiProviderCapabilityUnsupportedError(
+            f"{type(self).__name__} does not run built-in tools on a "
+            "structured-output call. Offer them on send_prompt or "
+            "send_conversation, then pass the answer to the structured call."
+        )
+
+
+def _builtin_tool_refusing_call(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Wraps one structured-output method; see TUPLE_BUILTIN_REFUSED_METHODS."""
+    if inspect.iscoroutinefunction(func):
+
+        @functools.wraps(func)
+        async def _async(self: Any, *args: Any, **kwargs: Any) -> Any:
+            _refuse_builtin_tools_on_structured(self, kwargs.get("other_params"))
+            # Normal return with the engine's structured result.
+            return await func(self, *args, **kwargs)
+
+        setattr(_async, _BUILTIN_PROMPT_MARKER, True)
+        return _async
+
+    @functools.wraps(func)
+    def _sync(self: Any, *args: Any, **kwargs: Any) -> Any:
+        _refuse_builtin_tools_on_structured(self, kwargs.get("other_params"))
+        # Normal return with the engine's structured result.
+        return func(self, *args, **kwargs)
+
+    setattr(_sync, _BUILTIN_PROMPT_MARKER, True)
+    return _sync
+
+
+def _builtin_tool_prompt_call(
+    func: Callable[..., Any], str_served_by: str
+) -> Callable[..., Any]:
+    """Wraps one prompt method; see wrap_builtin_tool_prompt_methods."""
+    if inspect.iscoroutinefunction(func):
+
+        @functools.wraps(func)
+        async def _async(self: Any, prompt: str, *args: Any, **kwargs: Any) -> Any:
+            tuple_tools: tuple[AIBuiltinTool, ...] = _prompt_builtin_tools(
+                kwargs.get("other_params")
+            )
+            if not tuple_tools or args or not hasattr(self, str_served_by):
+                # Early return: an ordinary prompt.
+                return await func(self, prompt, *args, **kwargs)
+            # Normal return with the one-turn conversation's text.
+            return await getattr(self, str_served_by)(prompt, tuple_tools, **kwargs)
+
+        setattr(_async, _BUILTIN_PROMPT_MARKER, True)
+        return _async
+
+    @functools.wraps(func)
+    def _sync(self: Any, prompt: str, *args: Any, **kwargs: Any) -> Any:
+        tuple_tools: tuple[AIBuiltinTool, ...] = _prompt_builtin_tools(
+            kwargs.get("other_params")
+        )
+        if not tuple_tools or args or not hasattr(self, str_served_by):
+            # Early return: an ordinary prompt.
+            return func(self, prompt, *args, **kwargs)
+        # Normal return with the one-turn conversation's text.
+        return getattr(self, str_served_by)(prompt, tuple_tools, **kwargs)
+
+    setattr(_sync, _BUILTIN_PROMPT_MARKER, True)
+    return _sync
+
+
 class AIBase(ABC):
     """
     Abstract base class that defines methods for interacting with OpenAI
@@ -1203,6 +1387,9 @@ class AIBase(ABC):
         # has to remember to. See middleware/response_cache.py.
         from ai_api_unified.middleware.response_cache import wrap_cacheable_methods
 
+        # First, so the response cache's wrapper (and its guardrail checks)
+        # stays outermost around a prompt that uses built-in tools.
+        wrap_builtin_tool_prompt_methods(cls)
         wrap_cacheable_methods(cls)
 
     # config_id / config_version tags the factory stamps on every client it
@@ -4687,20 +4874,27 @@ class AIBaseCompletions(AIBase):
 
         pin, target = self._model_pin_for_call(model)
         report_before: AIRequestCostReport | None = target.last_request_cost
-        with (
-            model_pin_scope(pin, "send_prompt_with_result", config_id=self.config_id),
-            capture_request_calls("send_prompt_with_result") as capture,
-        ):
-            str_text: str = target.send_prompt(
-                prompt,
-                system_prompt=system_prompt,
-                max_response_tokens=max_response_tokens,
-                request_timeout_seconds=request_timeout_seconds,
-                other_params=other_params,
-            )
+        list_reports: list[AIBuiltinToolReport] = []
+        token_sink = BUILTIN_TOOL_REPORT_SINK.set(list_reports)
+        try:
+            with (
+                model_pin_scope(
+                    pin, "send_prompt_with_result", config_id=self.config_id
+                ),
+                capture_request_calls("send_prompt_with_result") as capture,
+            ):
+                str_text: str = target.send_prompt(
+                    prompt,
+                    system_prompt=system_prompt,
+                    max_response_tokens=max_response_tokens,
+                    request_timeout_seconds=request_timeout_seconds,
+                    other_params=other_params,
+                )
+        finally:
+            BUILTIN_TOOL_REPORT_SINK.reset(token_sink)
         self._adopt_request_cost(target, report_before)
         # Normal return with the call's envelope.
-        return self._prompt_result(str_text, capture, pin)
+        return self._prompt_result(str_text, capture, pin, list_reports)
 
     async def asend_prompt_with_result(
         self,
@@ -4717,20 +4911,27 @@ class AIBaseCompletions(AIBase):
 
         pin, target = self._model_pin_for_call(model)
         report_before: AIRequestCostReport | None = target.last_request_cost
-        with (
-            model_pin_scope(pin, "asend_prompt_with_result", config_id=self.config_id),
-            capture_request_calls("asend_prompt_with_result") as capture,
-        ):
-            str_text: str = await target.asend_prompt(
-                prompt,
-                system_prompt=system_prompt,
-                max_response_tokens=max_response_tokens,
-                request_timeout_seconds=request_timeout_seconds,
-                other_params=other_params,
-            )
+        list_reports: list[AIBuiltinToolReport] = []
+        token_sink = BUILTIN_TOOL_REPORT_SINK.set(list_reports)
+        try:
+            with (
+                model_pin_scope(
+                    pin, "asend_prompt_with_result", config_id=self.config_id
+                ),
+                capture_request_calls("asend_prompt_with_result") as capture,
+            ):
+                str_text: str = await target.asend_prompt(
+                    prompt,
+                    system_prompt=system_prompt,
+                    max_response_tokens=max_response_tokens,
+                    request_timeout_seconds=request_timeout_seconds,
+                    other_params=other_params,
+                )
+        finally:
+            BUILTIN_TOOL_REPORT_SINK.reset(token_sink)
         self._adopt_request_cost(target, report_before)
         # Normal return with the call's envelope.
-        return self._prompt_result(str_text, capture, pin)
+        return self._prompt_result(str_text, capture, pin, list_reports)
 
     def _configure_model_pins(
         self,
@@ -4896,11 +5097,28 @@ class AIBaseCompletions(AIBase):
         }
 
     def _prompt_result(
-        self, str_text: str, capture: RequestCallCapture, pin: Any
+        self,
+        str_text: str,
+        capture: RequestCallCapture,
+        pin: Any,
+        list_reports: list[AIBuiltinToolReport] | None = None,
     ) -> AIPromptResult:
-        """Builds the send_prompt_with_result envelope from the call's ledger."""
+        """
+        Builds the send_prompt_with_result envelope from the call's ledger,
+        with what the served call's built-in tools did, when it used any.
+        """
+        dict_builtin: dict[str, Any] = {}
+        if list_reports:
+            # The last report is the served call's: a failed attempt raises
+            # before it reports.
+            dict_builtin = {
+                "builtin_tool_uses": dict(list_reports[-1].uses),
+                "sources": list(list_reports[-1].sources),
+            }
         # Normal return with the envelope.
-        return AIPromptResult(text=str_text, **self._served_fields(capture, pin))
+        return AIPromptResult(
+            text=str_text, **self._served_fields(capture, pin), **dict_builtin
+        )
 
     def _stamp_envelope(
         self, result: Any, capture: RequestCallCapture, pin: Any
@@ -4993,6 +5211,15 @@ class AIBaseCompletions(AIBase):
                 "middleware is enabled: redaction cannot be guaranteed across "
                 "stream chunk boundaries. Use send_prompt, or disable the PII "
                 "redaction middleware profile."
+            )
+        tuple_builtin_tools: tuple[AIBuiltinTool, ...] = _prompt_builtin_tools(
+            other_params
+        )
+        if tuple_builtin_tools:
+            # Early return with the text pieces of a one-turn conversation,
+            # which is where every engine handles built-in tools.
+            return self._send_prompt_streaming_with_builtin_tools(
+                prompt, tuple_builtin_tools, other_params=other_params
             )
         # Normal return with the provider-implemented streaming iterator.
         return self._send_prompt_streaming_provider(prompt, other_params=other_params)
@@ -5655,6 +5882,325 @@ class AIBaseCompletions(AIBase):
             "include supports_tool_use."
         )
 
+    # ── Built-in tools ───────────────────────────────────────────────────────
+
+    def _checked_builtin_tools(
+        self, builtin_tools: Any, list_tools: list[AITool]
+    ) -> tuple[AIBuiltinTool, ...]:
+        """
+        Validates a call's built-in tools against this model.
+
+        Args:
+            builtin_tools: The caller's list (tools, kinds, or kind names).
+            list_tools: The caller's own tools offered on the same call.
+
+        Returns:
+            The validated tools; empty when the call offers none.
+
+        Raises:
+            ValueError: An entry is not a built-in tool, or a kind repeats.
+            AiProviderCapabilityUnsupportedError: The model lacks a
+                requested kind, or the provider cannot honor an option.
+        """
+        tuple_tools: tuple[AIBuiltinTool, ...] = normalize_builtin_tools(builtin_tools)
+        if not tuple_tools:
+            # Early return: the call offers no built-in tools.
+            return ()
+        try:
+            tuple_supported: tuple[AIBuiltinToolKind, ...] = tuple(
+                getattr(self.capabilities, "builtin_tools", ()) or ()
+            )
+        except Exception:
+            tuple_supported = ()
+        list_missing: list[str] = [
+            tool.kind.value for tool in tuple_tools if tool.kind not in tuple_supported
+        ]
+        if list_missing:
+            str_supported: str = (
+                ", ".join(kind.value for kind in tuple_supported) or "none"
+            )
+            raise AiProviderCapabilityUnsupportedError(
+                f"{type(self).__name__} model '{self.model_name}' does not have "
+                f"the built-in tool {', '.join(list_missing)}. Built-in tools "
+                f"this model has: {str_supported}."
+            )
+        tuple_options: tuple[AIBuiltinToolOption, ...] = tuple(
+            getattr(self.capabilities, "builtin_tool_options", ()) or ()
+        )
+        if list_tools and AIBuiltinToolOption.WITH_OWN_TOOLS not in tuple_options:
+            self._refuse_builtin_tool_option(
+                "built-in tools on the same turn as the caller's own tools"
+            )
+        # Loop over the tools for an option the model's provider has no
+        # field for.
+        for builtin_tool in tuple_tools:
+            if (
+                builtin_tool.has_domain_filter
+                and AIBuiltinToolOption.DOMAIN_FILTERS not in tuple_options
+            ):
+                self._refuse_builtin_tool_option(
+                    f"a domain filter on the built-in tool {builtin_tool.kind.value}"
+                )
+            if (
+                builtin_tool.max_uses is not None
+                and AIBuiltinToolOption.MAX_USES not in tuple_options
+            ):
+                self._refuse_builtin_tool_option(
+                    f"max_uses on the built-in tool {builtin_tool.kind.value}"
+                )
+        # Normal return with the validated tools.
+        return tuple_tools
+
+    def _refuse_builtin_tool_option(self, str_what: str) -> NoReturn:
+        """Raises the typed error for a built-in tool option this engine lacks."""
+        raise AiProviderCapabilityUnsupportedError(
+            f"{type(self).__name__} model '{self.model_name}' does not support "
+            f"{str_what}."
+        )
+
+    @staticmethod
+    def _builtin_tools_kwargs(builtin_tools: Any) -> dict[str, Any]:
+        """
+        Returns the builtin_tools keyword for a public call, or nothing, so
+        a subclass that overrides a conversation method with the earlier
+        signature keeps working for every call without built-in tools.
+        """
+        if not builtin_tools:
+            # Early return: omit the keyword entirely.
+            return {}
+        # Normal return with the keyword to splat into the call.
+        return {"builtin_tools": builtin_tools}
+
+    @staticmethod
+    def _builtin_report_of(turn: AITurnResult) -> AIBuiltinToolReport:
+        """What a turn's built-in tools did, as one report."""
+        # Normal return with the turn's uses and sources.
+        return AIBuiltinToolReport(
+            uses=dict(turn.builtin_tool_uses), sources=list(turn.sources)
+        )
+
+    def _builtin_prompt_messages(
+        self, prompt: str, other_params: AICompletionsPromptParamsBase | None
+    ) -> list[dict[str, Any]]:
+        """The one user message of a prompt that offers built-in tools."""
+        content: Any = prompt
+        if other_params is not None and other_params.has_included_media:
+            from ai_api_unified.conversation_media import media_part
+
+            list_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+            # Loop over the attachments so each travels as a neutral part.
+            for _, _, media_bytes, mime_type in other_params.iter_included_media():
+                list_parts.append(media_part(media_bytes, mime_type))
+            content = list_parts
+        # Normal return with the normalized one-message history.
+        return self._normalize_messages([{"role": "user", "content": content}]) or []
+
+    def _builtin_prompt_call(
+        self,
+        prompt: str,
+        tuple_tools: tuple[AIBuiltinTool, ...],
+        system_prompt: str | None,
+        other_params: AICompletionsPromptParamsBase | None,
+    ) -> tuple[tuple[AIBuiltinTool, ...], str, list[dict[str, Any]]]:
+        """
+        Checks a prompt that offers built-in tools and builds its turn.
+
+        Returns:
+            (the validated tools, the system prompt, the one-message history).
+
+        Raises:
+            ValueError: The prompt is empty.
+            AiProviderCapabilityUnsupportedError: The model lacks a kind or
+                an option, or the parameters set an engine-specific field.
+        """
+        if not prompt or not prompt.strip():
+            raise ValueError("Prompt cannot be empty or None")
+        self._require_tool_use_capability()
+        tuple_checked: tuple[AIBuiltinTool, ...] = self._checked_builtin_tools(
+            tuple_tools, []
+        )
+        # The turn is built from the shared prompt parameters. A field only
+        # one engine's parameter class has (Gemini's top_p, say) has no
+        # place on it, and dropping one the caller set would change the
+        # answer without a word.
+        list_engine_fields: list[str] = sorted(
+            set(getattr(other_params, "model_fields_set", ()) or ())
+            - set(AICompletionsPromptParamsBase.model_fields)
+        )
+        if list_engine_fields:
+            raise AiProviderCapabilityUnsupportedError(
+                f"{type(self).__name__} does not apply the prompt parameter "
+                f"{', '.join(list_engine_fields)} to a prompt that offers "
+                "built-in tools. Use send_conversation, which takes "
+                "temperature and provider_options."
+            )
+        str_prompt: str = self.pii_middleware.process_input(prompt)
+        str_system_prompt: str = self._resolve_system_prompt(
+            system_prompt,
+            other_params,
+            AICompletionsPromptParamsBase.DEFAULT_SYSTEM_PROMPT,
+        )
+        # Normal return with the call's parts.
+        return (
+            tuple_checked,
+            str_system_prompt,
+            self._builtin_prompt_messages(str_prompt, other_params),
+        )
+
+    def _builtin_prompt_text(self, turn: AITurnResult) -> str:
+        """
+        The text of a prompt answered with built-in tools; hands what the
+        tools did to send_prompt_with_result when it is the caller.
+
+        Raises:
+            RuntimeError: The model declined, or the turn is still paused
+                after the engine's resumes, so its text is not an answer.
+        """
+        if turn.finish_reason == AIFinishReason.REFUSAL:
+            raise RuntimeError(
+                f"The provider declined the request for model '{self.model_name}'."
+            )
+        if turn.finish_reason == AIFinishReason.PAUSED:
+            raise RuntimeError(
+                f"Model '{self.model_name}' was still running built-in tools "
+                "when the turn was paused, so it has no answer yet. Use "
+                "send_conversation, which can continue a paused turn."
+            )
+        list_sink: list[AIBuiltinToolReport] | None = BUILTIN_TOOL_REPORT_SINK.get()
+        if list_sink is not None:
+            list_sink.append(self._builtin_report_of(turn))
+        # Normal return with the answer text.
+        return self.pii_middleware.process_output(turn.text or "")
+
+    def _send_prompt_with_builtin_tools(
+        self,
+        prompt: str,
+        tuple_tools: tuple[AIBuiltinTool, ...],
+        *,
+        system_prompt: str | None = None,
+        max_response_tokens: int | None = None,
+        request_timeout_seconds: float | None = None,
+        other_params: AICompletionsPromptParamsBase | None = None,
+    ) -> str:
+        """
+        Serves send_prompt for a call that offers built-in tools, as a
+        one-turn conversation with no tools of the caller's own.
+        """
+        tuple_checked, str_system_prompt, list_messages = self._builtin_prompt_call(
+            prompt, tuple_tools, system_prompt, other_params
+        )
+        token_builtin = BUILTIN_TOOLS_CALL.set(tuple_checked)
+        token_thinking = THINKING_CALL_OVERRIDE.set(
+            other_params.thinking if other_params is not None else None
+        )
+        try:
+            turn: AITurnResult = self._send_conversation_provider(
+                system_prompt=str_system_prompt,
+                messages=list_messages,
+                tools=[],
+                tool_choice=None,
+                max_response_tokens=max_response_tokens,
+                request_timeout_seconds=request_timeout_seconds,
+                provider_options=None,
+                **self._prompt_cache_hook_kwargs(
+                    self._resolve_prompt_cache_hint(other_params)
+                ),
+            )
+        finally:
+            THINKING_CALL_OVERRIDE.reset(token_thinking)
+            BUILTIN_TOOLS_CALL.reset(token_builtin)
+        # Normal return with the answer text.
+        return self._builtin_prompt_text(turn)
+
+    async def _asend_prompt_with_builtin_tools(
+        self,
+        prompt: str,
+        tuple_tools: tuple[AIBuiltinTool, ...],
+        *,
+        system_prompt: str | None = None,
+        max_response_tokens: int | None = None,
+        request_timeout_seconds: float | None = None,
+        other_params: AICompletionsPromptParamsBase | None = None,
+    ) -> str:
+        """Async twin of _send_prompt_with_builtin_tools."""
+        self._require_async_capability()
+        tuple_checked, str_system_prompt, list_messages = self._builtin_prompt_call(
+            prompt, tuple_tools, system_prompt, other_params
+        )
+        token_builtin = BUILTIN_TOOLS_CALL.set(tuple_checked)
+        token_thinking = THINKING_CALL_OVERRIDE.set(
+            other_params.thinking if other_params is not None else None
+        )
+        try:
+            turn: AITurnResult = await self._asend_conversation_provider(
+                system_prompt=str_system_prompt,
+                messages=list_messages,
+                tools=[],
+                tool_choice=None,
+                max_response_tokens=max_response_tokens,
+                request_timeout_seconds=request_timeout_seconds,
+                provider_options=None,
+                **self._prompt_cache_hook_kwargs(
+                    self._resolve_prompt_cache_hint(other_params)
+                ),
+            )
+        finally:
+            THINKING_CALL_OVERRIDE.reset(token_thinking)
+            BUILTIN_TOOLS_CALL.reset(token_builtin)
+        # Normal return with the answer text.
+        return self._builtin_prompt_text(turn)
+
+    def _send_prompt_streaming_with_builtin_tools(
+        self,
+        prompt: str,
+        tuple_tools: tuple[AIBuiltinTool, ...],
+        *,
+        other_params: AICompletionsPromptParamsBase | None = None,
+    ) -> Iterator[str]:
+        """
+        Serves send_prompt_streaming for a call that offers built-in tools:
+        the text pieces of a one-turn streamed conversation.
+        """
+        tuple_checked, str_system_prompt, list_messages = self._builtin_prompt_call(
+            prompt, tuple_tools, None, other_params
+        )
+
+        def _pieces() -> Iterator[str]:
+            token_builtin = BUILTIN_TOOLS_CALL.set(tuple_checked)
+            token_thinking = THINKING_CALL_OVERRIDE.set(
+                other_params.thinking if other_params is not None else None
+            )
+            try:
+                # Loop over the turn's events, passing its text on.
+                for event in self._send_conversation_streaming_provider(
+                    system_prompt=str_system_prompt,
+                    messages=list_messages,
+                    tools=[],
+                    tool_choice=None,
+                    max_response_tokens=None,
+                    request_timeout_seconds=None,
+                    provider_options=None,
+                    **self._prompt_cache_hook_kwargs(
+                        self._resolve_prompt_cache_hint(other_params)
+                    ),
+                ):
+                    if event.text:
+                        yield event.text
+            finally:
+                for var, token in (
+                    (THINKING_CALL_OVERRIDE, token_thinking),
+                    (BUILTIN_TOOLS_CALL, token_builtin),
+                ):
+                    try:
+                        var.reset(token)
+                    except ValueError:
+                        # Closed from another context; the copy dies with it.
+                        pass
+
+        # Normal return with the text stream, isolated from the caller's
+        # context.
+        return iterate_in_copied_context(_pieces)
+
     def _require_structured_output_capability(self) -> None:
         """
         Raises the typed capability error unless this model supports structured output.
@@ -6173,6 +6719,7 @@ class AIBaseCompletions(AIBase):
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
         temperature: float | None = None,
+        builtin_tools: Any = None,
     ) -> AITurnResult:
         """
         Sends one conversation turn and returns the model's turn.
@@ -6207,6 +6754,12 @@ class AIBaseCompletions(AIBase):
                 Models that take only their default (Claude 4.7 and later,
                 OpenAI reasoning models) and Claude while thinking drop it;
                 result.temperature records what was sent and why.
+            builtin_tools: Optional built-in tools (run by the provider,
+                such as web search) the model may use this turn: a list of
+                AIBuiltinTool, AIBuiltinToolKind, or kind names such as
+                "web_search". The turn reports what ran in
+                builtin_tool_uses and the pages it cites in sources. See
+                builtin_tools.py.
 
         Returns:
             AITurnResult carrying text, requested tool calls, the normalized
@@ -6214,7 +6767,8 @@ class AIBaseCompletions(AIBase):
 
         Raises:
             AiProviderCapabilityUnsupportedError: When the configured model
-                does not support tool-use conversations.
+                does not support tool-use conversations, or does not have
+                a requested built-in tool.
             ValueError: When the request shape is invalid.
         """
         self._require_tool_use_capability()
@@ -6222,6 +6776,9 @@ class AIBaseCompletions(AIBase):
             messages=messages,
             tools=tools,
             tool_choice=tool_choice,
+        )
+        tuple_builtin_tools: tuple[AIBuiltinTool, ...] = self._checked_builtin_tools(
+            builtin_tools, list_tools
         )
         list_messages: list[dict[str, Any]] = self._normalize_messages(messages) or []
         # Before any per-call context is set, so a bad value leaves none behind.
@@ -6239,6 +6796,7 @@ class AIBaseCompletions(AIBase):
         )
         provider_options, token_purpose = self._push_purpose_option(provider_options)
         temperature_call, token_temperature = self._push_temperature(temperature)
+        token_builtin = BUILTIN_TOOLS_CALL.set(tuple_builtin_tools)
         try:
             turn_result: AITurnResult = self._send_conversation_provider(
                 system_prompt=system_prompt,
@@ -6251,6 +6809,7 @@ class AIBaseCompletions(AIBase):
                 **self._prompt_cache_hook_kwargs(prompt_cache),
             )
         finally:
+            BUILTIN_TOOLS_CALL.reset(token_builtin)
             self._pop_temperature(token_temperature)
             THINKING_CALL_OVERRIDE.reset(token_thinking)
             THINKING_TEXT_REQUESTED.reset(token_thinking_text)
@@ -6774,6 +7333,7 @@ class AIBaseCompletions(AIBase):
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
         temperature: float | None = None,
+        builtin_tools: Any = None,
     ) -> AITurnResult:
         """
         Async variant of send_conversation. See send_conversation.
@@ -6784,6 +7344,9 @@ class AIBaseCompletions(AIBase):
             messages=messages,
             tools=tools,
             tool_choice=tool_choice,
+        )
+        tuple_builtin_tools: tuple[AIBuiltinTool, ...] = self._checked_builtin_tools(
+            builtin_tools, list_tools
         )
         list_messages: list[dict[str, Any]] = self._normalize_messages(messages) or []
         # Before any per-call context is set, so a bad value leaves none behind.
@@ -6801,6 +7364,7 @@ class AIBaseCompletions(AIBase):
         )
         provider_options, token_purpose = self._push_purpose_option(provider_options)
         temperature_call, token_temperature = self._push_temperature(temperature)
+        token_builtin = BUILTIN_TOOLS_CALL.set(tuple_builtin_tools)
         try:
             turn_result: AITurnResult = await self._asend_conversation_provider(
                 system_prompt=system_prompt,
@@ -6813,6 +7377,7 @@ class AIBaseCompletions(AIBase):
                 **self._prompt_cache_hook_kwargs(prompt_cache),
             )
         finally:
+            BUILTIN_TOOLS_CALL.reset(token_builtin)
             self._pop_temperature(token_temperature)
             THINKING_CALL_OVERRIDE.reset(token_thinking)
             THINKING_TEXT_REQUESTED.reset(token_thinking_text)
@@ -6858,6 +7423,7 @@ class AIBaseCompletions(AIBase):
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
         temperature: float | None = None,
+        builtin_tools: Any = None,
     ) -> Iterator[AIConversationStreamEvent]:
         """
         Sends one conversation turn and streams it as the model writes.
@@ -6889,6 +7455,9 @@ class AIBaseCompletions(AIBase):
             tools=tools,
             tool_choice=tool_choice,
         )
+        tuple_builtin_tools: tuple[AIBuiltinTool, ...] = self._checked_builtin_tools(
+            builtin_tools, list_tools
+        )
         list_messages: list[dict[str, Any]] = self._normalize_messages(messages) or []
         dict_options: dict[str, Any] | None = self._stream_provider_options(
             provider_options
@@ -6909,6 +7478,7 @@ class AIBaseCompletions(AIBase):
                     provider_options=dict_options,
                     prompt_cache=prompt_cache,
                     temperature=temperature,
+                    builtin_tools=tuple_builtin_tools,
                 ),
             )
         )
@@ -6925,6 +7495,7 @@ class AIBaseCompletions(AIBase):
         provider_options: dict[str, Any] | None = None,
         prompt_cache: AIPromptCacheHint | None = None,
         temperature: float | None = None,
+        builtin_tools: Any = None,
     ) -> AsyncIterator[AIConversationStreamEvent]:
         """
         Async twin of send_conversation_streaming: yields the same events on
@@ -6943,6 +7514,7 @@ class AIBaseCompletions(AIBase):
                 provider_options=provider_options,
                 prompt_cache=prompt_cache,
                 temperature=temperature,
+                **self._builtin_tools_kwargs(builtin_tools),
             )
         )
         try:
@@ -7017,12 +7589,15 @@ class AIBaseCompletions(AIBase):
         provider_options: dict[str, Any] | None,
         prompt_cache: AIPromptCacheHint | None,
         temperature: float | None = None,
+        builtin_tools: tuple[AIBuiltinTool, ...] = (),
     ) -> Iterator[AIConversationStreamEvent]:
         """
         Generator behind send_conversation_streaming: applies the call's
-        thinking override and purpose tag for the stream's whole life, and
-        stamps the applied thinking level on the finished turn.
+        thinking override, built-in tools, and purpose tag for the stream's
+        whole life, and stamps the applied thinking level on the finished
+        turn.
         """
+        token_builtin = BUILTIN_TOOLS_CALL.set(builtin_tools)
         provider_options, thinking_override = self._split_thinking_option(
             provider_options
         )
@@ -7060,6 +7635,7 @@ class AIBaseCompletions(AIBase):
         finally:
             self._pop_temperature(token_temperature)
             for var, token in (
+                (BUILTIN_TOOLS_CALL, token_builtin),
                 (THINKING_CALL_OVERRIDE, token_thinking),
                 (THINKING_NATIVE_OPTION, token_native),
                 (THINKING_TEXT_REQUESTED, token_thinking_text),
