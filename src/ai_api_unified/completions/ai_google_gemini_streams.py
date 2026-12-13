@@ -42,7 +42,9 @@ class GeminiTurnRebuilder(TurnStreamRebuilder):
         self.list_grounding_chunks: list[Any] = []
         self.list_search_queries: list[Any] = []
         self.list_url_metadata: list[Any] = []
-        # Calls that arrived in pieces, which this class does not join.
+        # Calls that arrived in pieces, which this class does not join. Vertex
+        # AI sends them only for an option in tool_config, which the library
+        # does not set and a caller cannot.
         self.list_partial_calls: list[tuple[str, str]] = []
 
     @property
@@ -225,6 +227,21 @@ class GeminiStreamInterrupter(StreamInterrupter):
         # Normal return with the value, or None when it cannot be reached.
         return get_extra_info(str_name) if callable(get_extra_info) else None
 
+    def attach(self, response: Any) -> None:
+        """
+        Takes the response the stream just opened, or refuses it when the
+        caller has left. The lock orders this with an interrupt, which then
+        either finds the response or is seen here.
+
+        Raises:
+            GeminiStreamCancelled: The caller stopped reading. Raised in the
+                HTTP client's hook, it makes the client close the response.
+        """
+        with self._lock:
+            if self.bool_interrupted:
+                raise GeminiStreamCancelled("The caller stopped reading this stream.")
+            self.response = response
+
     def _wake(self) -> None:
         self.bool_interrupted = True
         super()._wake()
@@ -254,14 +271,8 @@ def _before_request(_: Any) -> None:
 def _after_response(response: Any) -> None:
     """Notes the response a streamed call opened."""
     interrupter: GeminiStreamInterrupter | None = GEMINI_OPEN_STREAM.get()
-    if interrupter is None:
-        # Early return: not a request this module streams.
-        return
-    if interrupter.bool_interrupted:
-        # The caller left before Gemini answered. Raising makes the HTTP
-        # client close the response.
-        raise GeminiStreamCancelled("The caller stopped reading this stream.")
-    interrupter.response = response
+    if interrupter is not None:
+        interrupter.attach(response)
 
 
 def install_stream_hooks(client: Any) -> None:

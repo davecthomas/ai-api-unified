@@ -395,7 +395,8 @@ def _gemini_client() -> Any:
         lambda self: setattr(self, "client", Mock()),
     ):
         client: Any = GoogleGeminiCompletions(model="gemini-3.6-flash")
-    client.backoff_delays = [0.0]
+    client.initial_delay = 0.0
+    client.max_jitter = 0.0
     return client
 
 
@@ -612,6 +613,16 @@ class TestEveryEngine:
             (20, 42)
         ]
 
+    def test_a_refused_turn_reports_a_failed_billed_request(
+        self, engine: _Engine
+    ) -> None:
+        # With no cost scope of the caller's own.
+        client, _ = engine.prepare(engine.cut_off())
+        error, _ = _refused(client)
+        assert client.last_request_cost.status == "error"
+        assert client.last_request_cost.billed_calls == 1
+        assert error.cost is client.last_request_cost
+
     def test_an_error_opening_the_stream_is_typed(self, engine: _Engine) -> None:
         client = engine.make()
         engine.stream_call(client).side_effect = engine.open_error()
@@ -747,6 +758,21 @@ class TestChat:
         assert "max_response_tokens" not in str(error)
         # A call written to the end stands.
         assert _turn(_chat(_events('{"n": 1}'))).tool_calls[0].input == {"n": 1}
+
+    @pytest.mark.parametrize("str_arguments", ['{"n": 1}', ""])
+    def test_a_call_followed_by_cut_off_text_is_kept(self, str_arguments: str) -> None:
+        # The limit cut the text short, so the call before it is whole.
+        piece = _call_piece(0, id="a", name="x", arguments=str_arguments)
+        client = _chat(
+            [
+                _chunk({"tool_calls": [piece]}),
+                _chunk({"content": "Then I will"}),
+                _chunk({}, "length"),
+            ]
+        )
+        turn = _turn(client)
+        assert [c.id for c in turn.tool_calls] == ["a"]
+        assert turn.text == "Then I will"
 
     def test_stream_options_can_be_left_out(self) -> None:
         client = _chat(_chat_events())
@@ -1004,6 +1030,61 @@ class TestGemini:
         call.side_effect = [_SdkStream([*_gemini_events()[:3], error])]
         _refused(client)
         assert call.call_count == 3
+
+    def test_a_failure_partway_is_billed_for_the_tokens_reported(self) -> None:
+        client = self._client([_gemini({"text": "Hi."}), httpx.ReadTimeout("slow")])
+        error, _ = _refused(client)
+        assert error.fallback_reason == AiFallbackReason.TIMEOUT
+        assert (error.usage.input_tokens, error.usage.output_tokens) == (20, 42)
+        (call,) = client.last_request_cost.calls
+        assert (call.outcome, call.input_tokens) == ("error", 20)
+
+    def test_a_call_sent_in_fragments_is_refused(self) -> None:
+        # Vertex AI sends fragments only for an option in tool_config, which
+        # the library owns: a caller's copy never reaches the request.
+        dict_calling: dict[str, Any] = {"stream_function_call_arguments": True}
+        client = self._client(
+            [
+                _gemini({"function_call": {"name": "wipe", "will_continue": True}}),
+                _gemini({"function_call": {}}, finish="STOP"),
+            ]
+        )
+        with pytest.raises(AiProviderRequestError, match="wipe"):
+            _turn(
+                client,
+                provider_options={
+                    "tool_config": {"function_calling_config": dict_calling}
+                },
+            )
+        call = client.client.models.generate_content_stream.call_args
+        assert call.kwargs["config"].tool_config is None
+
+    def test_an_interrupt_waits_for_a_response_being_attached(self) -> None:
+        interrupter = GeminiStreamInterrupter()
+        socket = Mock()
+        response = SimpleNamespace(
+            is_closed=False,
+            extensions={
+                "network_stream": SimpleNamespace(get_extra_info=lambda _: socket)
+            },
+        )
+        # Whichever comes first, the stream is never left open and unread.
+        interrupter.attach(response)
+        interrupter()
+        socket.shutdown.assert_called_once()
+        left_first = GeminiStreamInterrupter()
+        left_first()
+        with pytest.raises(GeminiStreamCancelled):
+            left_first.attach(response)
+        # Attaching takes the lock an interrupt holds.
+        waiting = GeminiStreamInterrupter()
+        thread = threading.Thread(target=waiting.attach, args=(response,))
+        with waiting._lock:
+            thread.start()
+            thread.join(0.05)
+            assert waiting.response is None
+        thread.join(5)
+        assert waiting.response is response
 
     def test_the_hooks_see_the_streams_response_only(self) -> None:
         client, http_client = _hooked_client(

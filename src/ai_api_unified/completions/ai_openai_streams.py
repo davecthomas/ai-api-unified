@@ -41,6 +41,8 @@ class ChatTurnRebuilder(TurnStreamRebuilder):
         self.list_calls: list[dict[str, Any]] = []
         # The provider's tool call index, to its place in list_calls.
         self.dict_positions: dict[Any, int] = {}
+        # True while a tool call is the last thing the turn wrote.
+        self.bool_call_last: bool = False
         self.usage: Any = None
 
     @property
@@ -76,9 +78,18 @@ class ChatTurnRebuilder(TurnStreamRebuilder):
         self, dict_delta: dict[str, Any]
     ) -> Iterator[AIConversationStreamEvent]:
         """Joins one delta onto the message."""
+        list_pieces: list[dict[str, Any]] = dict_delta.pop("tool_calls", None) or []
         # Loop over the tool call pieces in the delta.
-        for dict_piece in dict_delta.pop("tool_calls", None) or []:
+        for dict_piece in list_pieces:
             self._add_call_piece(dict_piece)
+        if list_pieces:
+            self.bool_call_last = True
+        elif any(
+            dict_delta.get(str_field)
+            for str_field in ("content", *TUPLE_REASONING_FIELDS)
+        ):
+            # The model went on to write, so the call before it is finished.
+            self.bool_call_last = False
         # Loop over the rest. Text fields, a server's own included, arrive in
         # pieces; `role` repeats whole.
         for str_key, value in dict_delta.items():
@@ -139,7 +150,8 @@ class ChatTurnRebuilder(TurnStreamRebuilder):
             )
             for int_at, dict_call in enumerate(self.list_calls)
             if self.is_incomplete_call(
-                dict_call["function"]["arguments"], int_at == len(self.list_calls) - 1
+                dict_call["function"]["arguments"],
+                self.bool_call_last and int_at == len(self.list_calls) - 1,
             )
         ]
 

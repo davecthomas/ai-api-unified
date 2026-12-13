@@ -25,6 +25,7 @@ from ..ai_base import (
     AIBaseCompletions,
     AIConversationStreamEvent,
     AiApiObservedCompletionsResultModel,
+    AITokenUsage,
     AITurnResult,
     StreamInterrupter,
 )
@@ -268,6 +269,22 @@ def stream_conversation_turn(
     """
     dict_input_metadata["response_streaming"] = True
 
+    def _known_usage() -> AITokenUsage | None:
+        """The tokens reported so far, or None when there are none yet."""
+        try:
+            usage: AITokenUsage = callable_observe(
+                rebuilder.response()
+            ).return_value.usage
+        except Exception:
+            # Early return: a half-read response that cannot be built must
+            # not hide the failure that cut it short.
+            return None
+        bool_known: bool = (
+            usage.input_tokens is not None or usage.output_tokens is not None
+        )
+        # Normal return with the usage, when it counts anything.
+        return usage if bool_known else None
+
     def _open_stream() -> Iterator[AIConversationStreamEvent]:
         try:
             opened: OpenTurnStream = callable_open()
@@ -287,8 +304,15 @@ def stream_conversation_turn(
                     # connection may carry another request.
                     interrupt.mark_closed()
         except Exception as exception:
-            callable_raise_error(exception)
-            raise
+            try:
+                callable_raise_error(exception)
+                raise
+            except AiProviderRequestError as request_error:
+                if request_error.usage is None:
+                    # Gemini reports tokens as it goes, and a failed call is
+                    # metered from its error.
+                    request_error.usage = _known_usage()
+                raise
         finally:
             if interrupt is not None:
                 interrupt.mark_closed()
@@ -299,9 +323,7 @@ def stream_conversation_turn(
                 except Exception:
                     pass
         if not rebuilder.bool_ended:
-            rebuilder.raise_ended_early(
-                callable_observe(rebuilder.response()).return_value.usage
-            )
+            rebuilder.raise_ended_early(_known_usage())
         rebuilder.bool_completed = True
 
     def _build_summary(provider_elapsed_ms: float) -> AiApiCallResultSummaryModel:
@@ -313,16 +335,23 @@ def stream_conversation_turn(
             bool_stream_completed=rebuilder.bool_completed,
         )
 
-    yield from engine._execute_streaming_provider_call_with_observability(
-        operation=OPERATION_CONVERSATION_STREAMING,
-        dict_input_metadata=dict_input_metadata,
-        callable_open_stream=_open_stream,
-        callable_build_result_summary=_build_summary,
-        legacy_caller_id=legacy_caller_id,
-    )
-    # Refused after metering, so the tokens are still counted.
-    rebuilder.raise_if_incomplete()
-    # The turn comes last, once the call has been metered.
-    yield AIConversationStreamEvent(
-        turn=callable_observe(rebuilder.response()).return_value
+    def _events() -> Iterator[AIConversationStreamEvent]:
+        yield from engine._execute_streaming_provider_call_with_observability(
+            operation=OPERATION_CONVERSATION_STREAMING,
+            dict_input_metadata=dict_input_metadata,
+            callable_open_stream=_open_stream,
+            callable_build_result_summary=_build_summary,
+            legacy_caller_id=legacy_caller_id,
+        )
+        # Refused after metering, so the tokens are still counted.
+        rebuilder.raise_if_incomplete()
+        # The turn comes last, once the call has been metered.
+        yield AIConversationStreamEvent(
+            turn=callable_observe(rebuilder.response()).return_value
+        )
+
+    # One cost scope spans the call and the checks after it, so a refused
+    # turn reports a billed request that failed.
+    yield from engine._stream_with_request_cost_scope(
+        OPERATION_CONVERSATION_STREAMING, _events
     )

@@ -46,6 +46,9 @@ tools, on the engines above.
   text block. The request now leaves the block out.
 - On Bedrock, `AITurnResult.text` left out text that arrived together with its
   citations.
+- On `claude`, a turn Claude refused just as it started a tool call returned
+  that call with empty input. It now raises `AiProviderRequestError`, as a
+  tool call cut off by `max_response_tokens` does.
 
 ## 4.15.0
 
