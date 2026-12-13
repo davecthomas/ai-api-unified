@@ -103,6 +103,8 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
         "web_search_preview": KIND_WEB_SEARCH,
         "file_search": KIND_FILE_SEARCH,
         "code_interpreter": KIND_CODE_EXECUTION,
+        # OpenAI runs JavaScript the model writes to call the other tools.
+        "programmatic_tool_calling": KIND_CODE_EXECUTION,
         "mcp": KIND_MCP,
         "image_generation": KIND_IMAGE_GENERATION,
         "tool_search": KIND_TOOL_SEARCH,

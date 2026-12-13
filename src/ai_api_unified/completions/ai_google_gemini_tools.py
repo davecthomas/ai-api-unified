@@ -97,7 +97,17 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
         "code_execution": KIND_CODE_EXECUTION,
         "google_maps": KIND_MAPS,
         "file_search": KIND_FILE_SEARCH,
+        "parallel_ai_search": KIND_WEB_SEARCH,
+        "exa_ai_search": KIND_WEB_SEARCH,
+        "retrieval": KIND_FILE_SEARCH,
+        "mcp_servers": AIBuiltinToolKind.MCP.value,
     }
+    # The fields above that are a kind for the models.json lists alone.
+    # Another service runs them, at its own price, so a use is never
+    # reported under the kind, whose fee is Google's.
+    FROZENSET_OTHER_SERVICE_FIELDS: ClassVar[frozenset[str]] = frozenset(
+        {"parallel_ai_search", "exa_ai_search", "retrieval", "mcp_servers"}
+    )
 
     # Built-in tools beside the caller's own tools are a preview on
     # Gemini 3 and later that needs every response part echoed back with
@@ -252,6 +262,22 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
                 )
         # Normal return: the list can be served.
         return None
+
+    @classmethod
+    def offered_kinds(cls, tuple_tools: tuple[AIBuiltinTool, ...]) -> frozenset[str]:
+        """
+        As the base class says, without the native tools another service
+        runs: the report prices a kind at Google's fee.
+        """
+        # Normal return with the kinds Google runs.
+        return super().offered_kinds(
+            tuple(
+                tool
+                for tool in tuple_tools
+                if not tool.native
+                or tool.kind not in cls.FROZENSET_OTHER_SERVICE_FIELDS
+            )
+        )
 
     @classmethod
     def provider_type(cls, tool: AIBuiltinTool, str_model: str) -> str:

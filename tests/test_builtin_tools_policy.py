@@ -12,6 +12,8 @@ import json
 import logging
 import os
 import pickle
+import re
+import typing
 from pathlib import Path
 from typing import Any, Iterator
 from unittest.mock import Mock, patch
@@ -68,6 +70,18 @@ def process_config(tmp_path: Path) -> Iterator[Any]:
     for patcher in list_patches:
         patcher.stop()
     clear_models_config_cache()
+
+
+def _type_names(union: Any) -> set[str]:
+    """The `type` literals of every tool in an SDK's tool union."""
+    set_names: set[str] = set()
+    for member in typing.get_args(union):
+        set_names |= _type_names(member)
+    annotation: Any = getattr(union, "__annotations__", {}).get("type")
+    if annotation is not None:
+        set_names |= set(re.findall(r"'([^']+)'", str(annotation)))
+    # ForwardRef prints its module in quotes too.
+    return {str_name for str_name in set_names if "." not in str_name}
 
 
 def _completions(**fields: Any) -> dict[str, Any]:
@@ -275,7 +289,11 @@ class TestNoWayAround:
             ("openai-responses", "gpt-6-luna", "web_search_preview"),
             ("openai-responses", "gpt-6-luna", "web_search_2025_08_26"),
             ("openai-responses", "gpt-6-luna", "code_interpreter"),
+            ("openai-responses", "gpt-6-luna", "programmatic_tool_calling"),
             ("openai-responses", "gpt-6-luna", "mcp"),
+            ("google-gemini", "gemini-3.5-flash", "parallel_ai_search"),
+            ("google-gemini", "gemini-3.5-flash", "exa_ai_search"),
+            ("google-gemini", "gemini-3.5-flash", "mcp_servers"),
         ],
     )
     def test_by_its_provider_name(
@@ -295,9 +313,52 @@ class TestNoWayAround:
             ("google_search_retrieval", "web_search"),
             ("url_context", "web_fetch"),
             ("google_maps", "maps"),
+            ("enterprise_web_search", "web_search"),
+            ("parallel_ai_search", "web_search"),
+            ("exa_ai_search", "web_search"),
+            ("retrieval", "file_search"),
+            ("mcp_servers", "mcp"),
         ):
             assert adapter.builtin_kind_of_type(str_type) == str_kind
         assert adapter.builtin_kind_of_type("computer_use") is None
+
+    def test_every_name_the_sdks_know_has_a_kind_or_is_listed_here(self) -> None:
+        """
+        An SDK upgrade can add a tool that is one of the library's kinds
+        under a new name, and a deny list would miss it. Give the new name
+        its kind in the adapter, or add it here when no kind fits.
+        """
+        pytest.importorskip("google.genai")
+        from anthropic.types.beta import beta_tool_union_param
+        from google.genai import types
+        from openai.types.responses import tool_param
+
+        dict_names: dict[Any, set[str]] = {
+            AIToolAdapterGoogleGemini: set(types.Tool.model_fields),
+            AIToolAdapterOpenAIResponses: _type_names(tool_param.ToolParam),
+            AIToolAdapterAnthropic: _type_names(
+                beta_tool_union_param.BetaToolUnionParam
+            ),
+        }
+        # The caller's own tools, and tools the library has no kind for.
+        dict_no_kind: dict[Any, str] = {
+            AIToolAdapterGoogleGemini: r"function_declarations|computer_use",
+            AIToolAdapterOpenAIResponses: (
+                r"function|custom|namespace|computer(_use_preview)?"
+            ),
+            AIToolAdapterAnthropic: (
+                r"custom|computer_\d{8}|(computer|browser)_toolset_\d{8}"
+            ),
+        }
+        for adapter, set_names in dict_names.items():
+            # The walk found the tools, so an empty list below means mapped.
+            assert len(set_names) > 10
+            assert [
+                str_name
+                for str_name in sorted(set_names)
+                if adapter.builtin_kind_of_type(str_name) is None
+                and not re.fullmatch(dict_no_kind[adapter], str_name)
+            ] == []
 
     def test_gemini_takes_one_spelling_of_a_native_tool(self) -> None:
         pytest.importorskip("google.genai")

@@ -439,3 +439,18 @@ class TestSearchBilling:
         )
         assert turn.builtin_tool_uses == {"web_search": 2}
         assert turn.builtin_tool_calls[0].input == {"queries": ["python", "pip"]}
+
+    def test_another_companys_search_has_no_google_fee(self) -> None:
+        turn = _turn(
+            _response(
+                grounding={
+                    "web_search_queries": ["python"],
+                    "grounding_chunks": [{"web": {"uri": "https://python.org"}}],
+                }
+            ),
+            [AIBuiltinTool.native_tool("exa_ai_search", api_key="test-key")],
+        )
+        # The caller's own key pays for it. The pages are still reported.
+        assert turn.builtin_tool_uses == {}
+        assert turn.cost.builtin_tool_usd is None
+        assert [source.url for source in turn.sources] == ["https://python.org"]
