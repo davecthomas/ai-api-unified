@@ -448,8 +448,13 @@ class TestNoWayAround:
             AIBuiltinToolPolicy(allow=["claude:web_search_20260318"])
         )
         assert client.capabilities.builtin_tool_specs == {}
-        assert not client.serves_builtin_tools(["web_search"], own_tools=False)
-        assert client.serves_builtin_tools([later], own_tools=False)
+        for bool_one_shot in (False, True):
+            assert not client.serves_builtin_tools(
+                ["web_search"], own_tools=False, one_shot=bool_one_shot
+            )
+            assert client.serves_builtin_tools(
+                [later], own_tools=False, one_shot=bool_one_shot
+            )
 
     @pytest.mark.parametrize(
         ("adapter", "model"),

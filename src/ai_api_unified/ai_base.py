@@ -6104,6 +6104,33 @@ class AIBaseCompletions(AIBase):
 
     # ── Built-in tools ───────────────────────────────────────────────────────
 
+    def _builtin_specs_for_call(self) -> tuple[dict[str, AIBuiltinToolSpec], bool]:
+        """
+        The specs to read for tools that passed the models.json lists.
+
+        `capabilities` leaves out a kind whose usual version the lists deny.
+        A call can still pick a version they allow, so its spec comes from
+        the model's whole catalog. Look specs up here, never in
+        `capabilities`, once a call's tools are checked.
+
+        Returns:
+            (the specs by kind, whether the model takes a native tool).
+        """
+        try:
+            capabilities: Any = self.capabilities
+        except Exception:
+            capabilities = None
+        dict_specs: dict[str, AIBuiltinToolSpec] = dict(
+            getattr(capabilities, "builtin_tool_specs", None) or {}
+        )
+        bool_native: bool = bool(
+            getattr(capabilities, "supports_native_builtin_tools", False)
+        )
+        if bool_native and self.TOOL_ADAPTER is not None:
+            dict_specs = {**self.TOOL_ADAPTER.specs(self.model_name), **dict_specs}
+        # Normal return with the specs; a client's own entry wins.
+        return dict_specs, bool_native
+
     def _checked_builtin_tools(
         self, builtin_tools: Any, list_tools: list[AITool]
     ) -> tuple[AIBuiltinTool, ...]:
@@ -6129,21 +6156,7 @@ class AIBaseCompletions(AIBase):
             # Early return: the call offers no built-in tools.
             return ()
         self._require_builtin_tools_allowed(tuple_tools)
-        try:
-            capabilities: Any = self.capabilities
-        except Exception:
-            capabilities = None
-        dict_specs: dict[str, AIBuiltinToolSpec] = dict(
-            getattr(capabilities, "builtin_tool_specs", None) or {}
-        )
-        bool_native: bool = bool(
-            getattr(capabilities, "supports_native_builtin_tools", False)
-        )
-        if bool_native and self.TOOL_ADAPTER is not None:
-            # The catalog leaves out a kind whose usual version the lists
-            # deny. These tools passed the lists, so the version a call
-            # picked is one they allow.
-            dict_specs = {**self.TOOL_ADAPTER.specs(self.model_name), **dict_specs}
+        dict_specs, bool_native = self._builtin_specs_for_call()
         str_client: str = f"{type(self).__name__} model '{self.model_name}'"
         list_missing: list[str] = [
             tool.kind
@@ -6461,7 +6474,7 @@ class AIBaseCompletions(AIBase):
             AiProviderCapabilityUnsupportedError: A tool needs the caller.
         """
         adapter: Any = self.TOOL_ADAPTER
-        dict_specs: dict[str, AIBuiltinToolSpec] = self.capabilities.builtin_tool_specs
+        dict_specs, _ = self._builtin_specs_for_call()
         list_caller_run: list[str] = [
             tool.kind
             for tool in tuple_tools

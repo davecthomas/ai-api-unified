@@ -20,6 +20,7 @@ from ai_api_unified import (
     AIBuiltinTool,
     AIBuiltinToolKind,
     AISource,
+    AIBuiltinToolPolicy,
 )
 from ai_api_unified.ai_base import (
     AICompletionsPromptParamsBase,
@@ -1358,3 +1359,29 @@ def test_a_native_name_for_a_caller_run_tool_is_recognized() -> None:
         builtin_tools=[AIBuiltinTool.native_tool("bash_20250124", name="bash")],
     )
     assert turn.tool_calls[0].builtin_tool == "shell"
+
+
+def test_a_prompt_can_pick_the_only_version_the_lists_allow() -> None:
+    client = _claude_client()
+    client.set_builtin_tool_policy(
+        AIBuiltinToolPolicy(
+            allow=["claude:web_search_20260318", "claude:bash_20241022"]
+        )
+    )
+    client.client.messages.create.return_value = _claude_response(
+        [_block(type="text", text="Found it.")], "end_turn"
+    )
+    search = AIBuiltinTool(kind="web_search", options={"type": "web_search_20260318"})
+    str_text = client.send_prompt(
+        "Hi", other_params=AICompletionsPromptParamsBase(builtin_tools=[search])
+    )
+    assert str_text == "Found it."
+    (sent,) = client.client.messages.create.call_args.kwargs["tools"]
+    assert sent["type"] == "web_search_20260318"
+    # A tool the caller answers is refused by its own error, not a KeyError.
+    shell = AIBuiltinTool(kind="shell", options={"type": "bash_20241022"})
+    with pytest.raises(AiProviderCapabilityUnsupportedError, match="one-shot"):
+        client.send_prompt(
+            "Hi", other_params=AICompletionsPromptParamsBase(builtin_tools=[shell])
+        )
+    assert not client.serves_builtin_tools([shell], own_tools=False, one_shot=True)
