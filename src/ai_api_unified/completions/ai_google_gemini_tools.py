@@ -48,6 +48,13 @@ OPTION_LATITUDE: str = "latitude"
 OPTION_LONGITUDE: str = "longitude"
 OPTION_LANGUAGE_CODE: str = "language_code"
 
+# The tools that run together on one call. Maps and file search each need a
+# call of their own: the API answers 400 to the other pairs on most models
+# (checked live on 2026-12-13, Gemini 2.5 Flash-Lite to 4 Carbon).
+FROZENSET_COMBINABLE_KINDS: frozenset[str] = frozenset(
+    {KIND_WEB_SEARCH, KIND_WEB_FETCH, KIND_CODE_EXECUTION}
+)
+
 # url_retrieval_status of a page the URL context tool read.
 URL_RETRIEVAL_STATUS_SUCCESS: str = "URL_RETRIEVAL_STATUS_SUCCESS"
 # outcome of a code execution that ran.
@@ -174,11 +181,17 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
         The built-in tools a Gemini model offers on the Gemini API.
 
         Gemini 2.5 and later have all five. Gemini 2.0 had Google Search
-        only.
+        only, as the Gemini 3 image models do. Speech models and the 2.5
+        image model have none.
         """
         str_name: str = str_model.strip().lower()
         list_specs: list[AIBuiltinToolSpec] = []
-        if str_name.startswith(("gemini-3", "gemini-4")) or "2.5" in str_name:
+        if "-tts" in str_name or ("2.5" in str_name and "-image" in str_name):
+            # Early return: the model takes no tools.
+            return {}
+        if "-image" in str_name:
+            list_specs = [cls.SPEC_WEB_SEARCH]
+        elif str_name.startswith(("gemini-3", "gemini-4")) or "2.5" in str_name:
             list_specs = [
                 cls.SPEC_WEB_SEARCH,
                 cls.SPEC_WEB_FETCH,
@@ -192,6 +205,58 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
         return {spec.kind: spec for spec in list_specs}
 
     # ── Request ──────────────────────────────────────────────────────────
+
+    @classmethod
+    def check_tools(
+        cls, tuple_tools: tuple[AIBuiltinTool, ...], str_client: str
+    ) -> None:
+        """
+        Refuses a tool list Gemini cannot serve as a whole: Maps or file
+        search beside another built-in tool, or a Maps location missing its
+        latitude or longitude. Native tools are left to the API.
+
+        Args:
+            tuple_tools: The call's built-in tools.
+            str_client: The client and model, for the message.
+
+        Raises:
+            AiProviderCapabilityUnsupportedError: The list cannot be served.
+        """
+        list_named: list[AIBuiltinTool] = [
+            tool for tool in tuple_tools if not tool.native
+        ]
+        # Loop over the named tools for one that needs a call of its own.
+        for tool in list_named:
+            if len(list_named) > 1 and tool.kind not in FROZENSET_COMBINABLE_KINDS:
+                raise AiProviderCapabilityUnsupportedError(
+                    f"{str_client} cannot run the built-in tool {tool.kind} "
+                    "with another built-in tool on one call. Web search, web "
+                    "fetch, and code execution can share a call."
+                )
+            if tool.kind == KIND_MAPS and (
+                (OPTION_LATITUDE in tool.options) != (OPTION_LONGITUDE in tool.options)
+            ):
+                raise AiProviderCapabilityUnsupportedError(
+                    f"The built-in tool maps on {str_client} needs latitude "
+                    "and longitude together."
+                )
+        # Normal return: the list can be served.
+        return None
+
+    @classmethod
+    def offered_kinds(cls, tuple_tools: tuple[AIBuiltinTool, ...]) -> frozenset[str]:
+        """
+        The kinds a call offers. A native tool that names one of the
+        library's own (`google_search`) counts as that kind.
+        """
+        dict_kinds: dict[str, str] = {
+            str_field: str_kind for str_kind, str_field in cls.DICT_TOOL_FIELDS.items()
+        }
+        # Normal return with the kinds.
+        return frozenset(
+            dict_kinds.get(tool.kind, tool.kind) if tool.native else tool.kind
+            for tool in tuple_tools
+        )
 
     @classmethod
     def caller_tools(cls, list_tools: list[Any]) -> list[Any]:
@@ -224,13 +289,6 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
         if not tuple_tools:
             # Early return: nothing to add, and no SDK import.
             return request
-        if len(tuple_tools) > 1 and any(
-            tool.kind == KIND_FILE_SEARCH and not tool.native for tool in tuple_tools
-        ):
-            raise AiProviderCapabilityUnsupportedError(
-                "Gemini's file_search cannot share a call with another "
-                "built-in tool."
-            )
         from google import genai
 
         # Loop over the call's built-in tools so each maps to its Tool field.
@@ -273,54 +331,68 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
         grounding metadata, URL context metadata, and content parts.
 
         The response carries no billed count. Gemini 3 and later bill each
-        search query, so a use of web search is each query in
-        `web_search_queries`; the older models bill each grounded answer,
-        so a grounded answer is one use. A use of web fetch is each page
-        the URL context tool read, and a use of code execution is each
-        program that ran. Maps and file search count one use for an answer
-        they grounded. Search sources are the grounding chunks, whose URIs
-        can be Google redirect links.
+        query web search or Maps ran, so each query is a use; the older
+        models bill each grounded answer, so a grounded answer is one use.
+        A use of web fetch is each page the URL context tool read, a use of
+        code execution is each program that ran, and file search counts one
+        use for an answer it grounded.
+
+        Maps lists its queries in `web_search_queries` too, so the queries
+        belong to whichever of the two the call offered. Search sources are
+        the grounding chunks, whose URIs can be Google redirect links.
 
         Args:
             payload: The response's first candidate.
-            **context: `str_model`, the model id.
+            **context: `str_model`, the model id; `offered_kinds`, the kinds
+                the call offered (every kind when absent).
         """
         str_model: str = str(context.get("str_model") or "").strip().lower()
+        offered: Any = context.get("offered_kinds")
+        set_offered: frozenset[str] = frozenset(
+            cls.DICT_TOOL_FIELDS if offered is None else offered
+        )
         report: AIBuiltinToolReport = AIBuiltinToolReport()
         grounding: Any = getattr(payload, "grounding_metadata", None)
-        list_queries: list[Any] = _items(grounding, "web_search_queries")
-        if list_queries:
-            # Queries mark a search: the URL context tool also returns
-            # grounding chunks, with no query.
-            bool_per_prompt: bool = str_model.startswith(
-                TUPLE_GOOGLE_PER_PROMPT_MODEL_PREFIXES
-            )
-            report.calls.append(
-                AIBuiltinToolCall(
-                    kind=KIND_WEB_SEARCH,
-                    input={"queries": [str(query) for query in list_queries]},
-                )
-            )
-            report.add_use(KIND_WEB_SEARCH, 1 if bool_per_prompt else len(list_queries))
+        bool_web: bool = False
         bool_maps: bool = False
-        bool_files: bool = False
+        list_passages: list[str] = []
         # Loop over the grounding chunks; each names what grounded the answer.
         for chunk in _items(grounding, "grounding_chunks"):
             web: Any = getattr(chunk, "web", None)
-            report.add_source(getattr(web, "uri", None), getattr(web, "title", None))
+            if _text(getattr(web, "uri", None)):
+                bool_web = True
+                report.add_source(web.uri, getattr(web, "title", None))
             maps: Any = getattr(chunk, "maps", None)
             if _text(getattr(maps, "uri", None)):
                 bool_maps = True
                 report.add_source(maps.uri, getattr(maps, "title", None))
-            context_chunk: Any = getattr(chunk, "retrieved_context", None)
-            if _text(getattr(context_chunk, "title", None)) or _text(
-                getattr(context_chunk, "uri", None)
-            ):
-                bool_files = True
-        if bool_maps:
-            report.add_call(AIBuiltinToolCall(kind=KIND_MAPS))
-        if bool_files:
-            report.add_call(AIBuiltinToolCall(kind=KIND_FILE_SEARCH))
+            passage: Any = getattr(chunk, "retrieved_context", None)
+            str_document: str | None = _text(getattr(passage, "title", None)) or _text(
+                getattr(passage, "uri", None)
+            )
+            if str_document is not None:
+                str_passage: str = _text(getattr(passage, "text", None)) or ""
+                list_passages.append(f"{str_document}: {str_passage}".rstrip(": "))
+        list_queries: list[str] = [
+            str(query) for query in _items(grounding, "web_search_queries")
+        ]
+        cls._read_queries(
+            report,
+            list_queries,
+            bool_search=KIND_WEB_SEARCH in set_offered,
+            bool_maps=KIND_MAPS in set_offered,
+            bool_web_chunks=bool_web,
+            bool_maps_chunks=bool_maps,
+            bool_per_prompt=str_model.startswith(
+                TUPLE_GOOGLE_PER_PROMPT_MODEL_PREFIXES
+            ),
+        )
+        if list_passages and KIND_FILE_SEARCH in set_offered:
+            report.add_call(
+                AIBuiltinToolCall(
+                    kind=KIND_FILE_SEARCH, output="\n\n".join(list_passages)
+                )
+            )
         url_context: Any = getattr(payload, "url_context_metadata", None)
         # Loop over the pages the URL context tool tried to read.
         for url_metadata in _items(url_context, "url_metadata"):
@@ -341,6 +413,59 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
         cls._read_code_execution(payload, report)
         # Normal return with the turn's report.
         return report
+
+    @staticmethod
+    def _read_queries(
+        report: AIBuiltinToolReport,
+        list_queries: list[str],
+        *,
+        bool_search: bool,
+        bool_maps: bool,
+        bool_web_chunks: bool,
+        bool_maps_chunks: bool,
+        bool_per_prompt: bool,
+    ) -> None:
+        """
+        Counts the turn's queries as web search or Maps uses.
+
+        Args:
+            report: The report to add to.
+            list_queries: The queries the response lists.
+            bool_search: True when the call offered web search.
+            bool_maps: True when the call offered Maps.
+            bool_web_chunks: True when a web page grounded the answer.
+            bool_maps_chunks: True when a place grounded the answer.
+            bool_per_prompt: True on a model that bills the grounded answer.
+        """
+        # When both were offered, a place with no web page means Maps ran
+        # the queries; a page means web search did.
+        bool_queries_are_maps: bool = bool_maps and (
+            not bool_search or (bool_maps_chunks and not bool_web_chunks)
+        )
+        if bool_search and list_queries and not bool_queries_are_maps:
+            # Queries mark a search: the URL context tool also returns
+            # grounding chunks, with no query.
+            report.calls.append(
+                AIBuiltinToolCall(kind=KIND_WEB_SEARCH, input={"queries": list_queries})
+            )
+            report.add_use(KIND_WEB_SEARCH, 1 if bool_per_prompt else len(list_queries))
+        list_maps_queries: list[str] = list_queries if bool_queries_are_maps else []
+        # An older model bills Maps only when a place grounded the answer.
+        if bool_maps and (
+            bool_maps_chunks or (list_maps_queries and not bool_per_prompt)
+        ):
+            report.calls.append(
+                AIBuiltinToolCall(
+                    kind=KIND_MAPS,
+                    input={"queries": list_maps_queries} if list_maps_queries else {},
+                )
+            )
+            report.add_use(
+                KIND_MAPS,
+                1 if bool_per_prompt else max(1, len(list_maps_queries)),
+            )
+        # Normal return after counting.
+        return None
 
     @staticmethod
     def _read_code_execution(payload: Any, report: AIBuiltinToolReport) -> None:

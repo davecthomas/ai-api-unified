@@ -75,6 +75,7 @@ from ..ai_base import (
     resolve_retry_policy,
 )
 from ..builtin_tools import (
+    AIBuiltinTool,
     AIBuiltinToolReport,
     builtin_tools_for_call,
     uses_metadata,
@@ -431,6 +432,22 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
 
     # generateContent's tool shapes and its catalog of built-in tools.
     TOOL_ADAPTER: ClassVar[type[AIToolAdapterGoogleGemini]] = AIToolAdapterGoogleGemini
+
+    def _checked_builtin_tools(
+        self, builtin_tools: Any, list_tools: list[AITool]
+    ) -> tuple[AIBuiltinTool, ...]:
+        """
+        Validates a call's built-in tools, and that Gemini can run them
+        together; a fallback chain skips this model when it cannot.
+        """
+        tuple_tools: tuple[AIBuiltinTool, ...] = super()._checked_builtin_tools(
+            builtin_tools, list_tools
+        )
+        AIToolAdapterGoogleGemini.check_tools(
+            tuple_tools, f"{type(self).__name__} model '{self.model_name}'"
+        )
+        # Normal return with the validated tools.
+        return tuple_tools
 
     @property
     def capabilities(self) -> AICompletionsCapabilitiesGoogle:
@@ -1433,6 +1450,9 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         report: AIBuiltinToolReport = AIToolAdapterGoogleGemini.report(
             candidates[0] if candidates else None,
             str_model=self.completions_model,
+            offered_kinds=AIToolAdapterGoogleGemini.offered_kinds(
+                builtin_tools_for_call()
+            ),
         )
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
