@@ -1147,6 +1147,23 @@ The provider's tool blocks stay in `raw_content`, so
 `extend_messages_with_turn` replays the turn on the next call. A streamed
 conversation reports these fields on the last event's turn.
 
+A streamed prompt reports them on the stream itself, once it has ended:
+
+```python
+stream = client.send_prompt_streaming(
+    "What is the latest stable version of Python?",
+    other_params=AICompletionsPromptParamsBase(builtin_tools=["web_search"]),
+)
+for piece in stream:
+    print(piece, end="", flush=True)
+for source in stream.sources:
+    print(source.url, source.title)
+```
+
+`asend_prompt_streaming` returns a stream with the same fields. They stay empty
+if you stop reading early. With built-in tools, the `claude` engine sends the
+text as it arrives. The other engines send the whole answer as one piece.
+
 #### Allow and deny lists for built-in tools
 
 `completions.builtin_tools` in `models.json` decides which tools calls may
@@ -1226,11 +1243,13 @@ reads as input tokens.
 The other pairs cost tokens only. The library adds the fee to the call's
 `usd_cost` and to the request's `total_usd`. The cost line item and the cost
 event carry `builtin_tool_uses` and `builtin_tool_usd`, the fee on its own,
-and the request's cost report sums both.
+and the request's cost report sums both. The cost event has the tool fields
+only when a tool ran.
 
 A provider bills some tools by time or by output size, so no per-use price
-exists. The line item names those kinds in `builtin_tool_unpriced`, the call
-counts in `unpriced_calls`, and `total_usd` leaves their cost out.
+exists. The line item and the cost event name those kinds in
+`builtin_tool_unpriced`, the call counts in `unpriced_calls`, and `total_usd`
+leaves their cost out.
 
 OpenAI and Gemini report no billed count, so the library counts the uses in
 the response. Treat their fee as an estimate. A provider's monthly free

@@ -145,8 +145,8 @@ class AIRequestCostLineItem(BaseModel):
             the provider paused and the engine resumed is one answer made
             of several calls, and each of them is served.
         elapsed_ms: Wall-clock provider time for this call.
-        turn_id: Shared by the calls that make up one resumed turn; None
-            for a call that is an answer on its own.
+        turn_id: Shared by the calls that make up one turn, on an engine
+            whose provider can pause a turn (Claude); None elsewhere.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -217,8 +217,7 @@ class AIRequestCostLineItem(BaseModel):
 
     def to_event_fields(self) -> dict[str, Any]:
         """Compact form for the `calls` list on the request-cost event."""
-        # Normal return with the scalar fields a log consumer needs.
-        return {
+        dict_fields: dict[str, Any] = {
             "call_id": self.call_id,
             "role": self.role,
             "provider_engine": self.provider_engine,
@@ -239,6 +238,19 @@ class AIRequestCostLineItem(BaseModel):
             ),
             "served": self.served,
         }
+        if self.builtin_tool_uses:
+            # Only on a call that ran a built-in tool, as on the cost event.
+            dict_fields["builtin_tool_uses"] = dict(self.builtin_tool_uses)
+            dict_fields["builtin_tool_usd"] = (
+                str(self.builtin_tool_usd)
+                if self.builtin_tool_usd is not None
+                else None
+            )
+            dict_fields["builtin_tool_unpriced"] = list(self.builtin_tool_unpriced)
+        if self.turn_id is not None:
+            dict_fields["turn_id"] = self.turn_id
+        # Normal return with the fields a log consumer needs.
+        return dict_fields
 
 
 class AIRequestCostReport(BaseModel):
@@ -607,36 +619,15 @@ def build_line_item(
     )
 
 
-def builtin_tool_call_cost(
-    call_context: AiApiCallContextModel,
-    call_result_summary: AiApiCallResultSummaryModel,
-) -> tuple[dict[str, int], Decimal | None]:
-    """
-    What one call's built-in tools (web search, ...) ran and cost.
-
-    The per-call cost event and the request line item both add this fee to
-    the token cost, so the two never disagree.
-
-    Args:
-        call_context: Provider-boundary call metadata.
-        call_result_summary: The call's usage summary; its metadata carries
-            the use counts the engine reported.
-
-    Returns:
-        (uses by kind name, the provider's fee for them). The fee is None
-        when nothing ran or no used kind has a price on record.
-    """
-    dict_uses, usd_fee, _ = builtin_tool_pricing(call_context, call_result_summary)
-    # Normal return with the counts and their fee.
-    return dict_uses, usd_fee
-
-
 def builtin_tool_pricing(
     call_context: AiApiCallContextModel,
     call_result_summary: AiApiCallResultSummaryModel,
 ) -> tuple[dict[str, int], Decimal | None, tuple[str, ...]]:
     """
     What one call's built-in tools ran, cost, and could not be priced.
+
+    The per-call cost event and the request line item both read it, so the
+    two never disagree.
 
     Args:
         call_context: Provider-boundary call metadata.

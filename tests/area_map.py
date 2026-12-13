@@ -218,6 +218,12 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "engine_openai",
     ),
     "test_builtin_tools_policy.py": ("core", "completions"),
+    "test_builtin_tools_prompt_stream.py": (
+        "core",
+        "completions",
+        "engine_anthropic",
+        "middleware",
+    ),
     "test_builtin_tools.py": (
         "core",
         "completions",

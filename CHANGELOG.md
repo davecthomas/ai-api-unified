@@ -33,6 +33,9 @@ version lives in `pyproject.toml` (see the README release section).
   times each kind ran), `sources` (the pages the answer cites, as
   `AISource`), and `builtin_tool_calls` (each use with its input, output, and
   files).
+- `send_prompt_streaming` returns an `AIPromptStream`, and
+  `asend_prompt_streaming` an `AIAsyncPromptStream`. Both still yield the text
+  pieces, and both report the same three fields once the stream has ended.
 - `AIToolCall.builtin_tool` names the kind when the model asks your code to
   run a built-in tool.
 - `AITool.defer_loading` keeps a tool out of the model's context until
@@ -40,7 +43,8 @@ version lives in `pyproject.toml` (see the README release section).
 - `AIRequestCostLineItem` reports `builtin_tool_uses`, `builtin_tool_usd`,
   `builtin_tool_unpriced`, and `turn_id`. The provider's fee for each use is
   part of `usd_cost` and `total_usd`. `AIRequestCostReport` sums the uses and
-  the fees.
+  the fees. The `ai_api_call_cost` event and the `calls` of the
+  `ai_api_request_cost` event carry the same four fields.
 - `AIFinishReason.PAUSED` (`"paused"`), for a Claude turn that is still
   paused after the library's 5 resumes.
 - `AITurnResult.container_id`, the sandbox a Claude turn ran code in. The next

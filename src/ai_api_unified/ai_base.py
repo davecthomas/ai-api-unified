@@ -1379,6 +1379,37 @@ def _builtin_tool_prompt_call(
     return _sync
 
 
+_PROMPT_STREAM_MARKER: str = "_ai_prompt_stream_wrapped"
+
+
+def wrap_prompt_stream_method(cls: type) -> None:
+    """
+    Makes a class's own send_prompt_streaming return an AIPromptStream, so
+    every engine, chain, and router reports what the built-in tools of a
+    streamed prompt did. Called from AIBase.__init_subclass__.
+    """
+    func: Any = cls.__dict__.get("send_prompt_streaming")
+    if (
+        func is None
+        or not callable(func)
+        or isinstance(func, (staticmethod, classmethod))
+        or getattr(func, _PROMPT_STREAM_MARKER, False)
+    ):
+        # Early return: inherited, so its own class wrapped it.
+        return None
+
+    @functools.wraps(func)
+    def _open(self: Any, *args: Any, **kwargs: Any) -> "AIPromptStream":
+        stream: Any = func(self, *args, **kwargs)
+        # Normal return with the stream, wrapped once.
+        return stream if isinstance(stream, AIPromptStream) else AIPromptStream(stream)
+
+    setattr(_open, _PROMPT_STREAM_MARKER, True)
+    setattr(cls, "send_prompt_streaming", _open)
+    # Normal return after wrapping.
+    return None
+
+
 class AIBase(ABC):
     """
     Abstract base class that defines methods for interacting with OpenAI
@@ -1420,6 +1451,7 @@ class AIBase(ABC):
         # stays outermost around a prompt that uses built-in tools.
         wrap_builtin_tool_prompt_methods(cls)
         wrap_cacheable_methods(cls)
+        wrap_prompt_stream_method(cls)
 
     # config_id / config_version tags the factory stamps on every client it
     # builds; replaced, never mutated, so the class default stays empty.
@@ -3693,6 +3725,132 @@ async def aiter_in_thread(iterator: Iterator[Any]) -> AsyncIterator[Any]:
                 pass
 
 
+class AIPromptStream(Iterator[str]):
+    """
+    The text pieces of a streamed prompt, and, once the stream has ended,
+    what its built-in tools did. The three properties carry the names
+    AIPromptResult uses and stay empty until then, or for good when the
+    caller stops early or the prompt offers no built-in tools.
+
+    Args:
+        iterator: The pieces, in order.
+        list_reports: Where the engine leaves its report; None for a new
+            list.
+    """
+
+    def __init__(
+        self,
+        iterator: Iterator[str],
+        list_reports: list[AIBuiltinToolReport] | None = None,
+    ) -> None:
+        self._iterator: Iterator[str] = iterator
+        self._list_reports: list[AIBuiltinToolReport] = (
+            list_reports if list_reports is not None else []
+        )
+
+    def __iter__(self) -> "AIPromptStream":
+        # Normal return with the stream itself.
+        return self
+
+    def __next__(self) -> str:
+        if BUILTIN_TOOL_REPORT_SINK.get() is not None:
+            # Early return: a chain's or router's candidate. The outer
+            # stream's list collects the report.
+            return next(self._iterator)
+        # Set for this step alone, so a prompt the caller sends between two
+        # pieces never reports here.
+        token = BUILTIN_TOOL_REPORT_SINK.set(self._list_reports)
+        try:
+            # Normal return with the next piece.
+            return next(self._iterator)
+        finally:
+            BUILTIN_TOOL_REPORT_SINK.reset(token)
+
+    def close(self) -> None:
+        """Stops the stream and closes the provider's connection."""
+        close: Any = getattr(self._iterator, "close", None)
+        if callable(close):
+            close()
+
+    @property
+    def builtin_tool_uses(self) -> dict[str, int]:
+        """How many times each built-in tool ran, by kind name."""
+        # Normal return with the served call's counts: the last report.
+        return dict(self._list_reports[-1].uses) if self._list_reports else {}
+
+    @property
+    def sources(self) -> list[AISource]:
+        """The web pages the answer cites, each once, in the order first cited."""
+        # Normal return with the served call's sources.
+        return list(self._list_reports[-1].sources) if self._list_reports else []
+
+    @property
+    def builtin_tool_calls(self) -> list[AIBuiltinToolCall]:
+        """Each use of a tool the provider ran, in order."""
+        # Normal return with the served call's uses.
+        return list(self._list_reports[-1].calls) if self._list_reports else []
+
+
+class AIAsyncPromptStream(AsyncIterator[str]):
+    """
+    Async twin of AIPromptStream, with the same properties.
+
+    Args:
+        callable_open: Opens the blocking stream; called at the first piece.
+    """
+
+    def __init__(self, callable_open: Callable[[], Iterator[str]]) -> None:
+        # Holds no pieces: it reads what the opened stream collects.
+        self._report: AIPromptStream = AIPromptStream(iter(()))
+        self._pieces: Any = self._iterate(callable_open, self._report._list_reports)
+
+    @staticmethod
+    async def _iterate(
+        callable_open: Callable[[], Iterator[str]],
+        list_reports: list[AIBuiltinToolReport],
+    ) -> AsyncIterator[str]:
+        """The pieces, read on one worker thread."""
+        pieces: Any = aiter_in_thread(AIPromptStream(callable_open(), list_reports))
+        try:
+            # Loop over the blocking stream's pieces as they arrive.
+            async for str_piece in pieces:
+                yield str_piece
+        finally:
+            # Closed now, not when collected, so a caller that stops early
+            # releases the provider stream at once.
+            await pieces.aclose()
+
+    def __aiter__(self) -> "AIAsyncPromptStream":
+        # Normal return with the stream itself.
+        return self
+
+    async def __anext__(self) -> str:
+        # Normal return with the next piece.
+        return await self._pieces.__anext__()
+
+    async def aclose(self) -> None:
+        """Stops the stream and closes the provider's connection."""
+        await self._pieces.aclose()
+
+    @property
+    def builtin_tool_uses(self) -> dict[str, int]:
+        """How many times each built-in tool ran, by kind name."""
+        # Normal return with the served call's counts.
+        return self._report.builtin_tool_uses
+
+    @property
+    def sources(self) -> list[AISource]:
+        """The web pages the answer cites, each once, in the order first cited."""
+        # Normal return with the served call's sources.
+        return self._report.sources
+
+    @property
+    def builtin_tool_calls(self) -> list[AIBuiltinToolCall]:
+        """Each use of a tool the provider ran, in order."""
+        # Normal return with the served call's uses.
+        return self._report.builtin_tool_calls
+
+
 # True while an outer completions call owns the result envelope, so the
 # clients it calls (a chain's candidates, a router's tiers) leave the
 # envelope to it.
@@ -5235,7 +5393,7 @@ class AIBaseCompletions(AIBase):
         prompt: str,
         *,
         other_params: AICompletionsPromptParamsBase | None = None,
-    ) -> Iterator[str]:
+    ) -> AIPromptStream:
         """
         Sends a prompt and yields response text chunks as the provider streams them.
 
@@ -5248,7 +5406,9 @@ class AIBaseCompletions(AIBase):
             other_params: Optional provider-specific parameters.
 
         Returns:
-            Iterator of response text chunks in provider order.
+            An iterator of response text chunks in provider order. After the
+            last one, its builtin_tool_uses, sources, and builtin_tool_calls
+            say what the prompt's built-in tools did.
 
         Raises:
             AiProviderCapabilityUnsupportedError: When the configured model does
@@ -5284,23 +5444,22 @@ class AIBaseCompletions(AIBase):
         # Normal return with the provider-implemented streaming iterator.
         return self._send_prompt_streaming_provider(prompt, other_params=other_params)
 
-    async def asend_prompt_streaming(
+    def asend_prompt_streaming(
         self,
         prompt: str,
         *,
         other_params: AICompletionsPromptParamsBase | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AIAsyncPromptStream:
         """
         Async twin of send_prompt_streaming: yields the same chunks on the
         event loop. The engine's stream runs on a worker thread, so every
         engine, fallback chain, and router that streams supports it, with
         the same failover, metering, and logging.
         """
-        # Loop over the blocking stream's chunks as they arrive.
-        async for str_chunk in aiter_in_thread(
-            self.send_prompt_streaming(prompt, other_params=other_params)
-        ):
-            yield str_chunk
+        # Normal return with the stream, which opens at its first chunk.
+        return AIAsyncPromptStream(
+            lambda: self.send_prompt_streaming(prompt, other_params=other_params)
+        )
 
     async def acount_tokens(
         self,
@@ -6432,8 +6591,13 @@ class AIBaseCompletions(AIBase):
                     if event.text:
                         yield event.text
                     if event.turn is not None:
-                        # The last event: a refusal or a turn still paused
-                        # ends the stream with the error, after its text.
+                        # The last event. The report comes first: the text
+                        # already reached the caller, with its citations.
+                        list_sink = BUILTIN_TOOL_REPORT_SINK.get()
+                        if list_sink is not None:
+                            list_sink.append(self._builtin_report_of(event.turn))
+                        # A refusal or a turn still paused ends the stream
+                        # with the error, after its text.
                         self._require_answered(event.turn)
             finally:
                 for var, token in (

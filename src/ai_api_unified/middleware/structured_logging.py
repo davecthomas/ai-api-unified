@@ -78,6 +78,9 @@ FROZENSET_DEFAULT_STRUCTURED_FIELDS: frozenset[str] = frozenset(
         "provider_total_tokens",
         # Cost, per call and per request
         "billed_calls",
+        "builtin_tool_unpriced",
+        "builtin_tool_usd",
+        "builtin_tool_uses",
         "cache_hit",
         "calls_count",
         "classifier_usd",
@@ -95,6 +98,7 @@ FROZENSET_DEFAULT_STRUCTURED_FIELDS: frozenset[str] = frozenset(
         "started_at_utc",
         "status",
         "total_usd",
+        "turn_id",
         "unpriced_calls",
         "usd_cost",
         "usd_saved",
