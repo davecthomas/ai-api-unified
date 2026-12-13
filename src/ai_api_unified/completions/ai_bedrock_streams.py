@@ -19,6 +19,15 @@ from .ai_conversation_stream import TurnStreamRebuilder, parse_tool_input
 FROZENSET_CUT_OFF_STOP_REASONS: frozenset[str] = frozenset(
     {"max_tokens", "model_context_window_exceeded"}
 )
+# Stop reasons that mean AWS stopped the turn, or the model wrote it wrong.
+FROZENSET_BLOCKED_STOP_REASONS: frozenset[str] = frozenset(
+    {
+        "content_filtered",
+        "guardrail_intervened",
+        "malformed_model_output",
+        "malformed_tool_use",
+    }
+)
 
 
 @dataclass
@@ -126,6 +135,11 @@ class ConverseTurnRebuilder(TurnStreamRebuilder):
         # Normal return with whether the turn ran out of room.
         return self.stop_reason in FROZENSET_CUT_OFF_STOP_REASONS
 
+    @property
+    def bool_blocked(self) -> bool:
+        # Normal return with whether the turn was stopped for its content.
+        return self.stop_reason in FROZENSET_BLOCKED_STOP_REASONS
+
     def _block(self, dict_event: dict[str, Any]) -> _StreamedBlock:
         """The block an event belongs to, new or already started."""
         # Normal return with the block at the event's index.
@@ -180,8 +194,8 @@ class ConverseTurnRebuilder(TurnStreamRebuilder):
 
     def incomplete_tool_calls(self) -> list[tuple[str, str]]:
         list_blocks: list[_StreamedBlock] = list(self.dict_blocks.values())
-        # Normal return with the caller's calls that do not parse, and the
-        # last block when it is one and the turn ran out of room.
+        # Normal return with the caller's calls that were not written to the
+        # end.
         return [
             (
                 str((block.dict_tool_use or {}).get("name") or ""),
@@ -189,10 +203,7 @@ class ConverseTurnRebuilder(TurnStreamRebuilder):
             )
             for block in list_blocks
             if block.bool_caller_runs
-            and (
-                parse_tool_input(block.str_input) is None
-                or (self.bool_cut_off and block is list_blocks[-1])
-            )
+            and self.is_incomplete_call(block.str_input, block is list_blocks[-1])
         ]
 
     def response(self) -> dict[str, Any]:

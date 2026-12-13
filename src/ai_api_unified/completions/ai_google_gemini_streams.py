@@ -77,10 +77,11 @@ class GeminiTurnRebuilder(TurnStreamRebuilder):
         """Joins one part onto the turn and yields its text."""
         str_text: Any = getattr(part, "text", None)
         bool_thought: bool = getattr(part, "thought", None) is True
+        if not self._has_content(part):
+            # Early return: an empty piece, as the last chunk often has.
+            # Gemini refuses a part with no data when the turn is replayed.
+            return
         if self._is_plain_text(part):
-            if not str_text:
-                # Early return: an empty piece, as the last chunk often has.
-                return
             last_part: Any = self.list_parts[-1] if self.list_parts else None
             if (
                 last_part is not None
@@ -104,6 +105,16 @@ class GeminiTurnRebuilder(TurnStreamRebuilder):
             yield from self.thinking_event(str_text, key=len(self.list_parts))
         else:
             yield from self.text_event(str_text)
+
+    @staticmethod
+    def _has_content(part: Any) -> bool:
+        """True for a part that holds anything beside the thought flag."""
+        # Normal return with whether any field is set.
+        return any(
+            getattr(part, str_field, None) not in (None, "")
+            for str_field in type(part).model_fields
+            if str_field != "thought"
+        )
 
     @staticmethod
     def _is_plain_text(part: Any) -> bool:

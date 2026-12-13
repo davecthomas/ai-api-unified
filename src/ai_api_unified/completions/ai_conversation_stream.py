@@ -99,15 +99,40 @@ class TurnStreamRebuilder(ABC):
     @abstractmethod
     def incomplete_tool_calls(self) -> list[tuple[str, str]]:
         """
-        The (name, id) of each tool call the caller must not run: its
-        arguments do not parse, or the turn was cut off while it was the
-        last thing written. A cut-off call can still parse (an empty first
-        piece reads as no arguments), so parsing alone proves nothing.
+        The (name, id) of each tool call the caller must not run; see
+        is_incomplete_call.
         """
+
+    def is_incomplete_call(self, str_input: str, bool_last: bool) -> bool:
+        """
+        True when a tool call's arguments were not written to the end.
+
+        Parsing alone proves nothing, because a call stopped before its
+        first argument reads as a call with none. So the last call of a turn
+        that ran out of room is always refused, and the last call of a turn
+        a filter stopped is refused when it has no arguments.
+
+        Args:
+            str_input: The arguments received.
+            bool_last: True for the last thing the turn wrote.
+        """
+        if parse_tool_input(str_input) is None:
+            # Early return: cut off in the middle, or malformed.
+            return True
+        # Normal return with whether the stop could have cut the call short.
+        return bool_last and (
+            self.bool_cut_off or (self.bool_blocked and not str_input.strip())
+        )
 
     @property
     def bool_cut_off(self) -> bool:
         """True when the turn hit the output limit or the context window."""
+        # Normal return: engines whose provider reports it override this.
+        return False
+
+    @property
+    def bool_blocked(self) -> bool:
+        """True when the provider stopped the turn, for example a filter."""
         # Normal return: engines whose provider reports it override this.
         return False
 

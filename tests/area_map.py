@@ -487,6 +487,22 @@ LIST_SOURCE_AREA_RULES: list[tuple[str, tuple[str, ...] | str]] = [
     ),
     # Each provider API's tool adapter
     (
+        "src/ai_api_unified/completions/ai_conversation_stream.py",
+        ("engine_openai", "engine_gemini", "engine_bedrock", "completions"),
+    ),
+    (
+        "src/ai_api_unified/completions/ai_openai_streams.py",
+        ("engine_openai", "completions"),
+    ),
+    (
+        "src/ai_api_unified/completions/ai_google_gemini_streams.py",
+        ("engine_gemini", "completions"),
+    ),
+    (
+        "src/ai_api_unified/completions/ai_bedrock_streams.py",
+        ("engine_bedrock", "completions"),
+    ),
+    (
         "src/ai_api_unified/completions/ai_anthropic_tools.py",
         ("completions", "engine_anthropic"),
     ),

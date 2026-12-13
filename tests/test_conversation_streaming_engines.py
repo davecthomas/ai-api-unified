@@ -717,6 +717,43 @@ class TestChat:
         assert "'tool_calls'" in str(error)
         assert "max_response_tokens" not in str(error)
 
+    def test_an_empty_finish_reason_does_not_end_the_turn(self) -> None:
+        # Some servers send "" on every chunk before the last.
+        chunk = _chunk({"content": "Half"})
+        chunk.choices[0].finish_reason = ""
+        error, events = _refused(_chat([chunk]))
+        assert "the turn is incomplete" in str(error)
+        assert [e.text for e in events] == ["Half"]
+
+    def test_a_new_id_on_every_piece_keeps_the_first(self) -> None:
+        client = _chat(
+            [
+                _chunk(
+                    {"tool_calls": [_call_piece(0, id="a", name="x", arguments='{"n"')]}
+                ),
+                _chunk({"tool_calls": [_call_piece(0, id="b", arguments=": 1}")]}),
+                _chunk({}, "tool_calls"),
+            ]
+        )
+        assert [(c.id, c.input) for c in _turn(client).tool_calls] == [("a", {"n": 1})]
+
+    def test_a_call_the_filter_stopped_before_its_arguments_is_refused(self) -> None:
+        def _events(str_arguments: str) -> list[Any]:
+            piece = _call_piece(0, id="a", name="wipe", arguments=str_arguments)
+            return [_chunk({"tool_calls": [piece]}), _chunk({}, "content_filter")]
+
+        error, _ = _refused(_chat(_events("")))
+        assert "wipe (a)" in str(error) and "content_filter" in str(error)
+        assert "max_response_tokens" not in str(error)
+        # A call written to the end stands.
+        assert _turn(_chat(_events('{"n": 1}'))).tool_calls[0].input == {"n": 1}
+
+    def test_stream_options_can_be_left_out(self) -> None:
+        client = _chat(_chat_events())
+        _turn(client, provider_options={"stream_options": None})
+        kwargs = client.client.chat.completions.create.call_args.kwargs
+        assert "stream_options" not in kwargs
+
     def test_reasoning_sent_in_both_fields_is_yielded_once(self) -> None:
         client = _chat(
             [
@@ -784,13 +821,23 @@ class TestChat:
                 ),
                 AiFallbackReason.RATE_LIMITED,
             ),
+            (
+                # A vendor's own number, not an HTTP status.
+                openai.APIError(
+                    "busy",
+                    request=httpx.Request("POST", "https://provider.test"),
+                    body={"code": "1302"},
+                ),
+                None,
+            ),
         ],
     )
     def test_a_failure_partway_is_typed(
-        self, error: Exception, reason: AiFallbackReason
+        self, error: Exception, reason: AiFallbackReason | None
     ) -> None:
         raised, events = _refused(_chat([*_chat_events()[:3], error]))
         assert raised.fallback_reason == reason
+        assert raised.status_code in (None, 429)
         assert [e.text for e in events if e.text] == ["It is "]
 
 
@@ -829,6 +876,16 @@ class TestResponses:
         turn = _turn(client)
         assert turn.finish_reason == AIFinishReason.LENGTH
         assert turn.text == "It is sunny."
+
+    def test_a_call_a_filter_stopped_is_refused_without_the_length_hint(self) -> None:
+        response = _response("", "incomplete")
+        response.incomplete_details.reason = "content_filter"
+        client = self._client(
+            _responses_events(_event("response.incomplete", response=response))
+        )
+        error, _ = _refused(client)
+        assert "content_filter" in str(error)
+        assert "max_response_tokens" not in str(error)
 
     def test_summaries_join_to_the_turns_thinking(self) -> None:
         response = _response()
@@ -883,6 +940,13 @@ class TestGemini:
         messages = list(MESSAGES)
         client.extend_messages_with_turn(messages, turn)
         assert len(messages[-1]["parts"]) == 4
+
+    def test_a_part_with_no_data_is_dropped(self) -> None:
+        # Gemini refuses one when the turn is replayed.
+        client = self._client(
+            [_gemini({"text": "Hi."}), _gemini({}, {"thought": True}, finish="STOP")]
+        )
+        assert _turn(client).raw_content == [{"text": "Hi."}]
 
     def test_grounding_from_every_chunk_counts_once(self) -> None:
         def _grounding(*urls: str) -> dict[str, Any]:
@@ -1095,6 +1159,21 @@ class TestBedrock:
             {"reasoningContent": {"redactedContent": b"abcd"}},
             {"text": "Hi."},
         ]
+
+    @pytest.mark.parametrize(
+        "stop", ["guardrail_intervened", "content_filtered", "malformed_tool_use"]
+    )
+    def test_a_call_stopped_before_its_arguments_is_refused(self, stop: str) -> None:
+        list_events: list[Any] = [
+            _start(0, toolUse={"toolUseId": "a", "name": "wipe"}),
+            _stop(0),
+            {"messageStop": {"stopReason": stop}},
+        ]
+        error, _ = _refused(self._client(list_events))
+        assert "wipe (a)" in str(error) and stop in str(error)
+        # The same call in a turn that ended normally takes no arguments.
+        list_events[-1] = {"messageStop": {"stopReason": "tool_use"}}
+        assert _turn(self._client(list_events)).tool_calls[0].input == {}
 
     @pytest.mark.parametrize(
         ("error", "reason", "status"),

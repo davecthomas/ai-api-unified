@@ -17,6 +17,7 @@ from .ai_conversation_stream import TurnStreamRebuilder, parse_tool_input
 from .ai_openai_responses_tools import AIToolAdapterOpenAIResponses
 
 FINISH_REASON_LENGTH: str = "length"
+FINISH_REASON_CONTENT_FILTER: str = "content_filter"
 # Where OpenAI-compatible servers put the model's reasoning, in the order
 # the turn builder reads them. Some send the same text in both.
 TUPLE_REASONING_FIELDS: tuple[str, ...] = ("reasoning_content", "reasoning")
@@ -47,6 +48,11 @@ class ChatTurnRebuilder(TurnStreamRebuilder):
         # Normal return with whether the output limit ended the turn.
         return self.stop_reason == FINISH_REASON_LENGTH
 
+    @property
+    def bool_blocked(self) -> bool:
+        # Normal return with whether a content filter ended the turn.
+        return self.stop_reason == FINISH_REASON_CONTENT_FILTER
+
     def add(self, event: Any) -> Iterator[AIConversationStreamEvent]:
         if getattr(event, "usage", None) is not None:
             # A running total on servers that send it more than once.
@@ -60,7 +66,9 @@ class ChatTurnRebuilder(TurnStreamRebuilder):
             if delta is not None:
                 yield from self._add_delta(delta.model_dump(exclude_none=True))
             finish_reason: Any = getattr(choice, "finish_reason", None)
-            if finish_reason is not None:
+            if finish_reason:
+                # Some compatible servers send "" on every chunk before the
+                # last, which must not pass for the end of the turn.
                 self.stop_reason = str(finish_reason)
                 self.bool_ended = True
 
@@ -108,8 +116,13 @@ class ChatTurnRebuilder(TurnStreamRebuilder):
         dict_call: dict[str, Any] = self.list_calls[int_position]
         # Everything else on the piece is kept, such as the thought signature
         # Gemini's compatible endpoint puts in extra_content.
+        # The first id stays: some servers make up a new one for every piece.
         dict_call.update(
-            {str_key: value for str_key, value in dict_piece.items() if value}
+            {
+                str_key: value
+                for str_key, value in dict_piece.items()
+                if value and not (str_key == "id" and dict_call.get("id"))
+            }
         )
         if dict_function.get("name"):
             dict_call["function"]["name"] = dict_function["name"]
@@ -118,16 +131,16 @@ class ChatTurnRebuilder(TurnStreamRebuilder):
             dict_call["function"]["arguments"] += arguments
 
     def incomplete_tool_calls(self) -> list[tuple[str, str]]:
-        # Normal return with the calls that do not parse, and the last one
-        # when the output limit cut the turn off.
+        # Normal return with the calls that were not written to the end.
         return [
             (
                 str(dict_call["function"]["name"]),
                 str(dict_call.get("id") or ""),
             )
             for int_at, dict_call in enumerate(self.list_calls)
-            if parse_tool_input(dict_call["function"]["arguments"]) is None
-            or (self.bool_cut_off and int_at == len(self.list_calls) - 1)
+            if self.is_incomplete_call(
+                dict_call["function"]["arguments"], int_at == len(self.list_calls) - 1
+            )
         ]
 
     def response(self) -> Any:
@@ -177,6 +190,7 @@ class ResponsesTurnRebuilder(TurnStreamRebuilder):
     EVENT_FAILED: str = "response.failed"
     EVENT_ERROR: str = "error"
     STATUS_INCOMPLETE: str = "incomplete"
+    REASON_MAX_OUTPUT_TOKENS: str = "max_output_tokens"
 
     def __init__(
         self,
@@ -191,8 +205,9 @@ class ResponsesTurnRebuilder(TurnStreamRebuilder):
 
     @property
     def bool_cut_off(self) -> bool:
-        # Normal return with whether the run stopped before it was done.
-        return self.stop_reason == self.STATUS_INCOMPLETE
+        # Normal return with whether the output limit ended the run. A filter
+        # can end one too, with another reason.
+        return self.stop_reason == self.REASON_MAX_OUTPUT_TOKENS
 
     def add(self, event: Any) -> Iterator[AIConversationStreamEvent]:
         str_type: str = str(getattr(event, "type", "") or "")
@@ -212,7 +227,13 @@ class ResponsesTurnRebuilder(TurnStreamRebuilder):
             )
         elif str_type in self.TUPLE_FINAL_EVENTS:
             self.final_response = event.response
-            self.stop_reason = str(getattr(event.response, "status", "") or "")
+            self.stop_reason = str(
+                getattr(
+                    getattr(event.response, "incomplete_details", None), "reason", None
+                )
+                or getattr(event.response, "status", None)
+                or ""
+            )
             self.bool_ended = True
         elif str_type == self.EVENT_FAILED:
             error: Any = getattr(event.response, "error", None)
@@ -243,7 +264,8 @@ class ResponsesTurnRebuilder(TurnStreamRebuilder):
         list_output: list[Any] = list(
             getattr(self.final_response, "output", None) or []
         )
-        if self.bool_cut_off and list_output:
+        str_status: str = str(getattr(self.final_response, "status", "") or "")
+        if str_status == self.STATUS_INCOMPLETE and list_output:
             last_item: Any = list_output[-1]
             if last_item not in list_items and (
                 getattr(last_item, "type", None) == "function_call"

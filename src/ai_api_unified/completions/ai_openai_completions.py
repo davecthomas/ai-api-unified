@@ -935,11 +935,14 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             )
         )
         dict_request_kwargs["stream"] = True
-        # Without include_usage a stream reports no token counts.
-        dict_request_kwargs["stream_options"] = {
-            **(dict_request_kwargs.get("stream_options") or {}),
-            "include_usage": True,
-        }
+        # Without include_usage a stream reports no token counts. A caller
+        # whose server refuses the field sends None to leave it out.
+        dict_stream_options: Any = dict_request_kwargs.pop("stream_options", {})
+        if dict_stream_options is not None:
+            dict_request_kwargs["stream_options"] = {
+                "include_usage": True,
+                **dict_stream_options,
+            }
         # Normal return with the event stream.
         return stream_conversation_turn(
             self,
@@ -1017,13 +1020,15 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
 
         Args:
             str_code: The provider's error code; some compatible servers
-                send the HTTP status here.
+                send the HTTP status here, others a number of their own.
             str_message: The provider's message.
             str_type: The provider's error type, which stands in for a
                 missing code.
             usage: The tokens the failed call was billed for, if reported.
         """
-        int_status: int | None = int(str_code) if str_code.isdigit() else None
+        int_status: int | None = (
+            int(str_code) if re.fullmatch(r"[45]\d\d", str_code) else None
+        )
         reason: AiFallbackReason | None = None
         # Loop over the code, then the type, for the first one that says why.
         for str_token in (str_code, str_type):
