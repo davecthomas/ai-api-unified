@@ -541,8 +541,10 @@ class TestEveryEngine:
         assert turn.text == "It is sunny."
         assert turn.thinking_text == "Let me check."
         assert turn.finish_reason == AIFinishReason.TOOL_USE
-        assert [(c.id, c.name, c.input) for c in turn.tool_calls] == [
-            ("t1", "get_weather", {"city": "Paris"})
+        # The call's id is checked against the blocking turn below; Gemini's
+        # engine uses the tool's name.
+        assert [(c.name, c.input) for c in turn.tool_calls] == [
+            ("get_weather", {"city": "Paris"})
         ]
         assert (turn.usage.input_tokens, turn.usage.output_tokens) == (20, 42)
         assert sdk_stream.int_closed == 1
@@ -902,7 +904,12 @@ class TestGemini:
                 _gemini(finish="STOP", **_grounding("https://c.test")),
             ]
         )
-        turn = _turn(client, builtin_tools=["web_search"])
+        # Gemini takes no caller tools beside web_search, so none are sent.
+        turn = list(
+            client.send_conversation_streaming(
+                "s", MESSAGES, builtin_tools=["web_search"]
+            )
+        )[-1].turn
         assert [source.url for source in turn.sources] == [
             "https://a.test",
             "https://b.test",
