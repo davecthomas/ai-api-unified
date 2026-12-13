@@ -22,12 +22,22 @@ from ai_api_unified import (
 )
 from ai_api_unified.ai_base import (
     AICompletionsPromptParamsBase,
+    AIConversationStreamEvent,
     AIFinishReason,
     AIStructuredPrompt,
     AITool,
+    AITurnResult,
 )
 from ai_api_unified.ai_provider_exceptions import (
     AiProviderCapabilityUnsupportedError,
+    AiProviderRefusalError,
+    AiProviderTurnPausedError,
+)
+from ai_api_unified.middleware.request_cost import (
+    RESUMED_TURN_ID,
+    AIRequestCostLineItem,
+    RequestCostScope,
+    resumed_turn_scope,
 )
 from ai_api_unified.builtin_tools import (
     AIBuiltinToolReport,
@@ -1051,3 +1061,99 @@ def test_a_fallback_candidate_needs_the_options_the_call_sets() -> None:
     assert not _has_capability(gemini, with_own)
     assert _has_capability(claude, limited)
     assert _has_capability(claude, with_own)
+
+
+# ── One-shot prompts: what is not an answer ─────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "class_error"),
+    [
+        (AIFinishReason.REFUSAL, AiProviderRefusalError),
+        (AIFinishReason.PAUSED, AiProviderTurnPausedError),
+    ],
+)
+def test_a_prompt_that_has_no_answer_raises(
+    finish_reason: AIFinishReason, class_error: type[RuntimeError]
+) -> None:
+    client = _claude_client()
+    turn = AITurnResult(text="Partial.", finish_reason=finish_reason)
+    params = AICompletionsPromptParamsBase(builtin_tools=["web_search"])
+    with patch.object(client, "_send_conversation_provider", return_value=turn):
+        with pytest.raises(class_error):
+            client.send_prompt("Hi", other_params=params)
+    list_events = [
+        AIConversationStreamEvent(text="Partial."),
+        AIConversationStreamEvent(turn=turn),
+    ]
+    with patch.object(
+        client, "_send_conversation_streaming_provider", return_value=iter(list_events)
+    ):
+        list_pieces: list[str] = []
+        with pytest.raises(class_error):
+            for str_piece in client.send_prompt_streaming("Hi", other_params=params):
+                list_pieces.append(str_piece)
+    # The text reached the caller before the error did.
+    assert list_pieces == ["Partial."]
+    assert issubclass(class_error, RuntimeError)
+
+
+def test_a_prompt_refuses_a_tool_the_caller_runs() -> None:
+    client = _claude_client()
+    with pytest.raises(AiProviderCapabilityUnsupportedError, match="send_conversation"):
+        client.send_prompt(
+            "Hi", other_params=AICompletionsPromptParamsBase(builtin_tools=["shell"])
+        )
+    client.client.messages.create.assert_not_called()
+
+
+# ── Request cost ────────────────────────────────────────────────────────────
+
+
+def _cost_item(**fields: Any) -> AIRequestCostLineItem:
+    return AIRequestCostLineItem(
+        call_id="c",
+        provider="anthropic",
+        provider_engine="claude",
+        model="claude-haiku-5-5",
+        operation="send_conversation",
+        **{"input_tokens": 10, "output_tokens": 5, **fields},
+    )
+
+
+def test_a_tool_with_no_price_on_record_makes_the_call_unpriced() -> None:
+    assert not _cost_item(usd_cost=Decimal("0.01")).unpriced
+    assert _cost_item(usd_cost=None).unpriced
+    assert _cost_item(
+        usd_cost=Decimal("0.01"), builtin_tool_unpriced=("code_execution",)
+    ).unpriced
+
+
+def test_the_calls_of_one_resumed_turn_are_served_together() -> None:
+    scope = RequestCostScope("send_conversation")
+    scope._items = [
+        _cost_item(usd_cost=Decimal("0.5")),
+        _cost_item(
+            usd_cost=Decimal("0.02"),
+            turn_id="t",
+            builtin_tool_uses={"web_search": 1},
+            builtin_tool_usd=Decimal("0.01"),
+        ),
+        _cost_item(usd_cost=Decimal("0.03"), turn_id="t"),
+    ]
+    scope.mark_served()
+    report = scope.build_report("ok")
+    assert [item.served for item in report.calls] == [False, True, True]
+    assert report.total_usd == Decimal("0.55")
+    # Only the earlier, separate attempt was wasted.
+    assert report.wasted_usd == Decimal("0.5")
+    assert report.builtin_tool_uses == {"web_search": 1}
+    assert report.builtin_tool_usd == Decimal("0.01")
+    scope.discard_last_served()
+    assert not any(item.served for item in scope.build_report("ok").calls)
+
+
+def test_a_turn_group_is_shared_when_nested_and_gone_afterwards() -> None:
+    with resumed_turn_scope() as str_outer, resumed_turn_scope() as str_inner:
+        assert str_inner == str_outer == RESUMED_TURN_ID.get()
+    assert RESUMED_TURN_ID.get() is None
