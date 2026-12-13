@@ -928,12 +928,15 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
         Uses the SDK model_dump when available; otherwise reconstructs the
         block from its typed attributes so raw_content stays replayable as the
-        next assistant turn.
+        next assistant turn. Only the fields the API sent are kept: the SDK
+        parses a block type it does not know (mcp_tool_use,
+        advisor_tool_result) as a text block and adds that block's empty
+        fields, which the API rejects when the turn is replayed.
         """
         model_dump = getattr(block, "model_dump", None)
         if callable(model_dump):
             try:
-                dict_block: Any = model_dump()
+                dict_block: Any = model_dump(exclude_unset=True)
                 if isinstance(dict_block, dict):
                     # Early return with the SDK-serialized block.
                     return dict_block
@@ -1602,6 +1605,12 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # provider_options merge last so callers can extend the raw request;
         # unknown keys are the provider's to accept or reject.
         dict_request_kwargs.update(dict_merge_options)
+        if self._bool_anthropic_host:
+            # Loop over the beta flags the history needs: the API rejects an
+            # earlier turn's beta tool blocks without them, whether or not
+            # this call offers the tool.
+            for str_beta in AIToolAdapterAnthropic.history_betas(messages):
+                tool_request.add_beta(str_beta)
         self._apply_tool_request(dict_request_kwargs, tool_request)
         self._apply_call_options(dict_request_kwargs)
         # Normal return with the Messages-shaped conversation request.
@@ -3072,8 +3081,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 class _StreamedBlock(SimpleNamespace):
     """A content block rebuilt from a Messages stream; dumps as its dict."""
 
-    def model_dump(self) -> dict[str, Any]:
-        """The block as a replayable dictionary."""
+    def model_dump(self, **_: Any) -> dict[str, Any]:
+        """The block as a replayable dictionary; takes the SDK's options."""
         # Normal return with a copy of the block's fields.
         return dict(vars(self))
 
@@ -3112,7 +3121,8 @@ class _MessageStreamAccumulator:
         model_dump: Any = getattr(content_block, "model_dump", None)
         if callable(model_dump):
             try:
-                dict_block: Any = model_dump()
+                # Only the fields sent; see _serialize_content_block.
+                dict_block: Any = model_dump(exclude_unset=True)
                 if isinstance(dict_block, dict):
                     # Early return with the SDK's own block shape.
                     return dict_block

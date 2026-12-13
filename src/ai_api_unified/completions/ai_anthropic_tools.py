@@ -39,6 +39,7 @@ from .ai_tool_adapter import (
     TYPE_STRING,
     AIToolAdapter,
     AIToolRequest,
+    item_field,
 )
 
 KIND_WEB_SEARCH: str = AIBuiltinToolKind.WEB_SEARCH.value
@@ -119,6 +120,12 @@ class AIToolAdapterAnthropic(AIToolAdapter):
         "tool_search_tool_bm25": KIND_TOOL_SEARCH,
         "tool_search_tool_regex": KIND_TOOL_SEARCH,
         "mcp_toolset": KIND_MCP,
+    }
+    # The beta flag each beta tool's block type needs in a request's history.
+    DICT_BLOCK_BETAS: ClassVar[dict[str, str]] = {
+        "advisor_tool_result": BETA_ADVISOR,
+        "mcp_tool_use": BETA_MCP,
+        "mcp_tool_result": BETA_MCP,
     }
     # The kind behind each result block type.
     DICT_RESULT_BLOCK_KINDS: ClassVar[dict[str, str]] = {
@@ -264,6 +271,31 @@ class AIToolAdapterAnthropic(AIToolAdapter):
         )
 
     # ── Request ──────────────────────────────────────────────────────────
+
+    @classmethod
+    def history_betas(cls, list_messages: list[Any]) -> list[str]:
+        """
+        The beta flags a conversation's earlier turns need: the Messages API
+        rejects advisor and MCP blocks in the history without them.
+        """
+        list_betas: list[str] = []
+        # Loop over the conversation's messages.
+        for message in list_messages:
+            list_blocks: Any = item_field(message, "content")
+            if not isinstance(list_blocks, list):
+                continue
+            # Loop over the message's blocks, matching each to its flag.
+            for block in list_blocks:
+                str_type: str = str(item_field(block, "type") or "")
+                str_beta: str | None = cls.DICT_BLOCK_BETAS.get(str_type)
+                if str_type == "server_tool_use" and (
+                    item_field(block, "name") == KIND_ADVISOR
+                ):
+                    str_beta = BETA_ADVISOR
+                if str_beta is not None and str_beta not in list_betas:
+                    list_betas.append(str_beta)
+        # Normal return with the flags, in the order first needed.
+        return list_betas
 
     @classmethod
     def caller_tools(cls, list_tools: list[Any]) -> list[dict[str, Any]]:
