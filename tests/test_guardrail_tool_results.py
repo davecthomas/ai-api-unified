@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -23,6 +24,13 @@ from ai_api_unified import (
     AiGuardrailBlockedError,
     reset_guardrails,
     set_guardrail_classifier,
+)
+from ai_api_unified.completions.ai_openai_responses_completions import (
+    AiOpenAIResponsesCompletions,
+)
+from ai_api_unified.completions.ai_openai_responses_tools import (
+    DICT_TYPED_CALL_KINDS,
+    AIToolAdapterOpenAIResponses,
 )
 from ai_api_unified.middleware import guardrails as gr
 from ai_api_unified.middleware import moderation_backends as mb
@@ -226,6 +234,88 @@ class TestFindingToolResults:
         }
         (found,) = gr.new_tool_results({"messages": [message]})
         assert found.text == 'line one\n{"n": 2}'
+
+
+# Each built-in tool the caller runs on the Responses API: the item the model
+# sent, and a result to build its answer from.
+DICT_TYPED_CALLS: dict[str, dict[str, Any]] = {
+    "shell_call": {"stdout": f"ok\n{MARKER}", "exit_code": 0},
+    "apply_patch_call": {"output": MARKER},
+    "tool_search_call": {"tools": [{"name": "t", "description": MARKER}]},
+    "mcp_approval_request": {"approve": False, "reason": MARKER},
+    "computer_call": {
+        "output": {
+            "type": "computer_screenshot",
+            "image_url": "data:image/png;base64,AAAA",
+            "note": MARKER,
+        }
+    },
+}
+
+
+def _typed_answer(str_type: str, str_id: str, result: dict[str, Any]) -> dict[str, Any]:
+    message = AIToolAdapterOpenAIResponses.tool_result_message(
+        tool_call_id=f"{str_type}:{str_id}", result=result, is_error=False
+    )
+    assert message is not None
+    return message
+
+
+class TestBuiltinToolResults:
+    @pytest.mark.parametrize("str_type", sorted(DICT_TYPED_CALLS))
+    def test_every_caller_run_result_is_found(self, str_type: str) -> None:
+        # Every typed call the adapter answers is covered here.
+        assert set(DICT_TYPED_CALLS) == set(DICT_TYPED_CALL_KINDS)
+        dict_result = DICT_TYPED_CALLS[str_type]
+        messages = [
+            USER,
+            {"type": str_type, "call_id": "old"},
+            _typed_answer(str_type, "old", dict_result),
+            {"type": str_type, "call_id": "new"},
+            _typed_answer(str_type, "new", dict_result),
+        ]
+        # The model's typed call ends the old results, as function_call does.
+        (found,) = gr.new_tool_results({"messages": messages})
+        assert found.tool_call_id == "new"
+        assert MARKER in found.text
+        assert gr.input_texts({"messages": messages}) == ["What is the weather?"]
+
+    def test_the_text_is_what_the_command_printed(self) -> None:
+        message = _typed_answer(
+            "shell_call", "c", {"stdout": "one\ntwo", "stderr": "three"}
+        )
+        (found,) = gr.new_tool_results({"messages": [message]})
+        assert found.text == "one\ntwo\nthree"
+
+    def test_a_screenshot_is_not_read_as_text(self) -> None:
+        message = _typed_answer(
+            "computer_call",
+            "c",
+            {"output": {"type": "computer_screenshot", "image_url": "data:AAAA"}},
+        )
+        assert gr.new_tool_results({"messages": [message]}) == []
+
+    @pytest.mark.parametrize("str_type", ["shell_call", "apply_patch_call"])
+    def test_a_marked_result_never_reaches_the_provider(
+        self, judge: Any, monkeypatch: pytest.MonkeyPatch, str_type: str
+    ) -> None:
+        marker_judge = judge(INJECTION_ONLY)
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+        client = AiOpenAIResponsesCompletions(model="gpt-6-luna")
+        client.client = Mock()
+        answer = client.build_tool_result_message(
+            tool_call_id=f"{str_type}:call_1", result=DICT_TYPED_CALLS[str_type]
+        )
+        with pytest.raises(AiGuardrailBlockedError) as info:
+            client.send_conversation(
+                "s",
+                [USER, {"type": str_type, "call_id": "call_1"}, answer],
+                builtin_tools=["shell", "apply_patch"],
+            )
+        assert info.value.source == "tool_result"
+        assert info.value.tool_call_ids == ("call_1",)
+        assert len(marker_judge.tool_calls()) == 1
+        client.client.responses.create.assert_not_called()
 
 
 class TestToolResultCheck:

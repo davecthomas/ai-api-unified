@@ -356,7 +356,8 @@ class AIToolAdapterAnthropic(AIToolAdapter):
                 # Loop over the beta flags a native tool names for itself.
                 for str_beta in dict_options.pop("betas", None) or []:
                     request.add_beta(str(str_beta))
-                request.tools.append({"type": tool.kind, **dict_options})
+                # The type last: it is the name the policy was checked for.
+                request.tools.append({**dict_options, "type": tool.kind})
                 continue
             if tool.kind == KIND_MCP:
                 list_mcp_servers.append(cls._mcp_server(dict_options))
@@ -416,6 +417,12 @@ class AIToolAdapterAnthropic(AIToolAdapter):
         }
         list_allowed: Any = dict_options.get(OPTION_ALLOWED_TOOLS)
         if list_allowed is not None:
+            if "default_config" in dict_options or "configs" in dict_options:
+                # Either one can turn on a tool the list leaves out.
+                raise ValueError(
+                    "An mcp tool takes allowed_tools, or default_config and "
+                    "configs, not both."
+                )
             # Off by default, then on for each tool the caller named.
             dict_toolset["default_config"] = {"enabled": False}
             dict_toolset["configs"] = {

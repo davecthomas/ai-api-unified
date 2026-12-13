@@ -47,6 +47,10 @@ from ai_api_unified.builtin_tools import (
     uses_from_metadata,
     uses_metadata,
 )
+from ai_api_unified.completions.ai_anthropic_tools import AIToolAdapterAnthropic
+from ai_api_unified.completions.ai_openai_responses_tools import (
+    AIToolAdapterOpenAIResponses,
+)
 from ai_api_unified.completions.ai_fallback_completions import (
     _builtin_tool_capabilities,
     _has_capability,
@@ -1287,3 +1291,46 @@ def test_a_request_names_a_sandbox_only_when_a_tool_runs_code(
     kwargs = client.client.messages.create.call_args.kwargs
     assert ("container" in kwargs) is bool_named
     assert "container_id" not in kwargs["messages"][-1]
+
+
+# ── A request never widens what was checked ─────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "class_adapter", [AIToolAdapterAnthropic, AIToolAdapterOpenAIResponses]
+)
+def test_a_native_tool_is_sent_as_the_type_the_policy_read(class_adapter: Any) -> None:
+    tool = AIBuiltinTool.native_tool("computer", name="computer")
+    # The options stay a plain dict, so a later change must not count.
+    tool.options["type"] = "web_search"
+    (sent,) = class_adapter.builtin_request((tool,), "m").tools
+    assert sent["type"] == "computer"
+
+
+@pytest.mark.parametrize(
+    "dict_override",
+    [{"default_config": {"enabled": True}}, {"configs": {"write": {"enabled": True}}}],
+)
+def test_an_mcp_allow_list_cannot_be_undone(dict_override: dict[str, Any]) -> None:
+    dict_server: dict[str, Any] = {
+        "server_label": "s",
+        "server_url": "https://s.example/mcp",
+    }
+    client = _claude_client()
+    with pytest.raises(ValueError, match="not both"):
+        client.send_conversation(
+            "s",
+            MESSAGES,
+            builtin_tools=[
+                AIBuiltinTool(
+                    kind="mcp",
+                    options={**dict_server, "allowed_tools": ["read"], **dict_override},
+                )
+            ],
+        )
+    client.client.messages.create.assert_not_called()
+    # Without the list, the caller's own configuration goes through.
+    request = AIToolAdapterAnthropic.builtin_request(
+        (AIBuiltinTool(kind="mcp", options={**dict_server, **dict_override}),), "m"
+    )
+    assert dict_override.items() <= request.tools[0].items()

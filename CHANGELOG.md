@@ -63,6 +63,8 @@ version lives in `pyproject.toml` (see the README release section).
   structured paths, which raised a plain `RuntimeError`.
 - The response cache never stores or serves a call that offers a built-in
   tool.
+- The `prompt_injection` guardrail checks the output of the built-in tools your
+  code runs on the `openai-responses` engine, as it checks other tool results.
 - A fallback chain skips a candidate that cannot serve the call's built-in
   tools with the options set.
 - `unpriced_calls` also counts a call that ran a built-in tool with no price

@@ -990,8 +990,10 @@ A domain is a host name with no scheme: `pypi.org`, never
 `https://pypi.org`. A list holds up to 100 domains. Set `allowed_domains` or
 `blocked_domains`, never both. An empty `allowed_domains`, or an empty
 `allowed_tools` on `mcp`, raises `ValueError`: leave the option out to allow
-everything, or leave the tool out to allow nothing. List each kind once, except
-`mcp`, which takes one entry per server.
+everything, or leave the tool out to allow nothing. On `claude`, `mcp` also
+takes Anthropic's `default_config` and `configs` in place of `allowed_tools`,
+never with it. List each kind once, except `mcp`, which takes one entry per
+server.
 
 #### What a model offers
 
@@ -1362,7 +1364,8 @@ before it is returned. Streaming gets the input checks only.
   human reader (a recipe, a notice) pass. Azure Prompt Shields reads each
   one as a document (its indirect-attack analysis). Tool results are found
   by their shape in every engine (`build_tool_result_message` output), and
-  older ones are not checked again. A block raises
+  older ones are not checked again. The output of a built-in tool your code
+  runs, such as `shell` or `apply_patch`, is a tool result too. A block raises
   `AiGuardrailBlockedError` with `source="tool_result"` and the
   `tool_call_ids` that fired, so the caller can drop or redact those
   results and resend; a flag lists them on the turn's

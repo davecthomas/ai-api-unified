@@ -367,7 +367,8 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
             if tool.max_uses is not None:
                 list_limits.append(tool.max_uses)
             if tool.native:
-                request.tools.append({"type": tool.kind, **dict_options})
+                # The type last: it is the name the policy was checked for.
+                request.tools.append({**dict_options, "type": tool.kind})
                 continue
             cls.require_same_kind(tool)
             dict_tool: dict[str, Any]
