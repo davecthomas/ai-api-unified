@@ -22,6 +22,7 @@ import importlib
 import sys
 import types
 import warnings
+from io import BytesIO
 from typing import Any
 
 from ai_api_unified.ai_provider_exceptions import (
@@ -114,6 +115,24 @@ def play(*args: Any, **kwargs: Any) -> Any:
     """Lazily import and call pydub.playback.play."""
     _load_pydub()
     return importlib.import_module("pydub.playback").play(*args, **kwargs)
+
+
+def decode_audio(audio_bytes: bytes) -> Any:
+    """
+    The audio as a pydub segment, in whatever format it arrives.
+
+    Raises:
+        AiProviderDependencyUnavailableError: pydub, ffmpeg, or ffprobe is
+            missing, so a fallback chain moves on to its next engine.
+    """
+    try:
+        # Normal return with the decoded audio.
+        return AudioSegment.from_file(BytesIO(audio_bytes))
+    except FileNotFoundError as exception:
+        # pydub runs ffprobe to find the format, then ffmpeg to decode it.
+        raise AiProviderDependencyUnavailableError(
+            "Decoding audio needs both ffmpeg and ffprobe on PATH."
+        ) from exception
 
 
 def get_CouldntDecodeError() -> type[Exception]:

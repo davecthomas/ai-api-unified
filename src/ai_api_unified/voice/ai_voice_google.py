@@ -38,6 +38,7 @@ from ai_api_unified.pricing.pricing_registry import (
 )
 from ai_api_unified.util._lazy_pydub import (
     AudioSegment,
+    decode_audio,
     get_CouldntDecodeError,
 )
 from ai_api_unified.util.env_settings import EnvSettings
@@ -954,7 +955,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         language_code: str = (language or "en-US").lower()
 
         try:
-            audio_master: AudioSegment = AudioSegment.from_file(BytesIO(audio_bytes))
+            audio_master: AudioSegment = decode_audio(audio_bytes)
         # get_CouldntDecodeError() is evaluated only while handling the
         # exception, so importing this module never pulls in pydub.
         except get_CouldntDecodeError() as exc:

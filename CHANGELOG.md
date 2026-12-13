@@ -4,6 +4,15 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.14.1
+
+### Fixed
+
+- `speech_to_text` on the `google` and `openai` voice engines raises
+  `AiProviderDependencyUnavailableError` when ffmpeg or ffprobe is missing, so
+  a fallback chain tries its next engine. `google` raised `FileNotFoundError`
+  and `openai` raised `RuntimeError`, which stopped the chain.
+
 ## 4.14.0
 
 ### Added
