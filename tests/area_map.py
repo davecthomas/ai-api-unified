@@ -201,6 +201,38 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "engine_gemini",
         "engine_bedrock",
     ),
+    "test_builtin_tools_anthropic.py": (
+        "completions",
+        "engine_anthropic",
+    ),
+    "test_builtin_tools_bedrock.py": (
+        "completions",
+        "engine_bedrock",
+    ),
+    "test_builtin_tools_gemini.py": (
+        "completions",
+        "engine_gemini",
+    ),
+    "test_builtin_tools_openai.py": (
+        "completions",
+        "engine_openai",
+    ),
+    "test_builtin_tools_policy.py": ("core", "completions"),
+    "test_builtin_tools_prompt_stream.py": (
+        "core",
+        "completions",
+        "engine_anthropic",
+        "middleware",
+    ),
+    "test_builtin_tools.py": (
+        "core",
+        "completions",
+        "middleware",
+        "engine_openai",
+        "engine_anthropic",
+        "engine_gemini",
+        "engine_bedrock",
+    ),
     "test_conversation_media.py": (
         "core",
         "completions",
@@ -445,6 +477,23 @@ LIST_SOURCE_AREA_RULES: list[tuple[str, tuple[str, ...] | str]] = [
     ),
     (
         "src/ai_api_unified/completions/ai_bedrock_completions.py",
+        ("completions", "engine_bedrock"),
+    ),
+    # Each provider API's tool adapter
+    (
+        "src/ai_api_unified/completions/ai_anthropic_tools.py",
+        ("completions", "engine_anthropic"),
+    ),
+    (
+        "src/ai_api_unified/completions/ai_openai_responses_tools.py",
+        ("completions", "engine_openai"),
+    ),
+    (
+        "src/ai_api_unified/completions/ai_google_gemini_tools.py",
+        ("completions", "engine_gemini"),
+    ),
+    (
+        "src/ai_api_unified/completions/ai_bedrock_tools.py",
         ("completions", "engine_bedrock"),
     ),
     # Provider bases are shared across that vendor's capabilities

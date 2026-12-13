@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ai_api_unified.builtin_tools import builtin_tool_cost, uses_from_metadata
 from ai_api_unified.pricing.model_pricing import AIModelPricing
 from ai_api_unified.pricing.pricing_registry import get_model_pricing
 
@@ -73,6 +74,39 @@ PRICING_MODEL_METADATA_KEY: str = "pricing_model"
 
 DECIMAL_ZERO: Decimal = Decimal("0")
 
+# The id shared by the provider calls that make up one answer: a turn the
+# provider paused and the engine resumed. Unset for an ordinary call.
+RESUMED_TURN_ID: ContextVar[str | None] = ContextVar(
+    "ai_api_unified_resumed_turn_id", default=None
+)
+
+
+@contextmanager
+def resumed_turn_scope() -> Iterator[str]:
+    """
+    Groups the provider calls made inside it into one answer: each line
+    item carries the same `turn_id`, and marking the answer served marks
+    them all. An engine opens it around a turn it may have to resume.
+
+    Yields:
+        The turn id; the enclosing one when a group is already open.
+    """
+    str_current: str | None = RESUMED_TURN_ID.get()
+    if str_current is not None:
+        # Early yield: already inside a group.
+        yield str_current
+        return
+    str_turn_id: str = uuid.uuid4().hex
+    token: Token[str | None] = RESUMED_TURN_ID.set(str_turn_id)
+    try:
+        yield str_turn_id
+    finally:
+        try:
+            RESUMED_TURN_ID.reset(token)
+        except ValueError:
+            # A stream closed from another context; the copy dies with it.
+            pass
+
 
 class AIRequestCostLineItem(BaseModel):
     """
@@ -107,8 +141,12 @@ class AIRequestCostLineItem(BaseModel):
         outcome: `ok` or `error`.
         error_type: Exception class name when the call failed.
         fallback_reason: The failure's `AiFallbackReason` value, if any.
-        served: True for the call whose answer the request returned.
+        served: True for the call whose answer the request returned. A turn
+            the provider paused and the engine resumed is one answer made
+            of several calls, and each of them is served.
         elapsed_ms: Wall-clock provider time for this call.
+        turn_id: Shared by the calls that make up one turn, on an engine
+            whose provider can pause a turn (Claude); None elsewhere.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -135,6 +173,28 @@ class AIRequestCostLineItem(BaseModel):
     fallback_reason: str | None = None
     served: bool = False
     elapsed_ms: float = 0.0
+    turn_id: str | None = None
+    # How many times each built-in tool (web search, ...) ran on this call,
+    # by kind name, and the provider's fee for those uses. The fee is part
+    # of usd_cost; None when nothing ran or no used kind has a price on
+    # record. See builtin_tools.py.
+    builtin_tool_uses: dict[str, int] = Field(default_factory=dict)
+    builtin_tool_usd: Decimal | None = None
+    # The used kinds with no per-use price on record (a code sandbox billed
+    # by time, an image billed by size): usd_cost leaves their cost out.
+    builtin_tool_unpriced: tuple[str, ...] = ()
+
+    @property
+    def unpriced(self) -> bool:
+        """
+        True when the call was billed and usd_cost leaves some of it out:
+        the model has no pricing, or a built-in tool it ran has no price on
+        record.
+        """
+        # Normal return: a billed call with a part that could not be priced.
+        return self.billed and (
+            self.usd_cost is None or bool(self.builtin_tool_unpriced)
+        )
 
     @property
     def billed(self) -> bool:
@@ -157,8 +217,7 @@ class AIRequestCostLineItem(BaseModel):
 
     def to_event_fields(self) -> dict[str, Any]:
         """Compact form for the `calls` list on the request-cost event."""
-        # Normal return with the scalar fields a log consumer needs.
-        return {
+        dict_fields: dict[str, Any] = {
             "call_id": self.call_id,
             "role": self.role,
             "provider_engine": self.provider_engine,
@@ -179,6 +238,19 @@ class AIRequestCostLineItem(BaseModel):
             ),
             "served": self.served,
         }
+        if self.builtin_tool_uses:
+            # Only on a call that ran a built-in tool, as on the cost event.
+            dict_fields["builtin_tool_uses"] = dict(self.builtin_tool_uses)
+            dict_fields["builtin_tool_usd"] = (
+                str(self.builtin_tool_usd)
+                if self.builtin_tool_usd is not None
+                else None
+            )
+            dict_fields["builtin_tool_unpriced"] = list(self.builtin_tool_unpriced)
+        if self.turn_id is not None:
+            dict_fields["turn_id"] = self.turn_id
+        # Normal return with the fields a log consumer needs.
+        return dict_fields
 
 
 class AIRequestCostReport(BaseModel):
@@ -204,7 +276,8 @@ class AIRequestCostReport(BaseModel):
         wasted_usd: Priced attempts that answered but were not served.
         billed_calls: Calls that answered with usage, priced or not.
         failed_calls: Calls that raised.
-        unpriced_calls: Billed calls on a model with no registry pricing, so
+        unpriced_calls: Billed calls on a model with no registry pricing,
+            or that ran a built-in tool with no price on record, so
             `total_usd` understates the request by their cost.
         calls: Every line item, in call order.
         cache_hit: True when the response cache answered and no provider
@@ -264,6 +337,35 @@ class AIRequestCostReport(BaseModel):
             return None
         # Normal return with the engine:model label.
         return f"{self.served_by_engine}:{self.served_by_model}"
+
+    @property
+    def builtin_tool_uses(self) -> dict[str, int]:
+        """
+        How many times each built-in tool ran across the request's calls,
+        by kind name. A resumed turn's uses are spread over its calls, so
+        this is the count to read, not one line item's.
+        """
+        dict_uses: dict[str, int] = {}
+        # Loop over the calls, adding each one's counts.
+        for item in self.calls:
+            for str_kind, int_count in item.builtin_tool_uses.items():
+                dict_uses[str_kind] = dict_uses.get(str_kind, 0) + int_count
+        # Normal return with the totals.
+        return dict_uses
+
+    @property
+    def builtin_tool_usd(self) -> Decimal | None:
+        """
+        The providers' fees for those uses, already inside `total_usd`;
+        None when nothing ran or no used kind has a price on record.
+        """
+        list_fees: list[Decimal] = [
+            item.builtin_tool_usd
+            for item in self.calls
+            if item.builtin_tool_usd is not None
+        ]
+        # Normal return with the summed fee, or None.
+        return sum(list_fees, DECIMAL_ZERO) if list_fees else None
 
     def to_event_fields(self) -> dict[str, Any]:
         """Fields for the `ai_api_request_cost` event; money as strings."""
@@ -462,6 +564,7 @@ def build_line_item(
             error_type=str_error_type,
             fallback_reason=str_fallback_reason,
             elapsed_ms=float_elapsed_ms,
+            turn_id=RESUMED_TURN_ID.get(),
         )
     pricing: AIModelPricing | None = None
     usd_cost: Decimal | None
@@ -478,6 +581,14 @@ def build_line_item(
         if pricing is not None:
             str_pricing_source = pricing.source
             pricing_effective_date = pricing.effective_date
+    dict_builtin_uses, usd_builtin, tuple_builtin_unpriced = builtin_tool_pricing(
+        call_context, call_result_summary
+    )
+    if reported is not None:
+        # A remote service's reported cost already covers its tools.
+        tuple_builtin_unpriced = ()
+    elif usd_cost is not None and usd_builtin is not None:
+        usd_cost += usd_builtin
     # Normal return with the priced (or unpriced) billed call.
     return AIRequestCostLineItem(
         call_id=call_context.call_id,
@@ -501,7 +612,47 @@ def build_line_item(
         error_type=str_error_type,
         fallback_reason=str_fallback_reason,
         elapsed_ms=float_elapsed_ms,
+        turn_id=RESUMED_TURN_ID.get(),
+        builtin_tool_uses=dict_builtin_uses,
+        builtin_tool_usd=usd_builtin,
+        builtin_tool_unpriced=tuple_builtin_unpriced,
     )
+
+
+def builtin_tool_pricing(
+    call_context: AiApiCallContextModel,
+    call_result_summary: AiApiCallResultSummaryModel,
+) -> tuple[dict[str, int], Decimal | None, tuple[str, ...]]:
+    """
+    What one call's built-in tools ran, cost, and could not be priced.
+
+    The per-call cost event and the request line item both read it, so the
+    two never disagree.
+
+    Args:
+        call_context: Provider-boundary call metadata.
+        call_result_summary: The call's usage summary; its metadata carries
+            the use counts the engine reported.
+
+    Returns:
+        (uses by kind name, the provider's fee for them, the used kinds
+        with no price on record). The fee is None when nothing ran or no
+        used kind has a price on record.
+    """
+    dict_uses: dict[str, int] = uses_from_metadata(call_result_summary.dict_metadata)
+    if not dict_uses:
+        # Early return: the call ran no built-in tool.
+        return {}, None, ()
+    metadata: Mapping[str, Any] = call_context.dict_metadata
+    str_provider: str = str(
+        metadata.get(PRICING_PROVIDER_METADATA_KEY) or call_context.provider_vendor
+    )
+    str_model: str | None = (
+        metadata.get(PRICING_MODEL_METADATA_KEY) or call_context.model_name
+    )
+    usd_fee, tuple_unpriced = builtin_tool_cost(str_provider, str_model, dict_uses)
+    # Normal return with the counts, their fee, and what has no price.
+    return dict_uses, usd_fee, tuple_unpriced
 
 
 def summary_from_exception_usage(
@@ -610,7 +761,8 @@ class RequestCostScope:
     def mark_served(self) -> None:
         """
         Marks the most recent successful attempt as the one the request
-        returned. Classifier calls are never served.
+        returned, with the earlier calls of the same resumed turn. Classifier
+        calls are never served.
         """
         # Loop backward for the last answer that could have been returned.
         for int_index in range(len(self._items) - 1, -1, -1):
@@ -619,28 +771,44 @@ class RequestCostScope:
                 item.outcome == LINE_ITEM_OUTCOME_OK
                 and item.role != LINE_ITEM_ROLE_CLASSIFIER
             ):
-                if not item.served:
-                    self._items[int_index] = item.model_copy(update={"served": True})
-                # Early return after marking the served call.
+                self._set_served(int_index, True)
+                # Early return after marking the served answer.
                 return None
         # Normal return: no successful attempt to mark.
         return None
 
     def discard_last_served(self) -> None:
         """
-        Clears the served mark on the most recent served item: the answer
-        was marked when the provider call returned, and the library then
+        Clears the served mark on the most recent served answer: it was
+        marked when the provider call returned, and the library then
         rejected it (a failed response-model validation), so it is wasted.
         """
         # Loop backward for the item most recently marked served.
         for int_index in range(len(self._items) - 1, -1, -1):
             if self._items[int_index].served:
-                self._items[int_index] = self._items[int_index].model_copy(
-                    update={"served": False}
-                )
+                self._set_served(int_index, False)
                 # Early return after clearing the mark.
                 return None
         # Normal return: nothing was marked.
+        return None
+
+    def _set_served(self, int_index: int, bool_served: bool) -> None:
+        """
+        Sets the served mark on one item and on the other successful calls
+        of its resumed turn, which are parts of the same answer.
+        """
+        str_turn_id: str | None = self._items[int_index].turn_id
+        # Loop over the items for the one named and its turn's other calls.
+        for int_other, item in enumerate(self._items):
+            bool_same_answer: bool = int_other == int_index or (
+                str_turn_id is not None
+                and item.turn_id == str_turn_id
+                and item.outcome == LINE_ITEM_OUTCOME_OK
+                and item.role != LINE_ITEM_ROLE_CLASSIFIER
+            )
+            if bool_same_answer and item.served != bool_served:
+                self._items[int_other] = item.model_copy(update={"served": bool_served})
+        # Normal return after setting the marks.
         return None
 
     def classifier_cost(self) -> Decimal | None:
@@ -698,9 +866,7 @@ class RequestCostScope:
             failed_calls=sum(
                 1 for item in self._items if item.outcome == LINE_ITEM_OUTCOME_ERROR
             ),
-            unpriced_calls=sum(
-                1 for item in self._items if item.billed and item.usd_cost is None
-            ),
+            unpriced_calls=sum(1 for item in self._items if item.unpriced),
             calls=list(self._items),
         )
 

@@ -267,6 +267,18 @@ def _has_media(dict_args: dict[str, Any]) -> bool:
     return False
 
 
+def _has_builtin_tools(dict_args: dict[str, Any]) -> bool:
+    """
+    True when the call offers a built-in tool (web search, ...). Its answer
+    depends on what the tool reads at that moment, so it is never cached.
+    """
+    if dict_args.get("builtin_tools"):
+        # Early return: a conversation call offers them.
+        return True
+    # Normal return with whether the prompt's parameters offer them.
+    return bool(getattr(dict_args.get("other_params"), "builtin_tools", None))
+
+
 def _client_identity(client: Any) -> dict[str, Any]:
     """The parts of the client that change the answer to the same request."""
     thinking: Any = getattr(client, "_thinking_level", None)
@@ -678,8 +690,13 @@ def plan_for(
         # Early return: this operation is off.
         return None
     str_mode: str = _resolve_mode(dict_args)
-    if str_mode == CACHE_MODE_OFF or _has_media(dict_args):
-        # Early return: this call opts out, or carries media.
+    if (
+        str_mode == CACHE_MODE_OFF
+        or _has_media(dict_args)
+        or _has_builtin_tools(dict_args)
+    ):
+        # Early return: this call opts out, carries media, or offers a
+        # built-in tool.
         return None
     try:
         str_key: str = build_cache_key(client, str_operation, str_method, dict_args)

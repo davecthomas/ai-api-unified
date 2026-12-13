@@ -74,6 +74,14 @@ from ..ai_base import (
     normalize_retry_policy,
     resolve_retry_policy,
 )
+from ..builtin_tools import (
+    AIBuiltinTool,
+    AIBuiltinToolReport,
+    builtin_tools_for_call,
+    uses_metadata,
+)
+from .ai_google_gemini_tools import AIToolAdapterGoogleGemini
+from .ai_tool_adapter import AIToolRequest
 from ..thinking import (
     THINKING_TEXT_REQUESTED,
     AIThinkingLevel,
@@ -422,10 +430,34 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         # Normal return with the catalog names.
         return set(list_names)
 
+    # generateContent's tool shapes and its catalog of built-in tools.
+    TOOL_ADAPTER: ClassVar[type[AIToolAdapterGoogleGemini]] = AIToolAdapterGoogleGemini
+
+    def _checked_builtin_tools(
+        self, builtin_tools: Any, list_tools: list[AITool]
+    ) -> tuple[AIBuiltinTool, ...]:
+        """
+        Validates a call's built-in tools, and that Gemini can run them
+        together; a fallback chain skips this model when it cannot.
+        """
+        tuple_tools: tuple[AIBuiltinTool, ...] = super()._checked_builtin_tools(
+            builtin_tools, list_tools
+        )
+        AIToolAdapterGoogleGemini.check_tools(
+            tuple_tools, f"{type(self).__name__} model '{self.model_name}'"
+        )
+        # Normal return with the validated tools.
+        return tuple_tools
+
     @property
     def capabilities(self) -> AICompletionsCapabilitiesGoogle:
-        """Return model capabilities for the current model."""
-        return AICompletionsCapabilitiesGoogle.for_model(self.completions_model)
+        """
+        Return model capabilities for the current model, less the built-in
+        tools models.json denies.
+        """
+        return AICompletionsCapabilitiesGoogle.for_model(
+            self.completions_model
+        ).model_copy(update=self._builtin_tool_capabilities())
 
     @property
     def max_context_tokens(self) -> int:
@@ -1415,6 +1447,13 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             bool_has_tool_calls=bool(list_tool_calls),
         )
         str_text: str = "".join(list_text_parts)
+        report: AIBuiltinToolReport = AIToolAdapterGoogleGemini.report(
+            candidates[0] if candidates else None,
+            str_model=self.completions_model,
+            offered_kinds=AIToolAdapterGoogleGemini.offered_kinds(
+                builtin_tools_for_call()
+            ),
+        )
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
@@ -1423,6 +1462,9 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             finish_reason=finish_reason,
             raw_content=list_raw_parts,
             usage=self._usage_from_gemini(response),
+            builtin_tool_uses=report.uses,
+            sources=report.sources,
+            builtin_tool_calls=report.calls,
         )
 
     _FROZENSET_CONFIG_KEYS: ClassVar[frozenset[str] | None] = None
@@ -1577,20 +1619,18 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         dict_config_kwargs: dict[str, Any] = {"system_instruction": system_prompt}
         if max_response_tokens is not None:
             dict_config_kwargs["max_output_tokens"] = max_response_tokens
-        if tools:
-            list_declarations: list[Any] = []
-            # Loop over tool definitions so each maps to a function declaration.
-            for ai_tool in tools:
-                list_declarations.append(
-                    genai.types.FunctionDeclaration(
-                        name=ai_tool.name,
-                        description=ai_tool.description,
-                        parameters_json_schema=ai_tool.input_schema,
-                    )
-                )
-            dict_config_kwargs["tools"] = [
-                genai.types.Tool(function_declarations=list_declarations)
-            ]
+        tool_request: AIToolRequest = AIToolAdapterGoogleGemini.builtin_request(
+            builtin_tools_for_call(), self.completions_model
+        )
+        list_provider_tools: list[Any] = [
+            *AIToolAdapterGoogleGemini.caller_tools(tools),
+            *tool_request.tools,
+        ]
+        if list_provider_tools:
+            dict_config_kwargs["tools"] = list_provider_tools
+        # What the built-in tools need beside their definitions (a location
+        # for Maps, in tool_config).
+        dict_config_kwargs.update(tool_request.request_fields)
         if tool_choice is not None:
             dict_config_kwargs["tool_config"] = genai.types.ToolConfig(
                 function_calling_config=genai.types.FunctionCallingConfig(
@@ -1634,7 +1674,10 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             provider_reasoning_tokens=turn_result.usage.reasoning_tokens,
             provider_cached_input_tokens=turn_result.usage.cached_input_tokens,
             provider_total_tokens=turn_result.usage.total_tokens,
-            dict_metadata={"tool_call_count": len(turn_result.tool_calls)},
+            dict_metadata={
+                "tool_call_count": len(turn_result.tool_calls),
+                **uses_metadata(turn_result.builtin_tool_uses),
+            },
         )
 
     def _build_conversation_observability_metadata(

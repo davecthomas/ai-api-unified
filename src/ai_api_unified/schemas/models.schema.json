@@ -197,6 +197,28 @@
       "title": "AIAzureSpeechProviderSettings",
       "type": "object"
     },
+    "AIBuiltinToolPolicy": {
+      "additionalProperties": false,
+      "description": "Which built-in tools completions calls may offer: the\n`completions.builtin_tools` section of models.json.\n\nEntries are `engine:kind` globs (`claude:web_search`,\n`openai-responses:code_*`, `bedrock:*`). An entry with no colon is an\nengine, meaning all its tools (`bedrock`), or a kind on every engine\n(`web_search` means `*:web_search`, and `*` every tool). Deny wins over allow, and an empty allow list allows every\ntool, as for the model lists. `\"deny\": [\"*\"]` allows none.\n\nThe engines are claude, openai-responses, google-gemini, and bedrock.\nA native tool is matched by its provider name.\n\nAttributes:\n    allow: Tools calls may offer; empty means all.\n    deny: Tools calls may never offer; wins over allow.",
+      "properties": {
+        "allow": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allow",
+          "type": "array"
+        },
+        "deny": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Deny",
+          "type": "array"
+        }
+      },
+      "title": "AIBuiltinToolPolicy",
+      "type": "object"
+    },
     "AIClassifierSelection": {
       "description": "The `classifier` section; also the router's classifier.",
       "properties": {
@@ -400,13 +422,24 @@
             }
           ],
           "default": null
+        },
+        "builtin_tools": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AIBuiltinToolPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "AICompletionsSelection",
       "type": "object"
     },
     "AIConfigRequirements": {
-      "description": "What every completions route must offer, checked at build.\n\nAttributes:\n    capabilities: Capability names each route's primary must support,\n        without the `supports_` prefix (structured_output, tool_use,\n        streaming, async, batch, token_counting, ...).\n    second_provider: True requires each route to hold a model on a\n        provider other than its primary's.\n    mode: \"warn\" logs an unmet requirement; \"strict\" raises.",
+      "description": "What every completions route must offer, checked at build.\n\nAttributes:\n    capabilities: Capability names each route's primary must support,\n        without the `supports_` prefix (structured_output, tool_use,\n        streaming, async, batch, token_counting, ...), or\n        `builtin_tool:<kind>` for a built-in tool.\n    second_provider: True requires each route to hold a model on a\n        provider other than its primary's.\n    mode: \"warn\" logs an unmet requirement; \"strict\" raises.",
       "properties": {
         "capabilities": {
           "items": {
@@ -415,11 +448,25 @@
               "async",
               "batch",
               "data_residency_constraint",
+              "native_builtin_tools",
               "prompt_cache_hint",
               "streaming",
               "structured_output",
               "token_counting",
-              "tool_use"
+              "tool_use",
+              "builtin_tool:advisor",
+              "builtin_tool:apply_patch",
+              "builtin_tool:code_execution",
+              "builtin_tool:file_search",
+              "builtin_tool:image_generation",
+              "builtin_tool:maps",
+              "builtin_tool:mcp",
+              "builtin_tool:memory",
+              "builtin_tool:shell",
+              "builtin_tool:text_editor",
+              "builtin_tool:tool_search",
+              "builtin_tool:web_fetch",
+              "builtin_tool:web_search"
             ]
           },
           "title": "Capabilities",

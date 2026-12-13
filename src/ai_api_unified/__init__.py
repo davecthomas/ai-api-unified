@@ -19,6 +19,17 @@ except PackageNotFoundError:
     from .__version__ import __version__
 
 from .conversation_media import media_part
+from .builtin_tools import (
+    AIBuiltinTool,
+    AIBuiltinToolCall,
+    AIBuiltinToolFile,
+    AIBuiltinToolKind,
+    AIBuiltinToolOptionSpec,
+    AIBuiltinToolPolicy,
+    AIBuiltinToolRunsOn,
+    AIBuiltinToolSpec,
+    AISource,
+)
 from .ai_base import (
     AI_TOOL_CHOICE_ANY,
     AIBase,
@@ -48,6 +59,8 @@ from .ai_base import (
     AIPromptCacheHint,
     AIPromptCacheRetention,
     AIPromptResult,
+    AIAsyncPromptStream,
+    AIPromptStream,
     AIProviderOrgInfoBase,
     AIProviderOrgInfoCapability,
     AIStructuredOutputResult,
@@ -105,11 +118,14 @@ from .thinking import (
 from .middleware.cache_store import CacheStore, InMemoryCacheStore, set_cache_store
 from .middleware.middleware_config import ResponseCacheSettingsModel
 from .ai_provider_exceptions import (
+    AiBuiltinToolDeniedError,
     AiGuardrailBlockedError,
     AiModelDeniedError,
     AiModelUnreachableError,
     AiModelRequiredError,
     AiProviderConfigurationValueError,
+    AiProviderRefusalError,
+    AiProviderTurnPausedError,
 )
 from .middleware.guardrails import reset_guardrails, set_guardrail_classifier
 from .middleware.middleware_config import GuardrailsSettingsModel
@@ -195,6 +211,14 @@ __all__: list[str] = [
     "AICompletionsPromptParamsBase",
     "AIEmbeddingsCapabilitiesBase",
     "AIEmbeddingsMultimodalParams",
+    "AIBuiltinTool",
+    "AIBuiltinToolCall",
+    "AIBuiltinToolFile",
+    "AIBuiltinToolKind",
+    "AIBuiltinToolOptionSpec",
+    "AIBuiltinToolPolicy",
+    "AIBuiltinToolRunsOn",
+    "AIBuiltinToolSpec",
     "AIFinishReason",
     "AIIncludedMediaParamsBase",
     "AIPromptCacheHint",
@@ -202,11 +226,16 @@ __all__: list[str] = [
     "AIProviderOrgInfoBase",
     "AIProviderOrgInfoCapability",
     "AIPromptResult",
+    "AIPromptStream",
+    "AIAsyncPromptStream",
+    "AiBuiltinToolDeniedError",
     "AiGuardrailBlockedError",
     "AiModelDeniedError",
     "AiModelUnreachableError",
     "AiModelRequiredError",
     "AiProviderConfigurationValueError",
+    "AiProviderRefusalError",
+    "AiProviderTurnPausedError",
     "CacheStore",
     "GuardrailsSettingsModel",
     "reset_guardrails",
@@ -228,6 +257,7 @@ __all__: list[str] = [
     "AITokenUsage",
     "AI_TOOL_CHOICE_ANY",
     "media_part",
+    "AISource",
     "AITool",
     "AIToolCall",
     "AIConversationStreamEvent",

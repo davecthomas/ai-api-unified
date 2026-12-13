@@ -4,6 +4,82 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.15.0
+
+### Added
+
+- Built-in tools: a model can use the tools its provider defines. Pass
+  `builtin_tools=[...]` to `send_conversation`, `asend_conversation`,
+  `send_conversation_streaming`, or `asend_conversation_streaming`, or set
+  `AICompletionsPromptParamsBase(builtin_tools=[...])` on a one-shot prompt.
+  The kinds the provider runs are `web_search`, `web_fetch`,
+  `code_execution`, `file_search`, `image_generation`, `maps`, `mcp`,
+  `tool_search`, and `advisor`. The kinds your code runs are `shell`,
+  `text_editor`, `apply_patch`, and `memory`.
+- `AIBuiltinTool.native_tool(...)` offers any other provider tool by its
+  provider name.
+- `completions.builtin_tools` in `models.json` holds an allow list and a deny
+  list of `engine:kind` patterns. Deny wins, and with no list every tool is
+  allowed. A denied tool is left out of `capabilities`, and a call that offers
+  it raises `AiBuiltinToolDeniedError`. The top-level model lists cover the
+  model an `advisor` runs.
+- `completions.require.capabilities` accepts `builtin_tool:<kind>`.
+- `capabilities.builtin_tools` lists the kinds a model has.
+  `capabilities.builtin_tool_specs` describes each one: who runs it, its
+  options, and whether it can share a turn with your own tools.
+  `capabilities.supports_native_builtin_tools` says whether the engine takes a
+  provider tool by name. The `claude`, `openai-responses`, `google-gemini`,
+  and `bedrock` engines have built-in tools.
+- `AITurnResult` and `AIPromptResult` report `builtin_tool_uses` (how many
+  times each kind ran), `sources` (the pages the answer cites, as
+  `AISource`), and `builtin_tool_calls` (each use with its input, output, and
+  files).
+- `send_prompt_streaming` returns an `AIPromptStream`, and
+  `asend_prompt_streaming` an `AIAsyncPromptStream`. Both still yield the text
+  pieces, and both report the same three fields once the stream has ended.
+- `AIToolCall.builtin_tool` names the kind when the model asks your code to
+  run a built-in tool.
+- `AITool.defer_loading` keeps a tool out of the model's context until
+  `tool_search` finds it.
+- `AIRequestCostLineItem` reports `builtin_tool_uses`, `builtin_tool_usd`,
+  `builtin_tool_unpriced`, and `turn_id`. The provider's fee for each use is
+  part of `usd_cost` and `total_usd`. `AIRequestCostReport` sums the uses and
+  the fees. The `ai_api_call_cost` event and the `calls` of the
+  `ai_api_request_cost` event carry the same four fields.
+- `AIFinishReason.PAUSED` (`"paused"`), for a Claude turn that is still
+  paused after the library's 5 resumes.
+- `AITurnResult.container_id`, the sandbox a Claude turn ran code in. The next
+  call of an unfinished turn continues in it.
+- `AiProviderRefusalError` and `AiProviderTurnPausedError`, both
+  `RuntimeError`s, for a prompt that has no answer to return.
+
+### Changed
+
+- Claude's `pause_turn` stop reason reported `finish_reason` `"complete"`.
+  The `claude` engine now resumes a paused turn, up to 5 times, and returns
+  the whole turn. A turn it cannot finish reports `"paused"`. The resumed
+  calls share one cost report.
+- A request Claude declines raises `AiProviderRefusalError` on the prompt and
+  structured paths, which raised a plain `RuntimeError`.
+- The response cache never stores or serves a call that offers a built-in
+  tool.
+- The `prompt_injection` guardrail checks the output of the built-in tools your
+  code runs on the `openai-responses` engine, as it checks other tool results.
+- A fallback chain skips a candidate that cannot serve the call's built-in
+  tools with the options set.
+- `unpriced_calls` also counts a call that ran a built-in tool with no price
+  on record.
+- `strict_schema_prompt` raises `AiProviderCapabilityUnsupportedError` when
+  its parameters offer a built-in tool.
+- `provider_options` drops `mcp_servers`, which adds a provider's tools outside
+  `builtin_tools`.
+
+### Fixed
+
+- A streamed call that the caller stops reading records its cost in the
+  request's cost report. The report was built before the call ended, so the
+  cost was missing.
+
 ## 4.14.1
 
 ### Fixed

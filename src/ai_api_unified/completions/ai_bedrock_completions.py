@@ -27,6 +27,13 @@ from ..thinking import (
     nova_thinking_capabilities,
     nova_thinking_request_fields,
 )
+from .ai_bedrock_tools import SERVER_TOOL_USE_TYPE, AIToolAdapterBedrock
+from .ai_tool_adapter import AIToolRequest
+from ..builtin_tools import (
+    AIBuiltinToolReport,
+    builtin_tools_for_call,
+    uses_metadata,
+)
 from ..conversation_media import (
     MEDIA_KIND_IMAGE,
     MEDIA_KIND_PDF,
@@ -205,6 +212,11 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
             "amazon.ergo",
         )
     )
+    # Models with Amazon's web search system tool (nova_grounding): Nova 2,
+    # through a US cross-region inference profile. Nova 1 rejects the tool
+    # (verified live on 2026-12-13), and AWS runs it in US regions only.
+    TUPLE_WEB_GROUNDING_MODEL_MARKERS: ClassVar[tuple[str, ...]] = ("nova-2",)
+    STR_US_INFERENCE_PROFILE_PREFIX: ClassVar[str] = "us."
     # Training-data cutoffs the Bedrock model cards state.
     DICT_KNOWLEDGE_CUTOFF_MODEL_MARKERS: ClassVar[dict[str, date]] = {
         "amazon.ergo": date(2026, 5, 1),
@@ -265,6 +277,12 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
             supports_async=True,
             supports_token_counting=not bool_open_weight,
             supports_tool_use=bool_supports_tool_use,
+            # Converse's system tools; see ai_bedrock_tools.py. A native
+            # tool needs a model that takes tools at all.
+            **{
+                **AIToolAdapterBedrock.capability_fields(normalized_name),
+                "supports_native_builtin_tools": bool_supports_tool_use,
+            },
             supports_structured_output=bool_supports_structured_output,
             # AWS documents implicit caching for Nova, Ergo, and the Claude models
             # that support prompt caching, which is the same set that accepts
@@ -413,13 +431,27 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             "zai.glm-4.7-flash",
         ]
 
+    # Converse's tool shapes and its catalog of built-in tools.
+    TOOL_ADAPTER: ClassVar[type[AIToolAdapterBedrock]] = AIToolAdapterBedrock
+
     @property
     def capabilities(self) -> AICompletionsCapabilitiesBedrock:
-        """Return model capabilities for the current Bedrock model."""
-        return AICompletionsCapabilitiesBedrock.for_model(
-            self.completions_model,
-            context_window_length=self.max_context_tokens,
+        """
+        Return model capabilities for the current Bedrock model, less the
+        built-in tools models.json denies.
+        """
+        capabilities: AICompletionsCapabilitiesBedrock = (
+            AICompletionsCapabilitiesBedrock.for_model(
+                self.completions_model,
+                context_window_length=self.max_context_tokens,
+            )
         )
+        dict_builtin: dict[str, Any] = self._builtin_tool_capabilities()
+        dict_builtin["supports_native_builtin_tools"] = (
+            capabilities.supports_native_builtin_tools
+        )
+        # Normal return with the policy applied.
+        return capabilities.model_copy(update=dict_builtin)
 
     @staticmethod
     def _join_converse_text(list_content: list[dict[str, Any]] | None) -> str | None:
@@ -534,6 +566,13 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
     DICT_DEFAULT_MAX_TOKENS_FLOOR_MODEL_MARKERS: ClassVar[dict[str, int]] = {
         "amazon.ergo": 8192,
     }
+
+    # maxTokens for a turn with a Converse system tool and no caller cap.
+    # Nova 2 reasons before and after the tool runs, within the same limit;
+    # the engine's 1024 often ended the turn before any answer. Most web
+    # searches measured live finished within this; about one in six reasoned
+    # for longer (up to 7213 tokens), and needs a cap from the caller.
+    SYSTEM_TOOL_DEFAULT_MAX_TOKENS: ClassVar[int] = 4096
 
     def _default_max_tokens(self, int_engine_default: int) -> int:
         """The maxTokens for a call with no caller cap on this model."""
@@ -1881,21 +1920,21 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
     def _build_converse_tool_config(
         tools: list[AITool],
         tool_choice: str | None,
+        list_builtin_tools: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """
         Maps provider-neutral tools onto the Converse toolConfig shape.
+
+        Args:
+            tools: The caller's own tools.
+            tool_choice: The forced tool choice, or None.
+            list_builtin_tools: The call's built-in tools as Converse
+                system tool entries, from the tool adapter.
         """
-        list_provider_tools: list[dict[str, Any]] = []
-        # Loop over tool definitions so each maps to a Converse toolSpec.
-        for ai_tool in tools:
-            dict_tool_spec: dict[str, Any] = {
-                "name": ai_tool.name,
-                "description": ai_tool.description,
-                "inputSchema": {"json": ai_tool.input_schema},
-            }
-            if ai_tool.strict:
-                dict_tool_spec["strict"] = True
-            list_provider_tools.append({"toolSpec": dict_tool_spec})
+        list_provider_tools: list[dict[str, Any]] = [
+            *AIToolAdapterBedrock.caller_tools(tools),
+            *(list_builtin_tools or []),
+        ]
         dict_tool_config: dict[str, Any] = {"tools": list_provider_tools}
         if tool_choice == AI_TOOL_CHOICE_ANY:
             dict_tool_config["toolChoice"] = {"any": {}}
@@ -2042,6 +2081,11 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         list_text_parts: list[str] = []
         list_thinking_parts: list[str] = []
         list_tool_calls: list[AIToolCall] = []
+        # A tool call for a built-in tool the caller runs is marked with its
+        # kind, when the call offered that kind.
+        set_offered_kinds: frozenset[str] = AIToolAdapterBedrock.offered_kinds(
+            builtin_tools_for_call()
+        )
         # Loop over content blocks so text and tool calls align with replay.
         for dict_block in list_content:
             if "text" in dict_block:
@@ -2062,11 +2106,24 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                     list_thinking_parts.append(str_reasoning)
             elif "toolUse" in dict_block:
                 dict_tool_use: dict[str, Any] = dict_block.get("toolUse") or {}
+                if dict_tool_use.get("type") == SERVER_TOOL_USE_TYPE:
+                    # A system tool AWS ran (web search); its result is the
+                    # next block, and the caller has nothing to run.
+                    continue
+                str_tool_name: str = str(dict_tool_use.get("name") or "")
+                str_builtin_kind: str | None = (
+                    AIToolAdapterBedrock.builtin_kind_of_call(str_tool_name)
+                )
                 list_tool_calls.append(
                     AIToolCall(
                         id=str(dict_tool_use.get("toolUseId") or ""),
-                        name=str(dict_tool_use.get("name") or ""),
+                        name=str_tool_name,
                         input=dict(dict_tool_use.get("input") or {}),
+                        builtin_tool=(
+                            str_builtin_kind
+                            if str_builtin_kind in set_offered_kinds
+                            else None
+                        ),
                     )
                 )
         str_stop_reason: str = str(dict_response.get("stopReason", "") or "").lower()
@@ -2075,6 +2132,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             self.DICT_FINISH_REASON_MAP,
         )
         str_text: str = "".join(list_text_parts)
+        report: AIBuiltinToolReport = AIToolAdapterBedrock.report(list_content)
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
@@ -2083,6 +2141,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             finish_reason=finish_reason,
             raw_content=list_content,
             usage=self._usage_from_converse(dict_response),
+            builtin_tool_uses=report.uses,
+            sources=report.sources,
+            builtin_tool_calls=report.calls,
         )
 
     def _observed_converse_turn_result(
@@ -2103,7 +2164,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             provider_cached_input_tokens=turn_result.usage.cached_input_tokens,
             **self._cache_write_kwargs(dict_response),
             provider_total_tokens=turn_result.usage.total_tokens,
-            dict_metadata={"tool_call_count": len(turn_result.tool_calls)},
+            dict_metadata={
+                "tool_call_count": len(turn_result.tool_calls),
+                **uses_metadata(turn_result.builtin_tool_uses),
+            },
         )
 
     def _build_conversation_observability_metadata(
@@ -2170,9 +2234,16 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 "maxTokens": max_response_tokens or self._default_max_tokens(1024)
             },
         }
-        if tools:
+        tool_request: AIToolRequest = AIToolAdapterBedrock.builtin_request(
+            builtin_tools_for_call(), self.completions_model
+        )
+        if tool_request.tools and not max_response_tokens:
+            dict_request_kwargs["inferenceConfig"]["maxTokens"] = (
+                self._default_max_tokens(self.SYSTEM_TOOL_DEFAULT_MAX_TOKENS)
+            )
+        if tools or tool_request.tools:
             dict_request_kwargs["toolConfig"] = self._build_converse_tool_config(
-                tools, tool_choice
+                tools, tool_choice, tool_request.tools
             )
         dict_request_kwargs.update(
             self._thinking_converse_kwargs(
@@ -2182,6 +2253,11 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             )
         )
         dict_request_kwargs.update(dict_merge_options)
+        # After the thinking fields and the caller's options, which share
+        # additionalModelRequestFields with Claude's built-in tools.
+        AIToolAdapterBedrock.apply_request_fields(
+            dict_request_kwargs, tool_request, messages
+        )
         self._apply_converse_call_options(dict_request_kwargs)
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = (
             self._build_conversation_observability_metadata(

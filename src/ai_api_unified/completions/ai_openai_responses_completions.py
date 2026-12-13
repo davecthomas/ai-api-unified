@@ -22,6 +22,13 @@ from typing import Any, ClassVar, Type
 
 from pydantic import ValidationError
 
+from .ai_openai_responses_tools import AIToolAdapterOpenAIResponses
+from .ai_tool_adapter import AIToolRequest
+from ..builtin_tools import (
+    AIBuiltinToolReport,
+    builtin_tools_for_call,
+    uses_metadata,
+)
 from ..thinking import DICT_OPENAI_EFFORT, THINKING_TEXT_REQUESTED, AIThinkingLevel
 from ..ai_base import (
     AI_TOOL_CHOICE_ANY,
@@ -57,13 +64,34 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
     `client.responses`.
     """
 
+    # The Responses API's tool shapes and its catalog of built-in tools.
+    TOOL_ADAPTER: ClassVar[type[AIToolAdapterOpenAIResponses]] = (
+        AIToolAdapterOpenAIResponses
+    )
+
+    def _targets_openai_api(self) -> bool:
+        """True when requests go to OpenAI's own API, not another host."""
+        # Normal return with whether the host is OpenAI's.
+        return self.TOOL_ADAPTER.runs_on_host(str(self.base_url or ""))
+
     @property
     def capabilities(self) -> AICompletionsCapabilitiesBase:
         """Return text-only capabilities for the Responses engine."""
         # This engine handles text input only; restrict the inherited model
-        # capabilities so callers do not assume media support here.
+        # capabilities so callers do not assume media support here. The
+        # built-in tools are the Responses API's own, on OpenAI's API only,
+        # less the ones models.json denies.
+        dict_builtin: dict[str, Any] = (
+            self._builtin_tool_capabilities()
+            if self._targets_openai_api()
+            else {
+                "builtin_tools": (),
+                "builtin_tool_specs": {},
+                "supports_native_builtin_tools": False,
+            }
+        )
         return self._capabilities.model_copy(
-            update={"supported_data_types": [SupportedDataType.TEXT]}
+            update={"supported_data_types": [SupportedDataType.TEXT], **dict_builtin}
         )
 
     @staticmethod
@@ -423,20 +451,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         """
         Maps provider-neutral AITool definitions onto Responses function tools.
         """
-        list_provider_tools: list[dict[str, Any]] = []
-        # Loop over tool definitions so each maps to the Responses tool shape.
-        for ai_tool in list_tools:
-            dict_tool: dict[str, Any] = {
-                "type": "function",
-                "name": ai_tool.name,
-                "description": ai_tool.description,
-                "parameters": ai_tool.input_schema,
-            }
-            if ai_tool.strict:
-                dict_tool["strict"] = True
-            list_provider_tools.append(dict_tool)
         # Normal return with the Responses-shaped tool list.
-        return list_provider_tools
+        return AIToolAdapterOpenAIResponses.caller_tools(list_tools)
 
     @staticmethod
     def _serialize_responses_output_item(item: Any) -> dict[str, Any]:
@@ -555,11 +571,20 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                     str_part: Any = getattr(reasoning_part, "text", None)
                     if isinstance(str_part, str) and str_part:
                         list_thinking_parts.append(str_part)
+        list_output_items: list[Any] = list(getattr(response, "output", None) or [])
+        # Built-in tools the caller runs arrive as typed items, not function
+        # calls; the adapter turns each into a tool call.
+        list_tool_calls.extend(
+            AIToolAdapterOpenAIResponses.typed_tool_calls(list_output_items)
+        )
         str_text: str = str(getattr(response, "output_text", "") or "")
         finish_reason: AIFinishReason = self._responses_finish_reason(
             response,
             bool_has_tool_calls=bool(list_tool_calls),
             bool_has_refusal=bool_has_refusal,
+        )
+        report: AIBuiltinToolReport = AIToolAdapterOpenAIResponses.report(
+            list_output_items
         )
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
@@ -569,6 +594,9 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             finish_reason=finish_reason,
             raw_content=list_raw_items,
             usage=self._usage_from_responses(response),
+            builtin_tool_uses=report.uses,
+            sources=report.sources,
+            builtin_tool_calls=report.calls,
         )
 
     def _observed_responses_turn_result(
@@ -588,7 +616,10 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             provider_reasoning_tokens=turn_result.usage.reasoning_tokens,
             provider_cached_input_tokens=turn_result.usage.cached_input_tokens,
             provider_total_tokens=turn_result.usage.total_tokens,
-            dict_metadata={"tool_call_count": len(turn_result.tool_calls)},
+            dict_metadata={
+                "tool_call_count": len(turn_result.tool_calls),
+                **uses_metadata(turn_result.builtin_tool_uses),
+            },
         )
 
     def _thinking_request_kwargs(
@@ -633,8 +664,19 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         }
         if max_response_tokens is not None:
             dict_request_kwargs["max_output_tokens"] = max_response_tokens
-        if tools:
-            dict_request_kwargs["tools"] = self._build_responses_provider_tools(tools)
+        tool_request: AIToolRequest = AIToolAdapterOpenAIResponses.builtin_request(
+            builtin_tools_for_call(), self.completions_model
+        )
+        list_provider_tools: list[dict[str, Any]] = [
+            *self._build_responses_provider_tools(tools),
+            *tool_request.tools,
+        ]
+        if list_provider_tools:
+            dict_request_kwargs["tools"] = list_provider_tools
+        # What the built-in tools need beside their definitions: one limit
+        # on their uses, which the API takes for the whole response, and the
+        # outputs the API leaves out unless asked.
+        dict_request_kwargs.update(tool_request.request_fields)
         if tool_choice == AI_TOOL_CHOICE_ANY:
             dict_request_kwargs["tool_choice"] = "required"
         elif tool_choice is not None:
@@ -645,6 +687,15 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         dict_request_kwargs.update(self._thinking_request_kwargs())
         # provider_options merge last so callers can extend the raw request.
         dict_request_kwargs.update(dict_merge_options)
+        AIToolAdapterOpenAIResponses.keep_use_limit(dict_request_kwargs, tool_request)
+        list_include: list[Any] = list(tool_request.request_fields.get("include") or [])
+        if list_include:
+            # A caller's own `include` adds to what the tools ask for.
+            dict_request_kwargs["include"] = list(
+                dict.fromkeys(
+                    [*list_include, *(dict_merge_options.get("include") or [])]
+                )
+            )
         self._apply_reasoning_summary(dict_request_kwargs)
         apply_openai_temperature(self, dict_request_kwargs)
         # Normal return with the Responses-shaped conversation request.
@@ -872,7 +923,16 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
 
         The Responses wire format has no error flag on function outputs, so
         failures are encoded inside the JSON payload under an "error" key.
+        A built-in tool the caller ran takes its own typed item instead.
         """
+        dict_typed: dict[str, Any] | None = (
+            AIToolAdapterOpenAIResponses.tool_result_message(
+                tool_call_id=tool_call_id, result=result, is_error=is_error
+            )
+        )
+        if dict_typed is not None:
+            # Early return with the built-in tool's own result item.
+            return dict_typed
         dict_payload: dict[str, Any] = {"error": result} if is_error else result
         # Normal return with the Responses-shaped tool-result entry.
         return {

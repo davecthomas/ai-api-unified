@@ -8,6 +8,7 @@ from ..ai_base import (
     AICompletionsPromptParamsBase,
     SupportedDataType,
 )
+from .ai_google_gemini_tools import AIToolAdapterGoogleGemini
 from ..pricing.pricing_registry import PROVIDER_GOOGLE, get_model_pricing
 from ..thinking import gemini_thinking_capabilities
 
@@ -103,6 +104,8 @@ class AICompletionsCapabilitiesGoogle(AICompletionsCapabilitiesBase):
 
         capabilities["pricing"] = get_model_pricing(PROVIDER_GOOGLE, model_name)
         capabilities["thinking"] = gemini_thinking_capabilities(model_name)
+        # The built-in tools of generateContent; see ai_google_gemini_tools.py.
+        capabilities.update(AIToolAdapterGoogleGemini.capability_fields(model_name))
         return cls(**capabilities)
 
 

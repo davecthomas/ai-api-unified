@@ -289,6 +289,67 @@ class AiProviderCapabilityUnsupportedError(AiProviderError):
     """
 
 
+class AiBuiltinToolDeniedError(AiProviderError):
+    """
+    The models.json built-in tool policy (`completions.builtin_tools`)
+    refuses a built-in tool the call offers.
+
+    Not an AiProviderRequestError: a denied tool is a policy decision, so a
+    fallback chain or router never moves the call to another model for it.
+
+    Attributes:
+        engine: The engine token of the client that refused.
+        kind: The built-in tool's kind name, for example "code_execution".
+        reason: The policy's reason, naming the deny pattern or saying the
+            kind is not on the allow list.
+    """
+
+    def __init__(self, message: str, *, engine: str, kind: str, reason: str) -> None:
+        super().__init__(message)
+        self.engine: str = engine
+        self.kind: str = kind
+        self.reason: str = reason
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The keyword-only fields are not in args, so pickling needs its own
+        # rebuild. The state keeps what was attached later.
+        # Normal return with the rebuild recipe and the instance state.
+        return (
+            _rebuild_builtin_tool_denied_error,
+            (str(self), self.engine, self.kind, self.reason),
+            self.__dict__.copy(),
+        )
+
+
+def _rebuild_builtin_tool_denied_error(
+    message: str, engine: str, kind: str, reason: str
+) -> AiBuiltinToolDeniedError:
+    """Unpickles an AiBuiltinToolDeniedError."""
+    # Normal return with the rebuilt error.
+    return AiBuiltinToolDeniedError(message, engine=engine, kind=kind, reason=reason)
+
+
+class AiProviderRefusalError(AiProviderRuntimeError):
+    """
+    The provider declined the request (a safety refusal), so a call that
+    returns only text has no answer to return.
+
+    A RuntimeError, the type the engines raised for it before, so existing
+    handlers keep working. Not an AiProviderRequestError: a fallback chain
+    does not move a refused request to another model.
+    """
+
+
+class AiProviderTurnPausedError(AiProviderRuntimeError):
+    """
+    A one-shot prompt that offers built-in tools was still paused by the
+    provider after the library's resumes, so it has no answer yet.
+
+    send_conversation returns such a turn with finish_reason "paused"
+    instead, and the caller can send it again to continue.
+    """
+
+
 class AiGuardrailBlockedError(AiProviderRuntimeError):
     """
     Raised when a guardrail check blocks a request or an answer.

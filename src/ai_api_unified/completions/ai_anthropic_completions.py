@@ -21,7 +21,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import urllib.parse
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any, ClassVar, Type
@@ -57,6 +56,13 @@ from ..ai_base import (
     RETRY_POLICY_NONE,
     SupportedDataType,
 )
+from ..builtin_tools import (
+    AIBuiltinToolReport,
+    builtin_tools_for_call,
+    uses_metadata,
+)
+from .ai_anthropic_tools import AIToolAdapterAnthropic
+from .ai_tool_adapter import AIToolRequest
 from ..thinking import (
     CLAUDE_CLASS_ALWAYS_ON,
     THINKING_REASON_FORCED_TOOL_CHOICE,
@@ -69,12 +75,14 @@ from ..thinking import (
 )
 from ..ai_provider_exceptions import (
     AiFallbackReason,
+    AiProviderRefusalError,
     AiProviderRequestError,
     classify_fallback_reason_by_status,
     classify_transport_fallback_reason,
 )
 from ..util.claude_output_schema import build_claude_output_schema
 from ..util.sdk_http import TUPLE_HTTP_TIMEOUT_ERRORS, TUPLE_HTTP_TRANSPORT_ERRORS
+from ..middleware.request_cost import resumed_turn_scope
 from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
@@ -144,6 +152,9 @@ class AICompletionsCapabilitiesAnthropic(AICompletionsCapabilitiesBase):
             supports_token_counting=True,
             supports_batch=True,
             supports_tool_use=True,
+            # The built-in tools of the Messages API; see
+            # ai_anthropic_tools.py.
+            **AIToolAdapterAnthropic.capability_fields(normalized_name),
             supports_structured_output=True,
             supports_async=True,
             supports_prompt_cache_hint=True,
@@ -253,7 +264,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     DICT_FINISH_REASON_MAP: ClassVar[dict[str, AIFinishReason]] = {
         "end_turn": AIFinishReason.COMPLETE,
         "stop_sequence": AIFinishReason.COMPLETE,
-        "pause_turn": AIFinishReason.COMPLETE,
+        # A long built-in tool turn the API paused; the engine resumes it
+        # (see _resume_request_kwargs) and reports PAUSED only when its
+        # resumes run out.
+        "pause_turn": AIFinishReason.PAUSED,
         "max_tokens": AIFinishReason.LENGTH,
         # The turn ran out of context window: cut off, as on max_tokens.
         "model_context_window_exceeded": AIFinishReason.LENGTH,
@@ -264,6 +278,15 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     FROZENSET_CUT_OFF_STOP_REASONS: ClassVar[frozenset[str]] = frozenset(
         {"max_tokens", "model_context_window_exceeded"}
     )
+    # The Messages API's tool shapes and its catalog of built-in tools.
+    TOOL_ADAPTER: ClassVar[type[AIToolAdapterAnthropic]] = AIToolAdapterAnthropic
+    # Where a replayed assistant turn keeps the sandbox it ran code in. The
+    # library takes it off before the request; see _split_container.
+    MESSAGE_KEY_CONTAINER: ClassVar[str] = "container_id"
+    # True when requests go to Anthropic's own API host; set in __init__.
+    _bool_anthropic_host: bool = False
+    # Most times one turn is resumed after the API pauses it (pause_turn).
+    INT_MAX_PAUSE_RESUMES: ClassVar[int] = 5
 
     def __init__(self, model: str = "", **kwargs: Any):
         """
@@ -285,11 +308,18 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         self._capabilities: AICompletionsCapabilitiesAnthropic = (
             AICompletionsCapabilitiesAnthropic.for_model(self.completions_model)
         )
-        if not self._targets_anthropic_api():
+        self._bool_anthropic_host = self._targets_anthropic_api()
+        if not self._bool_anthropic_host:
             # A gateway or proxy may reject cache_control fields it does not
-            # know, so the hint is off for any host but Anthropic's own.
+            # know, so the hint is off for any host but Anthropic's own. The
+            # built-in tools are Anthropic's API's, so they are too.
             self._capabilities = self._capabilities.model_copy(
-                update={"supports_prompt_cache_hint": False}
+                update={
+                    "supports_prompt_cache_hint": False,
+                    "builtin_tools": (),
+                    "builtin_tool_specs": {},
+                    "supports_native_builtin_tools": False,
+                }
             )
 
     def _targets_anthropic_api(self) -> bool:
@@ -302,11 +332,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         Returns:
             True when base_url's host is api.anthropic.com.
         """
-        str_host: str = (
-            urllib.parse.urlparse(getattr(self, "base_url", "") or "").hostname or ""
-        ).lower()
         # Normal return with the host check.
-        return str_host == "api.anthropic.com"
+        return AIToolAdapterAnthropic.runs_on_host(getattr(self, "base_url", None))
 
     def _usable_prompt_cache(
         self, prompt_cache: AIPromptCacheHint | None
@@ -338,8 +365,16 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
     @property
     def capabilities(self) -> AICompletionsCapabilitiesAnthropic:
-        """Return the resolved capabilities for the current Claude model."""
-        return self._capabilities
+        """
+        Return the resolved capabilities for the current Claude model, less
+        the built-in tools the client's policy denies.
+        """
+        if not self._bool_anthropic_host:
+            # Early return: no built-in tools off Anthropic's own host.
+            return self._capabilities
+        # Normal return, filtered on each read: the factory can set the
+        # policy after the client is built.
+        return self._capabilities.model_copy(update=self._builtin_tool_capabilities())
 
     @property
     def list_model_names(self) -> list[str]:
@@ -891,12 +926,15 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
         Uses the SDK model_dump when available; otherwise reconstructs the
         block from its typed attributes so raw_content stays replayable as the
-        next assistant turn.
+        next assistant turn. Only the fields the API sent are kept: the SDK
+        parses a block type it does not know (mcp_tool_use,
+        advisor_tool_result) as a text block and adds that block's empty
+        fields, which the API rejects when the turn is replayed.
         """
         model_dump = getattr(block, "model_dump", None)
         if callable(model_dump):
             try:
-                dict_block: Any = model_dump()
+                dict_block: Any = model_dump(exclude_unset=True)
                 if isinstance(dict_block, dict):
                     # Early return with the SDK-serialized block.
                     return dict_block
@@ -927,19 +965,47 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         """
         Maps provider-neutral AITool definitions onto Messages API tool dicts.
         """
-        list_provider_tools: list[dict[str, Any]] = []
-        # Loop over tool definitions so each maps to the Messages tool shape.
-        for ai_tool in list_tools:
-            dict_tool: dict[str, Any] = {
-                "name": ai_tool.name,
-                "description": ai_tool.description,
-                "input_schema": ai_tool.input_schema,
-            }
-            if ai_tool.strict:
-                dict_tool["strict"] = True
-            list_provider_tools.append(dict_tool)
         # Normal return with the Messages-shaped tool list.
-        return list_provider_tools
+        return AIToolAdapterAnthropic.caller_tools(list_tools)
+
+    @staticmethod
+    def _apply_tool_request(
+        dict_request_kwargs: dict[str, Any], request: AIToolRequest
+    ) -> None:
+        """
+        Adds what a call's built-in tools need beside their definitions: a
+        request field the SDK method has no parameter for goes in
+        `extra_body`, and beta flags join the `anthropic-beta` header.
+        """
+        if request.request_fields:
+            dict_request_kwargs["extra_body"] = {
+                **(dict_request_kwargs.get("extra_body") or {}),
+                **request.request_fields,
+            }
+        if request.betas:
+            dict_headers: dict[str, Any] = {}
+            list_betas: list[str] = []
+            # Loop over the caller's headers, taking out its beta flags;
+            # header names are case-insensitive.
+            for str_name, value in (
+                dict_request_kwargs.get("extra_headers") or {}
+            ).items():
+                if str(str_name).lower() != "anthropic-beta":
+                    dict_headers[str_name] = value
+                    continue
+                list_betas.extend(
+                    str_flag.strip()
+                    for str_flag in str(value or "").split(",")
+                    if str_flag.strip()
+                )
+            # Loop over the tools' flags, adding each the caller did not set.
+            for str_beta in request.betas:
+                if str_beta not in list_betas:
+                    list_betas.append(str_beta)
+            dict_headers["anthropic-beta"] = ",".join(list_betas)
+            dict_request_kwargs["extra_headers"] = dict_headers
+        # Normal return after adding the fields.
+        return None
 
     def _usage_from_tuple(
         self,
@@ -977,6 +1043,11 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         list_thinking_parts: list[str] = []
         list_tool_calls: list[AIToolCall] = []
         list_raw_blocks: list[dict[str, Any]] = []
+        # A tool call for a built-in tool the caller runs is marked with its
+        # kind, when the call offered that kind.
+        set_offered_kinds: frozenset[str] = AIToolAdapterAnthropic.offered_kinds(
+            builtin_tools_for_call()
+        )
         # Loop over response blocks so text, tool calls, and raw replay content align.
         for block in getattr(response, "content", None) or []:
             list_raw_blocks.append(self._serialize_content_block(block))
@@ -988,11 +1059,20 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 if isinstance(str_thinking, str) and str_thinking:
                     list_thinking_parts.append(str_thinking)
             elif str_block_type == "tool_use":
+                str_tool_name: str = str(getattr(block, "name", "") or "")
+                str_builtin_kind: str | None = (
+                    AIToolAdapterAnthropic.builtin_kind_of_call(str_tool_name)
+                )
                 list_tool_calls.append(
                     AIToolCall(
                         id=str(getattr(block, "id", "") or ""),
-                        name=str(getattr(block, "name", "") or ""),
+                        name=str_tool_name,
                         input=dict(getattr(block, "input", None) or {}),
+                        builtin_tool=(
+                            str_builtin_kind
+                            if str_builtin_kind in set_offered_kinds
+                            else None
+                        ),
                     )
                 )
         str_stop_reason: str | None = getattr(response, "stop_reason", None)
@@ -1002,6 +1082,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         )
         str_text: str = "".join(list_text_parts)
         str_thinking_text: str = "\n\n".join(list_thinking_parts)
+        report: AIBuiltinToolReport = AIToolAdapterAnthropic.report(
+            list_raw_blocks, offered_kinds=set_offered_kinds
+        )
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
@@ -1013,6 +1096,141 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 self._extract_anthropic_usage(response),
                 dict_cache_write=self._cache_write_kwargs(response),
             ),
+            builtin_tool_uses=report.uses,
+            sources=report.sources,
+            builtin_tool_calls=report.calls,
+            container_id=self._container_id(response),
+        )
+
+    @staticmethod
+    def _container_id(response: Any) -> str | None:
+        """The code execution sandbox a response ran in, when it used one."""
+        str_id: Any = getattr(getattr(response, "container", None), "id", None)
+        # Normal return with the id, or None.
+        return str_id if isinstance(str_id, str) and str_id else None
+
+    @classmethod
+    def _split_container(
+        cls, messages: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """
+        Takes the sandbox id off a history's assistant turns; the API has no
+        such message field.
+
+        Returns:
+            (the messages without it, the last assistant turn's id or None).
+        """
+        str_container_id: str | None = None
+        list_messages: list[dict[str, Any]] = []
+        # Loop over the history; a later assistant turn replaces the answer.
+        for message in messages:
+            if not isinstance(message, dict):
+                list_messages.append(message)
+                continue
+            if message.get("role") == "assistant":
+                str_container_id = message.get(cls.MESSAGE_KEY_CONTAINER)
+            if cls.MESSAGE_KEY_CONTAINER in message:
+                message = {
+                    str_key: value
+                    for str_key, value in message.items()
+                    if str_key != cls.MESSAGE_KEY_CONTAINER
+                }
+            list_messages.append(message)
+        # Normal return with the clean history and the sandbox to reuse.
+        return list_messages, str_container_id
+
+    @staticmethod
+    def _resume_request_kwargs(
+        dict_request_kwargs: dict[str, Any],
+        turn: AITurnResult,
+        str_container_id: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        The request that resumes a turn the API paused (pause_turn): the
+        same request with the paused turn appended, unchanged, as an
+        assistant message. The API continues from its last block.
+
+        Args:
+            dict_request_kwargs: The request the API paused.
+            turn: The paused turn.
+            str_container_id: The sandbox the turn ran code in. Sent back,
+                because a resume without it starts in an empty one.
+        """
+        dict_resumed: dict[str, Any] = {
+            **dict_request_kwargs,
+            "messages": [
+                *dict_request_kwargs["messages"],
+                {"role": "assistant", "content": turn.raw_content},
+            ],
+        }
+        if str_container_id is not None:
+            dict_resumed["container"] = str_container_id
+        # Normal return with the resuming request.
+        return dict_resumed
+
+    @classmethod
+    def _should_resume(cls, list_turns: list[AITurnResult]) -> bool:
+        """True while the last turn is paused and a resume is left."""
+        # Normal return with the decision.
+        return (
+            list_turns[-1].finish_reason == AIFinishReason.PAUSED
+            and len(list_turns) <= cls.INT_MAX_PAUSE_RESUMES
+        )
+
+    @staticmethod
+    def _merge_resumed_turns(list_turns: list[AITurnResult]) -> AITurnResult:
+        """
+        One turn from a paused turn and its resumes: their blocks in order,
+        so the caller replays one assistant turn, with their text, tool
+        calls, usage, built-in tool uses, and sources added up. The finish
+        reason is the last one's.
+        """
+        if len(list_turns) == 1:
+            # Early return: the turn was never paused.
+            return list_turns[0]
+        list_raw_blocks: list[Any] = []
+        list_tool_calls: list[AIToolCall] = []
+        dict_usage: dict[str, int] = {}
+        # Loop over the turns, adding each to the whole.
+        for turn in list_turns:
+            list_raw_blocks.extend(turn.raw_content or [])
+            list_tool_calls.extend(turn.tool_calls)
+            # Loop over the usage counts the turn reported.
+            for str_field, value in turn.usage.model_dump().items():
+                if isinstance(value, int):
+                    dict_usage[str_field] = dict_usage.get(str_field, 0) + value
+        # Read from all the blocks together: a pause can fall between a
+        # tool's request and its result, which are one call.
+        report: AIBuiltinToolReport = AIToolAdapterAnthropic.report(
+            list_raw_blocks,
+            offered_kinds=AIToolAdapterAnthropic.offered_kinds(
+                builtin_tools_for_call()
+            ),
+        )
+        str_text: str = "".join(turn.text or "" for turn in list_turns)
+        str_thinking_text: str = "\n\n".join(
+            turn.thinking_text for turn in list_turns if turn.thinking_text
+        )
+        # Normal return with the merged turn.
+        return list_turns[-1].model_copy(
+            update={
+                "text": str_text or None,
+                "thinking_text": str_thinking_text or None,
+                "tool_calls": list_tool_calls,
+                "raw_content": list_raw_blocks,
+                "usage": AITokenUsage(**dict_usage),
+                "builtin_tool_uses": report.uses,
+                "sources": report.sources,
+                "builtin_tool_calls": report.calls,
+                "container_id": next(
+                    (
+                        turn.container_id
+                        for turn in reversed(list_turns)
+                        if turn.container_id
+                    ),
+                    None,
+                ),
+            }
         )
 
     def _build_structured_messages(
@@ -1028,7 +1246,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         output plus correction feedback); a supplied prompt is appended as the
         final user turn.
         """
-        list_messages: list[dict[str, Any]] = list(messages or [])
+        list_messages, _ = self._split_container(list(messages or []))
         if prompt is not None and prompt.strip():
             str_redacted_prompt: str = self.pii_middleware.process_input(prompt)
             list_messages.append({"role": "user", "content": str_redacted_prompt})
@@ -1110,7 +1328,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 # Safety classifiers return HTTP 200 with an empty or partial
                 # body; surfacing that as a successful completion would be
                 # indistinguishable from a real answer.
-                raise RuntimeError(
+                raise AiProviderRefusalError(
                     f"Anthropic declined the request for model "
                     f"'{self.completions_model}' (stop_reason=refusal)."
                 )
@@ -1236,7 +1454,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             )
             str_finish_reason: str = str(getattr(response, "stop_reason", "") or "")
             if str_finish_reason == self.STOP_REASON_REFUSAL:
-                raise RuntimeError(
+                raise AiProviderRefusalError(
                     f"Anthropic declined the request for model "
                     f"'{self.completions_model}' (stop_reason=refusal)."
                 )
@@ -1387,6 +1605,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         prompt_cache = self._defer_to_caller_breakpoints(
             self._usable_prompt_cache(prompt_cache), messages, dict_merge_options
         )
+        messages, str_container_id = self._split_container(messages)
         dict_request_kwargs: dict[str, Any] = {
             "model": self.completions_model,
             "max_tokens": max_response_tokens or self.SEND_PROMPT_MAX_TOKENS,
@@ -1397,8 +1616,19 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             dict_request_kwargs["cache_control"] = self._build_cache_control(
                 prompt_cache
             )
-        if tools:
-            dict_request_kwargs["tools"] = self._build_provider_tools(tools)
+        tool_request: AIToolRequest = AIToolAdapterAnthropic.builtin_request(
+            builtin_tools_for_call(), self.completions_model
+        )
+        list_provider_tools: list[dict[str, Any]] = [
+            *self._build_provider_tools(tools),
+            *tool_request.tools,
+        ]
+        if list_provider_tools:
+            dict_request_kwargs["tools"] = list_provider_tools
+        if str_container_id is not None and AIToolAdapterAnthropic.uses_sandbox(
+            tool_request.tools
+        ):
+            dict_request_kwargs["container"] = str_container_id
         if tool_choice is not None:
             if self.completions_model in self.SET_MODELS_WITHOUT_FORCED_TOOL_CHOICE:
                 # Early exit: the provider 400s on any forced tool choice for
@@ -1422,6 +1652,13 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # provider_options merge last so callers can extend the raw request;
         # unknown keys are the provider's to accept or reject.
         dict_request_kwargs.update(dict_merge_options)
+        if self._bool_anthropic_host:
+            # Loop over the beta flags the history needs: the API rejects an
+            # earlier turn's beta tool blocks without them, whether or not
+            # this call offers the tool.
+            for str_beta in AIToolAdapterAnthropic.history_betas(messages):
+                tool_request.add_beta(str_beta)
+        self._apply_tool_request(dict_request_kwargs, tool_request)
         self._apply_call_options(dict_request_kwargs)
         # Normal return with the Messages-shaped conversation request.
         return dict_request_kwargs
@@ -1501,7 +1738,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             provider_cached_input_tokens=tuple_usage[3],
             **self._cache_write_kwargs(response),
             provider_total_tokens=tuple_usage[2],
-            dict_metadata={"tool_call_count": len(turn_result.tool_calls)},
+            dict_metadata={
+                "tool_call_count": len(turn_result.tool_calls),
+                **uses_metadata(turn_result.builtin_tool_uses),
+            },
         )
 
     def _sdk_option_method(self) -> tuple[Any, str] | None:
@@ -1572,32 +1812,56 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             )
         )
 
+        dict_state: dict[str, Any] = {"request": dict_request_kwargs}
+
         def _execute_turn() -> AiApiObservedCompletionsResultModel[AITurnResult]:
             try:
-                response = self._create_message(call_client, dict_request_kwargs)
+                response = self._create_message(call_client, dict_state["request"])
             except Exception as exception:
                 self._raise_request_error(exception)
                 raise
+            dict_state["container"] = self._container_id(response)
             # Normal return with the observed conversation turn.
             return self._observed_turn_result(response)
 
-        observed_result: AiApiObservedCompletionsResultModel[AITurnResult] = (
-            self._execute_provider_call_with_observability(
-                capability=self.CLIENT_TYPE_COMPLETIONS,
-                operation="send_conversation",
-                dict_input_metadata=dict_input_metadata,
-                callable_execute=_execute_turn,
-                callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
-                    observed_result=result,
-                    provider_elapsed_ms=provider_elapsed_ms,
-                ),
-                legacy_caller_id=self.user,
+        def _run_turns() -> list[AITurnResult]:
+            list_parts: list[AITurnResult] = []
+            # Loop: the request, then one more each time the API pauses the
+            # turn (a long built-in tool run). Each is metered as its own call.
+            while True:
+                observed_result: AiApiObservedCompletionsResultModel[AITurnResult] = (
+                    self._execute_provider_call_with_observability(
+                        capability=self.CLIENT_TYPE_COMPLETIONS,
+                        operation="send_conversation",
+                        dict_input_metadata=dict_input_metadata,
+                        callable_execute=_execute_turn,
+                        callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
+                            observed_result=result,
+                            provider_elapsed_ms=provider_elapsed_ms,
+                        ),
+                        legacy_caller_id=self.user,
+                    )
+                )
+                list_parts.append(observed_result.return_value)
+                if not self._should_resume(list_parts):
+                    break
+                dict_state["request"] = self._resume_request_kwargs(
+                    dict_state["request"], list_parts[-1], dict_state.get("container")
+                )
+            # Normal return with the turn's parts, in order.
+            return list_parts
+
+        # One request and one answer, however many times the API pauses it:
+        # the calls share a cost report and a turn id.
+        with resumed_turn_scope():
+            list_turns: list[AITurnResult] = self._with_request_cost_scope(
+                "send_conversation", _run_turns
             )
-        )
+        turn_result: AITurnResult = self._merge_resumed_turns(list_turns)
         # Refused after metering, so the tokens are still counted.
-        self._raise_if_tool_call_cut_off(observed_result.return_value)
+        self._raise_if_tool_call_cut_off(turn_result)
         # Normal return with the caller-facing conversation turn.
-        return observed_result.return_value
+        return turn_result
 
     async def _asend_conversation_provider(
         self,
@@ -1640,32 +1904,58 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             )
         )
 
+        dict_state: dict[str, Any] = {"request": dict_request_kwargs}
+
         async def _execute_turn() -> AiApiObservedCompletionsResultModel[AITurnResult]:
             try:
-                response = await self._acreate_message(call_client, dict_request_kwargs)
+                response = await self._acreate_message(
+                    call_client, dict_state["request"]
+                )
             except Exception as exception:
                 self._raise_request_error(exception)
                 raise
+            dict_state["container"] = self._container_id(response)
             # Normal return with the observed conversation turn.
             return self._observed_turn_result(response)
 
-        observed_result: AiApiObservedCompletionsResultModel[AITurnResult] = (
-            await self._execute_provider_acall_with_observability(
-                capability=self.CLIENT_TYPE_COMPLETIONS,
-                operation="asend_conversation",
-                dict_input_metadata=dict_input_metadata,
-                callable_execute=_execute_turn,
-                callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
-                    observed_result=result,
-                    provider_elapsed_ms=provider_elapsed_ms,
-                ),
-                legacy_caller_id=self.user,
+        async def _run_turns() -> list[AITurnResult]:
+            list_parts: list[AITurnResult] = []
+            # Loop: the request, then one more each time the API pauses the
+            # turn (a long built-in tool run). Each is metered as its own call.
+            while True:
+                observed_result: AiApiObservedCompletionsResultModel[AITurnResult] = (
+                    await self._execute_provider_acall_with_observability(
+                        capability=self.CLIENT_TYPE_COMPLETIONS,
+                        operation="asend_conversation",
+                        dict_input_metadata=dict_input_metadata,
+                        callable_execute=_execute_turn,
+                        callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
+                            observed_result=result,
+                            provider_elapsed_ms=provider_elapsed_ms,
+                        ),
+                        legacy_caller_id=self.user,
+                    )
+                )
+                list_parts.append(observed_result.return_value)
+                if not self._should_resume(list_parts):
+                    break
+                dict_state["request"] = self._resume_request_kwargs(
+                    dict_state["request"], list_parts[-1], dict_state.get("container")
+                )
+            # Normal return with the turn's parts, in order.
+            return list_parts
+
+        # One request and one answer, however many times the API pauses it:
+        # the calls share a cost report and a turn id.
+        with resumed_turn_scope():
+            list_turns: list[AITurnResult] = await self._awith_request_cost_scope(
+                "asend_conversation", _run_turns
             )
-        )
+        turn_result: AITurnResult = self._merge_resumed_turns(list_turns)
         # Refused after metering, so the tokens are still counted.
-        self._raise_if_tool_call_cut_off(observed_result.return_value)
+        self._raise_if_tool_call_cut_off(turn_result)
         # Normal return with the caller-facing conversation turn.
-        return observed_result.return_value
+        return turn_result
 
     def _send_conversation_streaming_provider(
         self,
@@ -1714,12 +2004,18 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             )
         )
         dict_input_metadata["response_streaming"] = True
-        accumulator: _MessageStreamAccumulator = _MessageStreamAccumulator()
+        # The request now streaming and the accumulator rebuilding it; both
+        # are replaced when the API pauses the turn and it is resumed.
+        dict_state: dict[str, Any] = {
+            "request": dict_request_kwargs,
+            "accumulator": _MessageStreamAccumulator(),
+        }
 
         def _open_stream() -> Iterator[AIConversationStreamEvent]:
+            accumulator: _MessageStreamAccumulator = dict_state["accumulator"]
             try:
                 stream: Any = call_client.messages.create(
-                    stream=True, **dict_request_kwargs
+                    stream=True, **dict_state["request"]
                 )
             except Exception as exception:
                 self._raise_request_error(exception)
@@ -1768,6 +2064,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             accumulator.bool_completed = True
 
         def _build_summary(provider_elapsed_ms: float) -> AiApiCallResultSummaryModel:
+            accumulator: _MessageStreamAccumulator = dict_state["accumulator"]
             observed: AiApiObservedCompletionsResultModel[AITurnResult] = (
                 self._observed_turn_result(accumulator.response())
             )
@@ -1780,23 +2077,43 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             )
 
         def _events() -> Iterator[AIConversationStreamEvent]:
-            yield from self._execute_streaming_provider_call_with_observability(
-                operation="send_conversation_streaming",
-                dict_input_metadata=dict_input_metadata,
-                callable_open_stream=_open_stream,
-                callable_build_result_summary=_build_summary,
-                legacy_caller_id=self.user,
-            )
-            # A tool call cut off mid-input is refused after metering, so
-            # the tokens are still counted.
-            accumulator.raise_if_incomplete()
-            # The turn comes last, once the call above has been metered.
-            yield AIConversationStreamEvent(
-                turn=self._build_turn_result(accumulator.response())
-            )
+            list_turns: list[AITurnResult] = []
+            # Loop: the stream, then one more each time the API pauses the
+            # turn (a long built-in tool run). Each is metered as its own call.
+            while True:
+                yield from self._execute_streaming_provider_call_with_observability(
+                    operation="send_conversation_streaming",
+                    dict_input_metadata=dict_input_metadata,
+                    callable_open_stream=_open_stream,
+                    callable_build_result_summary=_build_summary,
+                    legacy_caller_id=self.user,
+                )
+                accumulator: _MessageStreamAccumulator = dict_state["accumulator"]
+                # A tool call cut off mid-input is refused after metering, so
+                # the tokens are still counted.
+                accumulator.raise_if_incomplete()
+                list_turns.append(self._build_turn_result(accumulator.response()))
+                if not self._should_resume(list_turns):
+                    break
+                dict_state["request"] = self._resume_request_kwargs(
+                    dict_state["request"],
+                    list_turns[-1],
+                    self._container_id(accumulator),
+                )
+                dict_state["accumulator"] = _MessageStreamAccumulator()
+            # The turn comes last, once the calls above have been metered.
+            yield AIConversationStreamEvent(turn=self._merge_resumed_turns(list_turns))
+
+        def _one_answer() -> Iterator[AIConversationStreamEvent]:
+            # One request and one answer, however many times the API pauses
+            # it: the calls share a cost report and a turn id.
+            with resumed_turn_scope():
+                yield from self._stream_with_request_cost_scope(
+                    "send_conversation_streaming", _events
+                )
 
         # Normal return with the event stream.
-        return _events()
+        return _one_answer()
 
     def _neutral_media_content(self, list_parts: list[Any]) -> Any:
         """
@@ -1866,8 +2183,22 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     ) -> None:
         """
         Appends one Messages API assistant turn wrapping the raw content blocks.
+
+        A turn that is not finished (paused, or waiting for a tool result)
+        also carries the sandbox it ran code in, which the next request sends
+        back. A finished turn does not: a sandbox expires, and the API rejects
+        a later request that names an expired one.
         """
-        messages.append({"role": "assistant", "content": turn.raw_content})
+        dict_message: dict[str, Any] = {
+            "role": "assistant",
+            "content": turn.raw_content,
+        }
+        if turn.container_id and turn.finish_reason in (
+            AIFinishReason.PAUSED,
+            AIFinishReason.TOOL_USE,
+        ):
+            dict_message[self.MESSAGE_KEY_CONTAINER] = turn.container_id
+        messages.append(dict_message)
         # Normal return after appending the assistant turn.
         return None
 
@@ -2370,7 +2701,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 raise
             str_stop_reason: str = str(getattr(response, "stop_reason", "") or "")
             if str_stop_reason == self.STOP_REASON_REFUSAL:
-                raise RuntimeError(
+                raise AiProviderRefusalError(
                     f"Anthropic declined the request for model "
                     f"'{self.completions_model}' (stop_reason=refusal)."
                 )
@@ -2811,8 +3142,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 class _StreamedBlock(SimpleNamespace):
     """A content block rebuilt from a Messages stream; dumps as its dict."""
 
-    def model_dump(self) -> dict[str, Any]:
-        """The block as a replayable dictionary."""
+    def model_dump(self, **_: Any) -> dict[str, Any]:
+        """The block as a replayable dictionary; takes the SDK's options."""
         # Normal return with a copy of the block's fields.
         return dict(vars(self))
 
@@ -2830,6 +3161,11 @@ class _MessageStreamAccumulator:
         self.dict_partial_json: dict[int, list[str]] = {}
         self.stop_reason: str | None = None
         self.start_usage: Any = None
+        # Usage from message_delta: the turn's final counts. A turn that ran
+        # built-in tools reads their results as input after message_start.
+        self.final_usage: Any = None
+        # The code execution sandbox the turn ran in, when it used one.
+        self.container: Any = None
         self.output_tokens: int | None = None
         self.int_chunk_count: int = 0
         self.bool_completed: bool = False
@@ -2846,7 +3182,8 @@ class _MessageStreamAccumulator:
         model_dump: Any = getattr(content_block, "model_dump", None)
         if callable(model_dump):
             try:
-                dict_block: Any = model_dump()
+                # Only the fields sent; see _serialize_content_block.
+                dict_block: Any = model_dump(exclude_unset=True)
                 if isinstance(dict_block, dict):
                     # Early return with the SDK's own block shape.
                     return dict_block
@@ -2888,6 +3225,7 @@ class _MessageStreamAccumulator:
         if str_type == "message_start":
             message: Any = getattr(event, "message", None)
             self.start_usage = getattr(message, "usage", None)
+            self.container = getattr(message, "container", None)
         elif str_type == "content_block_start":
             dict_block: dict[str, Any] = self._start_block(
                 getattr(event, "content_block", None)
@@ -2923,6 +3261,16 @@ class _MessageStreamAccumulator:
                 self.dict_partial_json.setdefault(int_at, []).append(
                     getattr(delta, "partial_json", "") or ""
                 )
+            elif str_delta_type == "citations_delta":
+                # A page the text cites (built-in web tools); kept on the
+                # block so the turn replays and reports its sources.
+                citation: Any = getattr(delta, "citation", None)
+                model_dump: Any = getattr(citation, "model_dump", None)
+                dict_citation: Any = model_dump() if callable(model_dump) else citation
+                if isinstance(dict_citation, dict):
+                    list_citations: list[Any] = list(dict_block.get("citations") or [])
+                    list_citations.append(dict_citation)
+                    dict_block["citations"] = list_citations
         elif str_type == "content_block_stop":
             self._close_tool_input(int_at)
         elif str_type == "message_delta":
@@ -2930,9 +3278,9 @@ class _MessageStreamAccumulator:
             str_stop: Any = getattr(delta, "stop_reason", None)
             if str_stop is not None:
                 self.stop_reason = str(str_stop)
-            int_output: Any = getattr(
-                getattr(event, "usage", None), "output_tokens", None
-            )
+            self.container = getattr(delta, "container", None) or self.container
+            self.final_usage = getattr(event, "usage", None)
+            int_output: Any = getattr(self.final_usage, "output_tokens", None)
             if isinstance(int_output, int):
                 self.output_tokens = int_output
         elif str_type == "message_stop":
@@ -2955,9 +3303,12 @@ class _MessageStreamAccumulator:
         dict_block: dict[str, Any] = self.list_blocks[int_index]
         if not isinstance(parsed, dict):
             # Cut off (max_tokens) or malformed: the arguments are unknown.
-            self.list_incomplete_tool_calls.append(
-                (str(dict_block.get("name") or ""), str(dict_block.get("id") or ""))
-            )
+            if dict_block.get("type") == "tool_use":
+                # Only a call the caller runs is refused for it; a blocking
+                # turn also returns when a provider-run tool was cut off.
+                self.list_incomplete_tool_calls.append(
+                    (str(dict_block.get("name") or ""), str(dict_block.get("id") or ""))
+                )
             parsed = {}
         dict_block["input"] = parsed
 
@@ -3017,8 +3368,14 @@ class _MessageStreamAccumulator:
             self._close_tool_input(int_index)
 
         def _count(name: str) -> int | None:
-            value: Any = getattr(self.start_usage, name, None)
-            return value if isinstance(value, int) else None
+            # Loop over the final counts first, then the opening ones.
+            for usage_source in (self.final_usage, self.start_usage):
+                value: Any = getattr(usage_source, name, None)
+                if isinstance(value, int):
+                    # Early return with the latest count.
+                    return value
+            # Normal return: the stream reported none.
+            return None
 
         usage: SimpleNamespace = SimpleNamespace(
             input_tokens=_count("input_tokens"),
@@ -3032,4 +3389,5 @@ class _MessageStreamAccumulator:
             content=[_StreamedBlock(**dict_block) for dict_block in self.list_blocks],
             stop_reason=self.stop_reason,
             usage=usage,
+            container=self.container,
         )

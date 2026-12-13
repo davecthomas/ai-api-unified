@@ -49,8 +49,9 @@ Guardrails, Google Cloud Natural Language), run on the process's
 configuration as before.
 
 Tool results are recognized by their wire shape, not guessed: OpenAI Chat
-`role: tool`, OpenAI Responses `function_call_output`, Anthropic
-`tool_result`, Gemini `function_response`, and Bedrock `toolResult`, which
+`role: tool`, OpenAI Responses `function_call_output` and the typed items that
+answer its built-in tools (`shell_call_output`, `apply_patch_call_output`, ...),
+Anthropic `tool_result`, Gemini `function_response`, and Bedrock `toolResult`, which
 is what `build_tool_result_message` produces. A tool result is new when it
 follows the model's last turn; older ones were checked on the turn they
 arrived. Text a caller pastes into a prompt is the caller's own text and is
@@ -139,11 +140,18 @@ INSTRUCTIONS_HARMFUL_CONTENT: str = (
 
 # Message content keys that carry user-visible text.
 TUPLE_TEXT_KEYS: tuple[str, ...] = ("text", "content")
-# What marks a message or item as the model's own turn.
+# What marks a message or item as the model's own turn. Every Responses item
+# that is a call ends in `_call`: function_call, shell_call, web_search_call.
 FROZENSET_ASSISTANT_ROLES: frozenset[str] = frozenset({"assistant", "model"})
 FROZENSET_ASSISTANT_ITEM_TYPES: frozenset[str] = frozenset(
-    {"function_call", "reasoning"}
+    {"reasoning", "mcp_approval_request", "mcp_list_tools"}
 )
+STR_CALL_ITEM_SUFFIX: str = "_call"
+# The Responses items that carry what came back from a call.
+STR_CALL_OUTPUT_ITEM_SUFFIX: str = "_call_output"
+ITEM_FUNCTION_CALL_OUTPUT: str = "function_call_output"
+ITEM_TOOL_SEARCH_OUTPUT: str = "tool_search_output"
+ITEM_MCP_APPROVAL_RESPONSE: str = "mcp_approval_response"
 
 
 @dataclass(frozen=True)
@@ -561,11 +569,66 @@ def _tool_result_of_part(part: Any) -> ToolResultText | None:
     return None
 
 
+def _typed_output_text(output: Any) -> str:
+    """The text of a built-in tool's output item; a screenshot has none."""
+    if isinstance(output, dict):
+        # Early return with the fields that are not an image.
+        dict_text: dict[str, Any] = {
+            str_key: value
+            for str_key, value in output.items()
+            if str_key not in ("type", "image_url", "file_id")
+        }
+        return _payload_text(dict_text) if dict_text else ""
+    if not isinstance(output, list):
+        # Early return with a string output.
+        return _tool_content_text(output)
+    list_texts: list[str] = []
+    # Loop over the commands' results for what each printed.
+    for entry in output:
+        if isinstance(entry, dict) and ("stdout" in entry or "stderr" in entry):
+            list_texts.extend(
+                str(entry[str_key])
+                for str_key in ("stdout", "stderr")
+                if entry.get(str_key)
+            )
+        else:
+            list_texts.append(_tool_content_text([entry]))
+    # Normal return with the results joined.
+    return "\n".join(list_texts)
+
+
+def _typed_tool_result(message: dict[str, Any]) -> ToolResultText | None:
+    """
+    The tool result of a Responses item that answers a built-in tool the
+    caller ran, or None for any other item.
+    """
+    str_type: str = str(message.get("type") or "")
+    if str_type == ITEM_MCP_APPROVAL_RESPONSE:
+        # Early return with the reason given for the answer.
+        return ToolResultText(
+            str(message.get("approval_request_id") or ""),
+            str(message.get("reason") or ""),
+        )
+    str_call_id: str = str(message.get("call_id") or "")
+    if str_type == ITEM_TOOL_SEARCH_OUTPUT:
+        # Early return with the tools the search found.
+        return ToolResultText(str_call_id, _payload_text(message.get("tools") or []))
+    if str_type != ITEM_FUNCTION_CALL_OUTPUT and str_type.endswith(
+        STR_CALL_OUTPUT_ITEM_SUFFIX
+    ):
+        # Early return with what the command, patch, or action gave back.
+        return ToolResultText(str_call_id, _typed_output_text(message.get("output")))
+    # Normal return: not a built-in tool's result.
+    return None
+
+
 def _is_tool_message(message: dict[str, Any]) -> bool:
     """True for a message that is wholly a tool result (OpenAI's shapes)."""
-    # Normal return: a Chat tool message or a Responses function output.
+    # Normal return: a Chat tool message or a Responses output item.
     return (
-        message.get("role") == "tool" or message.get("type") == "function_call_output"
+        message.get("role") == "tool"
+        or message.get("type") == ITEM_FUNCTION_CALL_OUTPUT
+        or _typed_tool_result(message) is not None
     )
 
 
@@ -582,7 +645,7 @@ def _tool_results_of(message: Any) -> list[ToolResultText]:
                 _tool_content_text(message.get("content")),
             )
         ]
-    if message.get("type") == "function_call_output":
+    if message.get("type") == ITEM_FUNCTION_CALL_OUTPUT:
         # Early return with an OpenAI Responses function output.
         return [
             ToolResultText(
@@ -590,6 +653,10 @@ def _tool_results_of(message: Any) -> list[ToolResultText]:
                 _payload_text(message.get("output")),
             )
         ]
+    typed_result: ToolResultText | None = _typed_tool_result(message)
+    if typed_result is not None:
+        # Early return with a built-in tool's output item.
+        return [typed_result]
     # Normal return with the tool results among the parts.
     return [
         found
@@ -606,8 +673,11 @@ def _is_model_turn(message: Any) -> bool:
     if message.get("role") in FROZENSET_ASSISTANT_ROLES:
         # Early return: an assistant or model message.
         return True
+    str_type: str = str(message.get("type") or "")
     # Normal return: a Responses item the model produced.
-    return message.get("type") in FROZENSET_ASSISTANT_ITEM_TYPES
+    return str_type in FROZENSET_ASSISTANT_ITEM_TYPES or str_type.endswith(
+        STR_CALL_ITEM_SUFFIX
+    )
 
 
 def new_tool_results(dict_args: dict[str, Any]) -> list[ToolResultText]:

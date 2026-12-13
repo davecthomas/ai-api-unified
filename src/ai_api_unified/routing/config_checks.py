@@ -17,7 +17,9 @@ building any client:
 - capabilities: each route's primary must support every listed capability
   (structured_output, tool_use, streaming, async, ...). A call starts at the
   primary, and a primary without the capability raises, so a fallback that
-  has it does not help.
+  has it does not help. `builtin_tool:<kind>` (builtin_tool:web_search)
+  requires a built-in tool the model has and `completions.builtin_tools`
+  allows.
 - second_provider: each route must hold a model on a provider other than
   its primary's, so one provider's outage cannot take the route down.
 
@@ -36,7 +38,17 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..ai_base import AICompletionsCapabilitiesBase
-from ..completions.ai_fallback_completions import AIFallbackCandidate
+from ..builtin_tools import (
+    FROZENSET_KIND_NAMES,
+    AIBuiltinTool,
+    AIBuiltinToolPolicy,
+    policy_engine,
+)
+from ..completions.ai_fallback_completions import (
+    STR_BUILTIN_TOOL_CAPABILITY_PREFIX,
+    AIFallbackCandidate,
+)
+from ..util.env_settings import EnvSettings
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -76,6 +88,15 @@ FROZENSET_CAPABILITY_FIELDS: frozenset[str] = frozenset(
 )
 
 
+# The capability for tools offered by provider name, as `require` spells it.
+STR_NATIVE_BUILTIN_TOOLS: str = "native_builtin_tools"
+# The settings each engine reads its base-URL override from, first one wins.
+DICT_BASE_URL_SETTINGS: dict[str, tuple[str, ...]] = {
+    "openai-responses": ("OPENAI_BASE_URL_OVERRIDE", "OPENAI_BASE_URL"),
+    "claude": ("ANTHROPIC_BASE_URL_OVERRIDE",),
+}
+
+
 class AIConfigRequirements(BaseModel):
     """
     What every completions route must offer, checked at build.
@@ -83,7 +104,8 @@ class AIConfigRequirements(BaseModel):
     Attributes:
         capabilities: Capability names each route's primary must support,
             without the `supports_` prefix (structured_output, tool_use,
-            streaming, async, batch, token_counting, ...).
+            streaming, async, batch, token_counting, ...), or
+            `builtin_tool:<kind>` for a built-in tool.
         second_provider: True requires each route to hold a model on a
             provider other than its primary's.
         mode: "warn" logs an unmet requirement; "strict" raises.
@@ -105,12 +127,21 @@ class AIConfigRequirements(BaseModel):
             str(item).strip().lower().removeprefix("supports_") for item in value
         ]
         list_unknown: list[str] = [
-            name for name in list_names if name not in FROZENSET_CAPABILITY_FIELDS
+            name
+            for name in list_names
+            if name not in FROZENSET_CAPABILITY_FIELDS
+            and not (
+                name.startswith(STR_BUILTIN_TOOL_CAPABILITY_PREFIX)
+                and name.removeprefix(STR_BUILTIN_TOOL_CAPABILITY_PREFIX)
+                in FROZENSET_KIND_NAMES
+            )
         ]
         if list_unknown:
             raise ValueError(
                 f"Unknown capabilities {list_unknown}; expected some of "
-                f"{sorted(FROZENSET_CAPABILITY_FIELDS)}."
+                f"{sorted(FROZENSET_CAPABILITY_FIELDS)}, or "
+                f"{STR_BUILTIN_TOOL_CAPABILITY_PREFIX}<kind> with a kind from "
+                f"{sorted(FROZENSET_KIND_NAMES)}."
             )
         # Normal return with the normalized names.
         return list_names
@@ -209,9 +240,125 @@ def static_capabilities(
     return None
 
 
+def _builtin_tool_adapter(str_engine: str) -> Any:
+    """
+    The tool adapter of an engine whose built-in tools depend on the host
+    it calls; None for the others.
+    """
+    if str_engine == "openai-responses":
+        from ..completions.ai_openai_responses_tools import (
+            AIToolAdapterOpenAIResponses,
+        )
+
+        # Early return with the Responses API's adapter.
+        return AIToolAdapterOpenAIResponses
+    if str_engine == "claude":
+        from ..completions.ai_anthropic_tools import AIToolAdapterAnthropic
+
+        # Early return with the Messages API's adapter.
+        return AIToolAdapterAnthropic
+    # Normal return: no host rule.
+    return None
+
+
+def _policy_denies(
+    policy: AIBuiltinToolPolicy, candidate: AIFallbackCandidate, str_kind: str
+) -> bool:
+    """
+    True when the lists deny a kind on a candidate's engine, by the rule a
+    client applies: an entry for the provider's name for the tool counts.
+    """
+    str_engine: str = policy_engine(candidate.engine)
+    adapter: Any = _builtin_tool_adapter(str_engine)
+    if str_engine == "google-gemini":
+        from ..completions.ai_google_gemini_tools import AIToolAdapterGoogleGemini
+
+        adapter = AIToolAdapterGoogleGemini
+    elif str_engine == "bedrock":
+        from ..completions.ai_bedrock_tools import AIToolAdapterBedrock
+
+        adapter = AIToolAdapterBedrock
+    if adapter is None:
+        # Early return: an engine with no built-in tools.
+        return not policy.is_allowed(str_engine, str_kind)
+    # Normal return with the adapter's answer.
+    return (
+        adapter.denial_reason(
+            policy, AIBuiltinTool(kind=str_kind), candidate.model or ""
+        )
+        is not None
+    )
+
+
+def static_builtin_tools(
+    candidate: AIFallbackCandidate, env_settings: EnvSettings | None = None
+) -> tuple[frozenset[str], bool]:
+    """
+    What a candidate's model has in built-in tools, without building a
+    client, by the rules the client applies: OpenAI's and Anthropic's tools
+    run only on their own API hosts.
+
+    Args:
+        candidate: The engine, model, and base URL.
+        env_settings: Settings that may hold the provider's base-URL
+            override; None reads the candidate's own URL only.
+
+    Returns:
+        (the kinds the model has, whether it takes a native tool).
+    """
+    adapter: Any = _builtin_tool_adapter(candidate.engine)
+    if adapter is not None:
+        str_base_url: str = candidate.base_url or ""
+        # Loop over the settings the engine reads, the first one set wins.
+        for str_setting in DICT_BASE_URL_SETTINGS[candidate.engine]:
+            if not str_base_url and env_settings is not None:
+                str_base_url = str(env_settings.get_setting(str_setting, "") or "")
+        if not adapter.runs_on_host(str_base_url.strip()):
+            # Early return: another host, which may not have the tools.
+            return frozenset(), False
+        # Early return with the adapter's catalog. The OpenAI table serves
+        # Chat Completions too, which has no built-in tools.
+        return (
+            frozenset(adapter.specs((candidate.model or "").strip().lower())),
+            adapter.BOOL_NATIVE_TOOLS,
+        )
+    capabilities: AICompletionsCapabilitiesBase | None = static_capabilities(candidate)
+    if capabilities is None:
+        # Early return: no table for the engine.
+        return frozenset(), False
+    # Normal return with the engine's table.
+    return (
+        frozenset(capabilities.builtin_tool_specs),
+        capabilities.supports_native_builtin_tools,
+    )
+
+
+def _lacks_capability(
+    candidate: AIFallbackCandidate,
+    capabilities: AICompletionsCapabilitiesBase,
+    str_name: str,
+    builtin_tool_policy: AIBuiltinToolPolicy,
+    env_settings: EnvSettings | None,
+) -> bool:
+    """True when a candidate's model cannot meet one required capability."""
+    if str_name == STR_NATIVE_BUILTIN_TOOLS:
+        # Early return: the host decides this flag as it does the kinds.
+        return not static_builtin_tools(candidate, env_settings)[1]
+    if not str_name.startswith(STR_BUILTIN_TOOL_CAPABILITY_PREFIX):
+        # Early return with the flag's absence.
+        return not getattr(capabilities, f"supports_{str_name}", False)
+    str_kind: str = str_name.removeprefix(STR_BUILTIN_TOOL_CAPABILITY_PREFIX)
+    # Normal return: the model has no such tool, or the policy denies it.
+    return str_kind not in static_builtin_tools(candidate, env_settings)[
+        0
+    ] or _policy_denies(builtin_tool_policy, candidate, str_kind)
+
+
 def unmet_requirements(
     requirements: AIConfigRequirements,
     list_routes: Sequence[tuple[str, Sequence[AIFallbackCandidate]]],
+    builtin_tool_policy: AIBuiltinToolPolicy | None = None,
+    env_settings: EnvSettings | None = None,
 ) -> list[str]:
     """
     Every unmet requirement, one line each.
@@ -219,10 +366,14 @@ def unmet_requirements(
     Args:
         requirements: What every route must offer.
         list_routes: (route label, its candidates with the primary first).
+        builtin_tool_policy: Which built-in tools calls may offer; None
+            allows every tool.
+        env_settings: Settings that may override a provider's base URL.
 
     Returns:
         Problems; empty when every route meets every requirement.
     """
+    policy: AIBuiltinToolPolicy = builtin_tool_policy or AIBuiltinToolPolicy()
     list_problems: list[str] = []
     # Loop over routes so each is checked on its own.
     for str_route, candidates in list_routes:
@@ -244,7 +395,9 @@ def unmet_requirements(
                 list_missing: list[str] = [
                     name
                     for name in requirements.capabilities
-                    if not getattr(capabilities, f"supports_{name}", False)
+                    if _lacks_capability(
+                        primary, capabilities, name, policy, env_settings
+                    )
                 ]
                 if list_missing:
                     list_problems.append(
@@ -265,9 +418,12 @@ def unmet_requirements(
 def enforce_requirements(
     requirements: AIConfigRequirements,
     list_routes: Sequence[tuple[str, Sequence[AIFallbackCandidate]]],
+    builtin_tool_policy: AIBuiltinToolPolicy | None = None,
+    env_settings: EnvSettings | None = None,
 ) -> list[str]:
     """
-    Checks the routes and logs, or raises in strict mode.
+    Checks the routes and logs, or raises in strict mode. A required
+    built-in tool must also be one `builtin_tool_policy` allows.
 
     Returns:
         The problems found (also logged).
@@ -278,7 +434,9 @@ def enforce_requirements(
     if requirements.empty:
         # Early return: nothing to check.
         return []
-    list_problems: list[str] = unmet_requirements(requirements, list_routes)
+    list_problems: list[str] = unmet_requirements(
+        requirements, list_routes, builtin_tool_policy, env_settings
+    )
     if list_problems and requirements.mode == "strict":
         raise ValueError(
             "completions.require (strict) is not met: " + "; ".join(list_problems)
