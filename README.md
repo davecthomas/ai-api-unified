@@ -902,7 +902,7 @@ versions did so only on `claude`). The finished turn equals the one
   `provider_options={"stream_options": None}`. The turn may then report no
   token counts.
 - Streamed turns skip the response cache and the output guardrail checks, and
-  a model pin (`provider_options["model"]`) is refused.
+  refuse a model pin (`provider_options["model"]`).
 
 `AITurnResult.thinking_text` holds the model's reasoning, on blocking and
 streamed turns. Claude Opus 4.7 and later, Sonnet 5 and 5.5, Haiku 5.5,
