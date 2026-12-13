@@ -20,6 +20,10 @@
       "capabilities": ["structured_output", "tool_use", "streaming"],
       "second_provider": true,
       "mode": "warn"
+    },
+    "builtin_tools": {
+      "allow": ["web_search", "web_fetch", "code_execution", "google-gemini:maps"],
+      "deny": ["bedrock"]
     }
   },
 

@@ -5996,6 +5996,22 @@ class AIBaseCompletions(AIBase):
         # Normal return with the validated tools.
         return tuple_tools
 
+    def set_builtin_tool_policy(self, policy: AIBuiltinToolPolicy | None) -> None:
+        """
+        Sets the built-in tool policy this client applies.
+
+        The factory calls it on each client it builds, so a client built
+        from a per-call models document follows that document's
+        `completions.builtin_tools`. A client built directly reads the
+        process's models.json.
+
+        Args:
+            policy: The policy; None goes back to the process's models.json.
+        """
+        self._builtin_tool_policy_loaded = policy
+        # Normal return after setting the policy.
+        return None
+
     def _builtin_tool_policy(self) -> AIBuiltinToolPolicy:
         """
         The models.json built-in tool policy (`completions.builtin_tools`),

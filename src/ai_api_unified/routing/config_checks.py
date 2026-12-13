@@ -17,7 +17,9 @@ building any client:
 - capabilities: each route's primary must support every listed capability
   (structured_output, tool_use, streaming, async, ...). A call starts at the
   primary, and a primary without the capability raises, so a fallback that
-  has it does not help.
+  has it does not help. `builtin_tool:<kind>` (builtin_tool:web_search)
+  requires a built-in tool the model has and `completions.builtin_tools`
+  allows.
 - second_provider: each route must hold a model on a provider other than
   its primary's, so one provider's outage cannot take the route down.
 
@@ -36,7 +38,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..ai_base import AICompletionsCapabilitiesBase
-from ..completions.ai_fallback_completions import AIFallbackCandidate
+from ..builtin_tools import FROZENSET_KIND_NAMES, AIBuiltinToolPolicy, policy_engine
+from ..completions.ai_fallback_completions import (
+    STR_BUILTIN_TOOL_CAPABILITY_PREFIX,
+    AIFallbackCandidate,
+)
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -83,7 +89,8 @@ class AIConfigRequirements(BaseModel):
     Attributes:
         capabilities: Capability names each route's primary must support,
             without the `supports_` prefix (structured_output, tool_use,
-            streaming, async, batch, token_counting, ...).
+            streaming, async, batch, token_counting, ...), or
+            `builtin_tool:<kind>` for a built-in tool.
         second_provider: True requires each route to hold a model on a
             provider other than its primary's.
         mode: "warn" logs an unmet requirement; "strict" raises.
@@ -105,12 +112,21 @@ class AIConfigRequirements(BaseModel):
             str(item).strip().lower().removeprefix("supports_") for item in value
         ]
         list_unknown: list[str] = [
-            name for name in list_names if name not in FROZENSET_CAPABILITY_FIELDS
+            name
+            for name in list_names
+            if name not in FROZENSET_CAPABILITY_FIELDS
+            and not (
+                name.startswith(STR_BUILTIN_TOOL_CAPABILITY_PREFIX)
+                and name.removeprefix(STR_BUILTIN_TOOL_CAPABILITY_PREFIX)
+                in FROZENSET_KIND_NAMES
+            )
         ]
         if list_unknown:
             raise ValueError(
                 f"Unknown capabilities {list_unknown}; expected some of "
-                f"{sorted(FROZENSET_CAPABILITY_FIELDS)}."
+                f"{sorted(FROZENSET_CAPABILITY_FIELDS)}, or "
+                f"{STR_BUILTIN_TOOL_CAPABILITY_PREFIX}<kind> with a kind from "
+                f"{sorted(FROZENSET_KIND_NAMES)}."
             )
         # Normal return with the normalized names.
         return list_names
@@ -209,9 +225,51 @@ def static_capabilities(
     return None
 
 
+def static_builtin_tools(candidate: AIFallbackCandidate) -> frozenset[str]:
+    """
+    The built-in tool kinds a candidate's model has, without building a
+    client. Empty for an engine with none, and for a server other than the
+    provider's own.
+    """
+    if candidate.base_url:
+        # Early return: the tools belong to the provider's own API.
+        return frozenset()
+    if candidate.engine == "openai-responses":
+        from ..completions.ai_openai_responses_tools import (
+            AIToolAdapterOpenAIResponses,
+        )
+
+        # Early return with the Responses API's catalog; the shared OpenAI
+        # table also serves Chat Completions, which has no built-in tools.
+        return frozenset(AIToolAdapterOpenAIResponses.specs(candidate.model or ""))
+    capabilities: AICompletionsCapabilitiesBase | None = static_capabilities(candidate)
+    # Normal return with the kinds in the engine's table.
+    return frozenset(
+        capabilities.builtin_tool_specs if capabilities is not None else ()
+    )
+
+
+def _lacks_capability(
+    candidate: AIFallbackCandidate,
+    capabilities: AICompletionsCapabilitiesBase,
+    str_name: str,
+    builtin_tool_policy: AIBuiltinToolPolicy,
+) -> bool:
+    """True when a candidate's model cannot meet one required capability."""
+    if not str_name.startswith(STR_BUILTIN_TOOL_CAPABILITY_PREFIX):
+        # Early return with the flag's absence.
+        return not getattr(capabilities, f"supports_{str_name}", False)
+    str_kind: str = str_name.removeprefix(STR_BUILTIN_TOOL_CAPABILITY_PREFIX)
+    # Normal return: the model has no such tool, or the policy denies it.
+    return str_kind not in static_builtin_tools(
+        candidate
+    ) or not builtin_tool_policy.is_allowed(policy_engine(candidate.engine), str_kind)
+
+
 def unmet_requirements(
     requirements: AIConfigRequirements,
     list_routes: Sequence[tuple[str, Sequence[AIFallbackCandidate]]],
+    builtin_tool_policy: AIBuiltinToolPolicy | None = None,
 ) -> list[str]:
     """
     Every unmet requirement, one line each.
@@ -219,10 +277,13 @@ def unmet_requirements(
     Args:
         requirements: What every route must offer.
         list_routes: (route label, its candidates with the primary first).
+        builtin_tool_policy: Which built-in tools calls may offer; None
+            allows every tool.
 
     Returns:
         Problems; empty when every route meets every requirement.
     """
+    policy: AIBuiltinToolPolicy = builtin_tool_policy or AIBuiltinToolPolicy()
     list_problems: list[str] = []
     # Loop over routes so each is checked on its own.
     for str_route, candidates in list_routes:
@@ -244,7 +305,7 @@ def unmet_requirements(
                 list_missing: list[str] = [
                     name
                     for name in requirements.capabilities
-                    if not getattr(capabilities, f"supports_{name}", False)
+                    if _lacks_capability(primary, capabilities, name, policy)
                 ]
                 if list_missing:
                     list_problems.append(
@@ -265,9 +326,11 @@ def unmet_requirements(
 def enforce_requirements(
     requirements: AIConfigRequirements,
     list_routes: Sequence[tuple[str, Sequence[AIFallbackCandidate]]],
+    builtin_tool_policy: AIBuiltinToolPolicy | None = None,
 ) -> list[str]:
     """
-    Checks the routes and logs, or raises in strict mode.
+    Checks the routes and logs, or raises in strict mode. A required
+    built-in tool must also be one `builtin_tool_policy` allows.
 
     Returns:
         The problems found (also logged).
@@ -278,7 +341,9 @@ def enforce_requirements(
     if requirements.empty:
         # Early return: nothing to check.
         return []
-    list_problems: list[str] = unmet_requirements(requirements, list_routes)
+    list_problems: list[str] = unmet_requirements(
+        requirements, list_routes, builtin_tool_policy
+    )
     if list_problems and requirements.mode == "strict":
         raise ValueError(
             "completions.require (strict) is not met: " + "; ".join(list_problems)

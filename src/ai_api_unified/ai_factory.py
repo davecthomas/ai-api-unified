@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import PrivateAttr
 
+from .builtin_tools import AIBuiltinToolPolicy
 from .ai_credentials import (
     DICT_KEY_SETTING_BY_PROVIDER,
     AIAwsCredentials,
@@ -663,7 +664,8 @@ class AIFactory:
                 application that keeps one per user. It stands in for the
                 process's models.json in the sections the factory resolves:
                 `completions` (engine, model, fallbacks, fallback_on,
-                thinking, cooldown, require), `router`, `classifier`,
+                thinking, cooldown, require, builtin_tools), `router`,
+                `classifier`,
                 `allow`, `deny`, and `model_check`, plus the
                 `config_version` and `service` labels. A field the document
                 leaves unset takes the library default, not the process's
@@ -784,6 +786,9 @@ class AIFactory:
         primary_candidate: AIFallbackCandidate = AIFallbackCandidate(
             engine=str_engine, model=str_model_name, base_url=base_url
         )
+        policy_builtin_tools: AIBuiltinToolPolicy = AIFactory._builtin_tool_policy(
+            env_settings
+        )
         enforce_requirements(
             AIFactory._resolve_requirements(env_settings=env_settings, require=require),
             [("default", [primary_candidate, *list_fallbacks])]
@@ -792,6 +797,7 @@ class AIFactory:
                 if router_config is not None
                 else []
             ),
+            builtin_tool_policy=policy_builtin_tools,
         )
         level_thinking: AIThinkingLevel | None = parse_thinking_level(thinking)
         if level_thinking is None and document is not None:
@@ -878,6 +884,9 @@ class AIFactory:
                 )
             if level_thinking is not None:
                 client.thinking_level = level_thinking
+            setter: Any = getattr(client, "set_builtin_tool_policy", None)
+            if callable(setter):
+                setter(policy_builtin_tools)
             _stamp_identity(client)
             # Normal return with the leveled client.
             return client
@@ -1049,6 +1058,20 @@ class AIFactory:
         # Normal return with the file's policy, or one that allows everything
         # (also when a test double stands in for the settings).
         return config.policy if isinstance(config, AIModelsConfig) else AIModelPolicy()
+
+    @staticmethod
+    def _builtin_tool_policy(env_settings: EnvSettings) -> AIBuiltinToolPolicy:
+        """
+        The `completions.builtin_tools` allow/deny policy of the call's
+        models document, else of models.json; open when neither sets one.
+        """
+        config: Any = env_settings.get_models_config()
+        # Normal return with the file's policy, or one that allows every tool.
+        return (
+            config.builtin_tool_policy
+            if isinstance(config, AIModelsConfig)
+            else AIBuiltinToolPolicy()
+        )
 
     @staticmethod
     def _require_allowed(

@@ -31,6 +31,7 @@ inside one request. Output guardrails still check the answer.
 from __future__ import annotations
 
 import fnmatch
+import logging
 from contextvars import ContextVar
 from datetime import date
 from decimal import Decimal
@@ -40,6 +41,8 @@ from typing import Any, Iterable, Mapping
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ai_api_unified.ai_provider_exceptions import AiProviderCapabilityUnsupportedError
+
+_LOGGER: logging.Logger = logging.getLogger(__name__)
 
 
 class AIBuiltinToolKind(str, Enum):
@@ -599,6 +602,7 @@ BUILTIN_TOOL_REPORT_SINK: ContextVar[list[AIBuiltinToolReport] | None] = Context
 
 # Any engine, in a policy pattern.
 STR_ANY_ENGINE: str = "*"
+STR_ANY_KIND: str = "*"
 
 # The engines that have built-in tools, as a policy names them.
 ENGINE_CLAUDE: str = "claude"
@@ -635,9 +639,9 @@ class AIBuiltinToolPolicy(BaseModel):
     `completions.builtin_tools` section of models.json.
 
     Entries are `engine:kind` globs (`claude:web_search`,
-    `openai-responses:code_*`, `bedrock:*`). An entry with no colon names a
-    kind on every engine: `web_search` means `*:web_search`, and `*` means
-    every tool. Deny wins over allow, and an empty allow list allows every
+    `openai-responses:code_*`, `bedrock:*`). An entry with no colon is an
+    engine, meaning all its tools (`bedrock`), or a kind on every engine
+    (`web_search` means `*:web_search`, and `*` every tool). Deny wins over allow, and an empty allow list allows every
     tool, as for the model lists. `"deny": ["*"]` allows none.
 
     The engines are claude, openai-responses, google-gemini, and bedrock.
@@ -668,13 +672,10 @@ class AIBuiltinToolPolicy(BaseModel):
             if not str_pattern:
                 continue
             str_engine, str_colon, str_kind = str_pattern.partition(":")
-            if not str_colon:
-                if policy_engine(str_pattern) in FROZENSET_POLICY_ENGINES:
-                    raise ValueError(
-                        f"{str_pattern!r} names an engine, and an entry with "
-                        f"no colon names a tool. Write '{str_pattern}:*' for "
-                        "every built-in tool of that engine."
-                    )
+            if not str_colon and policy_engine(str_pattern) in FROZENSET_POLICY_ENGINES:
+                # A bare engine means all of it, as in the model lists.
+                str_kind = STR_ANY_KIND
+            elif not str_colon:
                 str_engine, str_kind = STR_ANY_ENGINE, str_pattern
             str_engine = policy_engine(str_engine) or STR_ANY_ENGINE
             if (
@@ -686,7 +687,20 @@ class AIBuiltinToolPolicy(BaseModel):
                     "built-in tools. Engines: "
                     f"{', '.join(sorted(FROZENSET_POLICY_ENGINES))}."
                 )
-            list_out.append(f"{str_engine}:{str_kind.strip() or '*'}")
+            str_kind = str_kind.strip() or STR_ANY_KIND
+            if str_kind not in FROZENSET_KIND_NAMES and not any(
+                char in str_kind for char in STR_GLOB_CHARACTERS
+            ):
+                # Not an error: a provider tool with no kind goes by its
+                # provider name. A typo in a deny list must not be silent.
+                _LOGGER.warning(
+                    "completions.builtin_tools entry %r names no built-in tool "
+                    "kind, so it matches only a provider tool called %r. Kinds: %s.",
+                    str_pattern,
+                    str_kind,
+                    ", ".join(sorted(FROZENSET_KIND_NAMES)),
+                )
+            list_out.append(f"{str_engine}:{str_kind}")
         # Normal return with the normalized patterns.
         return list_out
 

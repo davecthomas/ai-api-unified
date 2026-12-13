@@ -1,0 +1,224 @@
+# tests/test_builtin_tools_policy.py
+"""
+The built-in tool allow and deny lists (`completions.builtin_tools` in
+models.json): how entries are read, what a denied tool does to a client's
+capabilities and calls, which document a client follows, fallback
+eligibility, and `builtin_tool:<kind>` as a startup requirement.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import pickle
+from pathlib import Path
+from typing import Any, Iterator
+from unittest.mock import patch
+
+import pytest
+from pydantic import ValidationError
+
+from ai_api_unified import (
+    AIBuiltinTool,
+    AiBuiltinToolDeniedError,
+    AIBuiltinToolPolicy,
+    AIConfigRequirements,
+    AIFactory,
+)
+from ai_api_unified.ai_models_config import clear_models_config_cache
+from ai_api_unified.completions.ai_fallback_completions import (
+    AIFallbackCandidate,
+    _builtin_tool_capabilities,
+    _has_capability,
+)
+from ai_api_unified.routing.config_checks import unmet_requirements
+
+MESSAGES: list[dict[str, Any]] = [{"role": "user", "content": "Hi"}]
+DICT_KEYS: dict[str, str] = {
+    "OPENAI_API_KEY": "test-key",
+    "ANTHROPIC_API_KEY": "test-key",
+}
+
+
+@pytest.fixture()
+def process_config(tmp_path: Path) -> Iterator[Any]:
+    """Makes a models.json the process's own for one test."""
+    list_patches: list[Any] = []
+
+    def _use(dict_config: dict[str, Any]) -> None:
+        path = tmp_path / "models.json"
+        path.write_text(json.dumps(dict_config))
+        clear_models_config_cache()
+        patcher = patch.dict(os.environ, {"AI_MODELS_CONFIG": str(path), **DICT_KEYS})
+        patcher.start()
+        list_patches.append(patcher)
+
+    yield _use
+    for patcher in list_patches:
+        patcher.stop()
+    clear_models_config_cache()
+
+
+def _completions(**fields: Any) -> dict[str, Any]:
+    return {
+        "completions": {
+            "engine": "openai-responses",
+            "model": "gpt-6-luna",
+            **fields,
+        }
+    }
+
+
+class TestEntries:
+    def test_no_list_allows_every_tool(self) -> None:
+        policy = AIBuiltinToolPolicy()
+        assert policy.open
+        assert policy.is_allowed("claude", "web_search")
+        assert policy.is_allowed("openai-responses", "any_native_tool")
+
+    def test_an_allow_list_allows_only_what_it_names(self) -> None:
+        policy = AIBuiltinToolPolicy(allow=["web_search", "claude:code_*"])
+        assert policy.is_allowed("bedrock", "web_search")
+        assert policy.is_allowed("claude", "code_execution")
+        assert not policy.is_allowed("google-gemini", "code_execution")
+
+    def test_deny_wins_over_allow(self) -> None:
+        policy = AIBuiltinToolPolicy(allow=["*"], deny=["claude:mcp"])
+        assert not policy.is_allowed("claude", "mcp")
+        assert policy.is_allowed("openai-responses", "mcp")
+
+    def test_denying_the_star_allows_none(self) -> None:
+        policy = AIBuiltinToolPolicy(deny=["*"])
+        assert not policy.is_allowed("claude", "web_search")
+        assert not policy.is_allowed("bedrock", "nova_grounding")
+
+    def test_a_bare_engine_means_all_its_tools(self) -> None:
+        policy = AIBuiltinToolPolicy(deny=["bedrock", "openai"])
+        assert policy.deny == ["bedrock:*", "openai-responses:*"]
+        assert not policy.is_allowed("bedrock", "web_search")
+        # The engine tokens for Bedrock's model families mean Bedrock too.
+        assert not policy.is_allowed("nova", "web_search")
+        assert policy.is_allowed("claude", "web_search")
+
+    def test_an_unknown_engine_fails_at_load(self) -> None:
+        with pytest.raises(ValidationError, match="opnai"):
+            AIBuiltinToolPolicy(deny=["opnai:web_search"])
+
+    def test_a_name_that_is_no_kind_is_warned_about(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger="ai_api_unified.builtin_tools"):
+            policy = AIBuiltinToolPolicy(deny=["web_serch"])
+            AIBuiltinToolPolicy(deny=["web_search", "code_*", "claude"])
+        assert len(caplog.records) == 1 and "web_serch" in caplog.text
+        assert not policy.is_allowed("claude", "web_serch")
+
+
+class TestClient:
+    def test_a_denied_tool_is_unlisted_and_refused(self, process_config: Any) -> None:
+        process_config(
+            _completions(builtin_tools={"deny": ["openai-responses:mcp", "shell"]})
+        )
+        client = AIFactory.get_ai_completions_client()
+        specs = client.capabilities.builtin_tool_specs
+        assert "web_search" in specs and "mcp" not in specs and "shell" not in specs
+        with pytest.raises(AiBuiltinToolDeniedError) as info:
+            client.send_conversation("s", MESSAGES, builtin_tools=["shell"])
+        assert info.value.kind == "shell"
+        assert info.value.engine == "openai-responses"
+        assert "*:shell" in info.value.reason
+        assert "completions.builtin_tools" in str(info.value)
+
+    def test_native_tools_are_matched_by_provider_name(
+        self, process_config: Any
+    ) -> None:
+        process_config(_completions(builtin_tools={"allow": ["web_search"]}))
+        client = AIFactory.get_ai_completions_client()
+        with pytest.raises(AiBuiltinToolDeniedError, match="computer"):
+            client.send_conversation(
+                "s",
+                MESSAGES,
+                builtin_tools=[AIBuiltinTool.native_tool("computer")],
+            )
+
+    def test_a_one_shot_prompt_is_refused_too(self, process_config: Any) -> None:
+        from ai_api_unified.ai_base import AICompletionsPromptParamsBase
+
+        process_config(_completions(builtin_tools={"deny": ["*"]}))
+        client = AIFactory.get_ai_completions_client()
+        with pytest.raises(AiBuiltinToolDeniedError):
+            client.send_prompt(
+                "Hi",
+                other_params=AICompletionsPromptParamsBase(
+                    builtin_tools=["web_search"]
+                ),
+            )
+
+    def test_a_document_replaces_the_process_lists(self, process_config: Any) -> None:
+        process_config(_completions(builtin_tools={"deny": ["web_search"]}))
+        document = _completions(builtin_tools={"deny": ["mcp"]})
+        client = AIFactory.get_ai_completions_client(config=document)
+        specs = client.capabilities.builtin_tool_specs
+        assert "web_search" in specs and "mcp" not in specs
+        # A document with no lists allows every tool, as for other fields.
+        client = AIFactory.get_ai_completions_client(config=_completions())
+        assert {"web_search", "mcp"} <= set(client.capabilities.builtin_tool_specs)
+
+    def test_the_error_survives_pickling(self) -> None:
+        error = AiBuiltinToolDeniedError("no", engine="claude", kind="mcp", reason="r")
+        copy = pickle.loads(pickle.dumps(error))
+        assert (copy.engine, copy.kind, copy.reason, str(copy)) == (
+            "claude",
+            "mcp",
+            "r",
+            "no",
+        )
+
+    def test_a_denied_tool_makes_a_fallback_ineligible(
+        self, process_config: Any
+    ) -> None:
+        need = _builtin_tool_capabilities(["web_search"])[0]
+        process_config(_completions())
+        assert _has_capability(AIFactory.get_ai_completions_client(), need)
+        client = AIFactory.get_ai_completions_client(
+            config=_completions(builtin_tools={"deny": ["web_search"]})
+        )
+        assert not _has_capability(client, need)
+
+
+class TestRequirement:
+    def _problems(
+        self, engine: str, model: str, policy: AIBuiltinToolPolicy | None = None
+    ) -> list[str]:
+        return unmet_requirements(
+            AIConfigRequirements(capabilities=["builtin_tool:web_search"]),
+            [("default", [AIFallbackCandidate(engine=engine, model=model)])],
+            policy,
+        )
+
+    def test_a_route_needs_a_primary_with_the_tool(self) -> None:
+        assert self._problems("openai-responses", "gpt-6-luna") == []
+        assert self._problems("claude", "claude-haiku-5-5") == []
+        # Chat Completions has no built-in tools.
+        assert "builtin_tool:web_search" in self._problems("openai", "gpt-6-luna")[0]
+
+    def test_a_tool_the_lists_deny_does_not_count(self) -> None:
+        policy = AIBuiltinToolPolicy(deny=["openai"])
+        assert self._problems("openai-responses", "gpt-6-luna", policy)
+        assert self._problems("claude", "claude-haiku-5-5", policy) == []
+
+    def test_an_unknown_kind_is_refused(self) -> None:
+        with pytest.raises(ValidationError, match="builtin_tool:time_travel"):
+            AIConfigRequirements(capabilities=["builtin_tool:time_travel"])
+
+    def test_the_factory_checks_it_against_the_lists(self, process_config: Any) -> None:
+        dict_require = {
+            "capabilities": ["builtin_tool:web_search"],
+            "mode": "strict",
+        }
+        process_config(
+            _completions(require=dict_require, builtin_tools={"deny": ["web_search"]})
+        )
+        with pytest.raises(ValueError, match="builtin_tool:web_search"):
+            AIFactory.get_ai_completions_client()
