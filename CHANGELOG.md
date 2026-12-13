@@ -8,38 +8,58 @@ version lives in `pyproject.toml` (see the README release section).
 
 ### Added
 
-- Built-in tools: a model can use a tool its provider runs. The kinds are
-  `web_search` and `web_fetch`. Pass `builtin_tools=[...]` to
-  `send_conversation`, `asend_conversation`, `send_conversation_streaming`,
-  or `asend_conversation_streaming`, or set
+- Built-in tools: a model can use the tools its provider defines. Pass
+  `builtin_tools=[...]` to `send_conversation`, `asend_conversation`,
+  `send_conversation_streaming`, or `asend_conversation_streaming`, or set
   `AICompletionsPromptParamsBase(builtin_tools=[...])` on a one-shot prompt.
-  An entry is a kind name, an `AIBuiltinToolKind`, or an `AIBuiltinTool` with
-  `max_uses`, `allowed_domains`, or `blocked_domains`.
-- `capabilities.builtin_tools` lists the kinds a model has. Claude on
-  Anthropic's API has both. The `openai-responses` engine has `web_search`.
-  Gemini 2.5, 3, and 4 have both. Amazon Nova 2 on a US inference profile has
-  `web_search`. Every other engine and model has none.
-- `capabilities.builtin_tool_options` lists what those tools accept on the
-  model: `max_uses`, `domain_filters`, and `with_own_tools`.
+  The kinds the provider runs are `web_search`, `web_fetch`,
+  `code_execution`, `file_search`, `image_generation`, `maps`, `mcp`,
+  `tool_search`, and `advisor`. The kinds your code runs are `shell`,
+  `text_editor`, `apply_patch`, and `memory`.
+- `AIBuiltinTool.native_tool(...)` offers any other provider tool by its
+  provider name.
+- `completions.builtin_tools` in `models.json` holds an allow list and a deny
+  list of `engine:kind` patterns. Deny wins, and with no list every tool is
+  allowed. A denied tool is left out of `capabilities`, and a call that offers
+  it raises `AiBuiltinToolDeniedError`.
+- `completions.require.capabilities` accepts `builtin_tool:<kind>`.
+- `capabilities.builtin_tools` lists the kinds a model has.
+  `capabilities.builtin_tool_specs` describes each one: who runs it, its
+  options, and whether it can share a turn with your own tools.
+  `capabilities.supports_native_builtin_tools` says whether the engine takes a
+  provider tool by name. The `claude`, `openai-responses`, `google-gemini`,
+  and `bedrock` engines have built-in tools.
 - `AITurnResult` and `AIPromptResult` report `builtin_tool_uses` (how many
-  times each kind ran) and `sources` (the pages the answer cites, as
-  `AISource`).
-- `AIRequestCostLineItem` reports `builtin_tool_uses` and `builtin_tool_usd`.
-  The provider's fee for each use is part of `usd_cost` and `total_usd`.
+  times each kind ran), `sources` (the pages the answer cites, as
+  `AISource`), and `builtin_tool_calls` (each use with its input, output, and
+  files).
+- `AIToolCall.builtin_tool` names the kind when the model asks your code to
+  run a built-in tool.
+- `AITool.defer_loading` keeps a tool out of the model's context until
+  `tool_search` finds it.
+- `AIRequestCostLineItem` reports `builtin_tool_uses`, `builtin_tool_usd`,
+  `builtin_tool_unpriced`, and `turn_id`. The provider's fee for each use is
+  part of `usd_cost` and `total_usd`. `AIRequestCostReport` sums the uses and
+  the fees.
 - `AIFinishReason.PAUSED` (`"paused"`), for a Claude turn that is still
   paused after the library's 5 resumes.
-- `AIBuiltinTool`, `AIBuiltinToolKind`, `AIBuiltinToolOption`, and `AISource`
-  are exported from `ai_api_unified`.
+- `AiProviderRefusalError` and `AiProviderTurnPausedError`, both
+  `RuntimeError`s, for a prompt that has no answer to return.
 
 ### Changed
 
 - Claude's `pause_turn` stop reason reported `finish_reason` `"complete"`.
   The `claude` engine now resumes a paused turn, up to 5 times, and returns
-  the whole turn. A turn it cannot finish reports `"paused"`.
+  the whole turn. A turn it cannot finish reports `"paused"`. The resumed
+  calls share one cost report.
+- A request Claude declines raises `AiProviderRefusalError` on the prompt and
+  structured paths, which raised a plain `RuntimeError`.
 - The response cache never stores or serves a call that offers a built-in
   tool.
-- A fallback chain skips a candidate whose model lacks a requested built-in
-  tool kind.
+- A fallback chain skips a candidate that cannot serve the call's built-in
+  tools with the options set.
+- `unpriced_calls` also counts a call that ran a built-in tool with no price
+  on record.
 - `strict_schema_prompt` raises `AiProviderCapabilityUnsupportedError` when
   its parameters offer a built-in tool.
 
