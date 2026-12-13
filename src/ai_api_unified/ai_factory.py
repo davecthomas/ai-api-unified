@@ -798,6 +798,7 @@ class AIFactory:
                 else []
             ),
             builtin_tool_policy=policy_builtin_tools,
+            env_settings=env_settings,
         )
         level_thinking: AIThinkingLevel | None = parse_thinking_level(thinking)
         if level_thinking is None and document is not None:

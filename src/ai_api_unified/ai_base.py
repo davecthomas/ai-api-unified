@@ -861,6 +861,10 @@ class AITurnResult(BaseModel):
     # Each use of a tool the provider ran this turn, in order: what the
     # model asked for and what came back (text, files).
     builtin_tool_calls: list[AIBuiltinToolCall] = Field(default_factory=list)
+    # The provider sandbox the turn ran code in (Claude); None without one.
+    # extend_messages_with_turn carries it to the next call of a turn that is
+    # not finished, so its files are still there.
+    container_id: str | None = None
 
 
 class AIConversationStreamEvent(BaseModel):
@@ -6106,7 +6110,9 @@ class AIBaseCompletions(AIBase):
             "supports_native_builtin_tools": bool(adapter.BOOL_NATIVE_TOOLS),
         }
 
-    def serves_builtin_tools(self, builtin_tools: Any, *, own_tools: bool) -> bool:
+    def serves_builtin_tools(
+        self, builtin_tools: Any, *, own_tools: bool, one_shot: bool = False
+    ) -> bool:
         """
         True when this client can serve a call's built-in tools as asked:
         the model has each kind, models.json allows it, and the provider
@@ -6115,9 +6121,11 @@ class AIBaseCompletions(AIBase):
         Args:
             builtin_tools: The call's built-in tools.
             own_tools: True when the call also offers the caller's own tools.
+            one_shot: True for a prompt, which has no turn for the caller to
+                answer a tool.
         """
         try:
-            self._checked_builtin_tools(
+            tuple_checked: tuple[AIBuiltinTool, ...] = self._checked_builtin_tools(
                 builtin_tools,
                 (
                     [AITool(name="t", description="", input_schema={})]
@@ -6125,6 +6133,8 @@ class AIBaseCompletions(AIBase):
                     else []
                 ),
             )
+            if one_shot:
+                self._require_no_caller_run(tuple_checked)
         except (
             AiProviderCapabilityUnsupportedError,
             AiBuiltinToolDeniedError,
@@ -6198,19 +6208,7 @@ class AIBaseCompletions(AIBase):
         tuple_checked: tuple[AIBuiltinTool, ...] = self._checked_builtin_tools(
             tuple_tools, []
         )
-        dict_specs: dict[str, AIBuiltinToolSpec] = self.capabilities.builtin_tool_specs
-        list_caller_run: list[str] = [
-            tool.kind
-            for tool in tuple_checked
-            if not tool.native
-            and self.TOOL_ADAPTER.needs_caller(tool, dict_specs[tool.kind])
-        ]
-        if list_caller_run:
-            raise AiProviderCapabilityUnsupportedError(
-                f"The built-in tool {', '.join(list_caller_run)}, as offered, "
-                "needs the caller to answer it, which a one-shot prompt has no "
-                "turn for. Use send_conversation and answer its tool calls."
-            )
+        self._require_no_caller_run(tuple_checked)
         # The turn is built from the shared prompt parameters. A field only
         # one engine's parameter class has (Gemini's top_p, say) has no
         # place on it, and dropping one the caller set would change the
@@ -6238,6 +6236,34 @@ class AIBaseCompletions(AIBase):
             str_system_prompt,
             self._builtin_prompt_messages(str_prompt, other_params),
         )
+
+    def _require_no_caller_run(self, tuple_tools: tuple[AIBuiltinTool, ...]) -> None:
+        """
+        Refuses, for a one-shot prompt, a tool the caller has to answer.
+
+        Args:
+            tuple_tools: The prompt's tools, already checked for this model.
+
+        Raises:
+            AiProviderCapabilityUnsupportedError: A tool needs the caller.
+        """
+        adapter: Any = self.TOOL_ADAPTER
+        dict_specs: dict[str, AIBuiltinToolSpec] = self.capabilities.builtin_tool_specs
+        list_caller_run: list[str] = [
+            tool.kind
+            for tool in tuple_tools
+            if not tool.native
+            and adapter is not None
+            and adapter.needs_caller(tool, dict_specs[tool.kind])
+        ]
+        if list_caller_run:
+            raise AiProviderCapabilityUnsupportedError(
+                f"The built-in tool {', '.join(list_caller_run)}, as offered, "
+                "needs the caller to answer it, which a one-shot prompt has no "
+                "turn for. Use send_conversation and answer its tool calls."
+            )
+        # Normal return: the provider runs every tool.
+        return None
 
     def _builtin_prompt_text(self, turn: AITurnResult) -> str:
         """

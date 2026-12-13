@@ -988,8 +988,10 @@ builtin_tools = [
 
 A domain is a host name with no scheme: `pypi.org`, never
 `https://pypi.org`. A list holds up to 100 domains. Set `allowed_domains` or
-`blocked_domains`, never both. List each kind once, except `mcp`, which takes
-one entry per server.
+`blocked_domains`, never both. An empty `allowed_domains`, or an empty
+`allowed_tools` on `mcp`, raises `ValueError`: leave the option out to allow
+everything, or leave the tool out to allow nothing. List each kind once, except
+`mcp`, which takes one entry per server.
 
 #### What a model offers
 
@@ -1196,7 +1198,8 @@ and one cost report.
 A turn that is still paused after 5 resumes has `finish_reason` `"paused"`
 (`AIFinishReason.PAUSED`). To continue it, append the turn with
 `extend_messages_with_turn` and call `send_conversation` again with no new
-user message. A one-shot prompt in that state raises
+user message. The turn goes on in the sandbox it was using, with its files.
+`turn.container_id` names that sandbox. A one-shot prompt in that state raises
 `AiProviderTurnPausedError`, and a prompt the model declines raises
 `AiProviderRefusalError`. Both are `RuntimeError`s. A streamed prompt raises
 them after its last text piece.

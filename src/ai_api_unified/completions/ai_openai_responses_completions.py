@@ -19,7 +19,6 @@ import json
 import logging
 from collections.abc import Iterator
 from typing import Any, ClassVar, Type
-from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
@@ -65,9 +64,6 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
     `client.responses`.
     """
 
-    # Hosts that run OpenAI's built-in tools: OpenAI's own API. A gateway or
-    # proxy behind a base-URL override may not.
-    TUPLE_OPENAI_API_HOST_SUFFIXES: ClassVar[tuple[str, ...]] = ("api.openai.com",)
     # The Responses API's tool shapes and its catalog of built-in tools.
     TOOL_ADAPTER: ClassVar[type[AIToolAdapterOpenAIResponses]] = (
         AIToolAdapterOpenAIResponses
@@ -75,12 +71,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
 
     def _targets_openai_api(self) -> bool:
         """True when requests go to OpenAI's own API, not another host."""
-        str_host: str = (urlparse(str(self.base_url or "")).hostname or "").lower()
         # Normal return with whether the host is OpenAI's.
-        return any(
-            str_host == str_suffix or str_host.endswith("." + str_suffix)
-            for str_suffix in self.TUPLE_OPENAI_API_HOST_SUFFIXES
-        )
+        return self.TOOL_ADAPTER.runs_on_host(str(self.base_url or ""))
 
     @property
     def capabilities(self) -> AICompletionsCapabilitiesBase:

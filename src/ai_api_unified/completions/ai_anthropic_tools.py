@@ -74,6 +74,7 @@ class AIToolAdapterAnthropic(AIToolAdapter):
 
     STR_ENGINE: ClassVar[str] = "claude"
     BOOL_NATIVE_TOOLS: ClassVar[bool] = True
+    TUPLE_API_HOSTS: ClassVar[tuple[str, ...]] = ("api.anthropic.com",)
 
     # Each kind's Messages tool type and tool name. Web search and web
     # fetch use the basic versions: every model that has the tool accepts
@@ -273,6 +274,31 @@ class AIToolAdapterAnthropic(AIToolAdapter):
     # ── Request ──────────────────────────────────────────────────────────
 
     @classmethod
+    def uses_sandbox(cls, list_provider_tools: list[dict[str, Any]]) -> bool:
+        """
+        Whether a request's tools can run code, which is when the API lets
+        it name a sandbox: code execution, and the web search and web fetch
+        versions after the basic ones, which filter results with code.
+
+        Args:
+            list_provider_tools: The request's tool definitions.
+        """
+        # Loop over the tools for one that runs code.
+        for dict_tool in list_provider_tools:
+            str_type: str = str(dict_tool.get("type") or "")
+            str_kind: str | None = cls.builtin_kind_of_type(str_type)
+            if str_kind == KIND_CODE_EXECUTION:
+                # Early return: code execution itself.
+                return True
+            if str_kind in (KIND_WEB_SEARCH, KIND_WEB_FETCH) and (
+                str_type > cls.DICT_TOOL_TYPES[str_kind][0]
+            ):
+                # Early return: a later version; the types end in a date.
+                return True
+        # Normal return: nothing runs code.
+        return False
+
+    @classmethod
     def history_betas(cls, list_messages: list[Any]) -> list[str]:
         """
         The beta flags a conversation's earlier turns need: the Messages API
@@ -389,7 +415,7 @@ class AIToolAdapterAnthropic(AIToolAdapter):
             "mcp_server_name": str(dict_options.get(OPTION_SERVER_LABEL) or ""),
         }
         list_allowed: Any = dict_options.get(OPTION_ALLOWED_TOOLS)
-        if list_allowed:
+        if list_allowed is not None:
             # Off by default, then on for each tool the caller named.
             dict_toolset["default_config"] = {"enabled": False}
             dict_toolset["configs"] = {

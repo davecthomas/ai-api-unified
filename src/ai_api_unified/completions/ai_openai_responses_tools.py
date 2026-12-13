@@ -97,6 +97,7 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
 
     STR_ENGINE: ClassVar[str] = "openai-responses"
     BOOL_NATIVE_TOOLS: ClassVar[bool] = True
+    TUPLE_API_HOSTS: ClassVar[tuple[str, ...]] = ("api.openai.com",)
     DICT_TYPE_KINDS: ClassVar[dict[str, str]] = {
         "web_search": KIND_WEB_SEARCH,
         "web_search_preview": KIND_WEB_SEARCH,

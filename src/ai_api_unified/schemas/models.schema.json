@@ -453,7 +453,20 @@
               "streaming",
               "structured_output",
               "token_counting",
-              "tool_use"
+              "tool_use",
+              "builtin_tool:advisor",
+              "builtin_tool:apply_patch",
+              "builtin_tool:code_execution",
+              "builtin_tool:file_search",
+              "builtin_tool:image_generation",
+              "builtin_tool:maps",
+              "builtin_tool:mcp",
+              "builtin_tool:memory",
+              "builtin_tool:shell",
+              "builtin_tool:text_editor",
+              "builtin_tool:tool_search",
+              "builtin_tool:web_fetch",
+              "builtin_tool:web_search"
             ]
           },
           "title": "Capabilities",

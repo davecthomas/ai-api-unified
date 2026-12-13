@@ -38,7 +38,14 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any, Iterable, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from ai_api_unified.ai_provider_exceptions import AiProviderCapabilityUnsupportedError
 
@@ -278,8 +285,12 @@ class AIBuiltinTool(BaseModel):
 
     @field_validator("allowed_domains", "blocked_domains", mode="before")
     @classmethod
-    def _clean_domains(cls, value: Any) -> Any:
-        """Strips each domain; rejects a scheme, an empty entry, a long list."""
+    def _clean_domains(cls, value: Any, info: ValidationInfo) -> Any:
+        """
+        Strips each domain; rejects a scheme, an empty entry, a long list,
+        and an empty allow list: dropping that one would let the tool use
+        every domain, the opposite of what it says.
+        """
         if value is None:
             # Early return: no filter.
             return None
@@ -298,7 +309,12 @@ class AIBuiltinTool(BaseModel):
             raise ValueError(
                 f"a domain filter holds at most {INT_MAX_FILTER_DOMAINS} domains."
             )
-        # Normal return with the cleaned list, or None for an empty one.
+        if not list_domains and info.field_name == "allowed_domains":
+            raise ValueError(
+                "allowed_domains is empty. Leave it out to allow every domain, "
+                "or leave the tool out to allow none."
+            )
+        # Normal return with the cleaned list, or None for nothing blocked.
         return tuple(list_domains) or None
 
     @model_validator(mode="after")
@@ -328,6 +344,16 @@ class AIBuiltinTool(BaseModel):
             )
         if self.allowed_domains and self.blocked_domains:
             raise ValueError("set allowed_domains or blocked_domains, not both.")
+        if self.kind == AIBuiltinToolKind.MCP.value:
+            allowed_tools: Any = self.options.get("allowed_tools")
+            if isinstance(allowed_tools, (list, tuple, set, frozenset)) and (
+                not allowed_tools
+            ):
+                # OpenAI reads an empty list as every tool of the server.
+                raise ValueError(
+                    "allowed_tools is empty. Leave it out to offer every tool "
+                    "of the MCP server, or leave the server out to offer none."
+                )
         # Normal return with the valid tool.
         return self
 

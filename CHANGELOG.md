@@ -43,6 +43,8 @@ version lives in `pyproject.toml` (see the README release section).
   the fees.
 - `AIFinishReason.PAUSED` (`"paused"`), for a Claude turn that is still
   paused after the library's 5 resumes.
+- `AITurnResult.container_id`, the sandbox a Claude turn ran code in. The next
+  call of an unfinished turn continues in it.
 - `AiProviderRefusalError` and `AiProviderTurnPausedError`, both
   `RuntimeError`s, for a prompt that has no answer to return.
 

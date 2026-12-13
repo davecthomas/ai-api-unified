@@ -27,6 +27,7 @@ from ai_api_unified import (
     AIFactory,
 )
 from ai_api_unified.ai_models_config import clear_models_config_cache
+from ai_api_unified.config_schema import models_config_schema
 from ai_api_unified.completions.ai_fallback_completions import (
     AIFallbackCandidate,
     _builtin_tool_capabilities,
@@ -178,6 +179,24 @@ class TestClient:
             "no",
         )
 
+    def test_a_prompt_skips_a_fallback_whose_tool_needs_the_caller(
+        self, process_config: Any
+    ) -> None:
+        # OpenAI can run the shell itself; Claude asks the caller to.
+        tool = AIBuiltinTool(
+            kind="shell", options={"environment": {"type": "container_auto"}}
+        )
+        process_config(_completions())
+        openai_client = AIFactory.get_ai_completions_client()
+        claude_client = AIFactory.get_ai_completions_client(
+            config=_completions(engine="claude", model="claude-haiku-5-5")
+        )
+        prompt_need = _builtin_tool_capabilities([tool], bool_one_shot=True)[0]
+        turn_need = _builtin_tool_capabilities([tool])[0]
+        assert _has_capability(openai_client, prompt_need)
+        assert not _has_capability(claude_client, prompt_need)
+        assert _has_capability(claude_client, turn_need)
+
     def test_a_denied_tool_makes_a_fallback_ineligible(
         self, process_config: Any
     ) -> None:
@@ -300,6 +319,68 @@ class TestRequirement:
         policy = AIBuiltinToolPolicy(deny=["openai"])
         assert self._problems("openai-responses", "gpt-6-luna", policy)
         assert self._problems("claude", "claude-haiku-5-5", policy) == []
+
+    @pytest.mark.parametrize(
+        ("engine", "model", "base_url", "bool_met"),
+        [
+            ("openai-responses", "gpt-6-luna", "https://api.openai.com/v1", True),
+            ("openai-responses", "gpt-6-luna", "https://us.api.openai.com/v1", True),
+            ("openai-responses", "gpt-6-luna", "https://proxy.example/v1", False),
+            ("claude", "claude-haiku-5-5", "https://api.anthropic.com", True),
+            ("claude", "claude-haiku-5-5", "https://proxy.example", False),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "str_need", ["builtin_tool:web_search", "native_builtin_tools"]
+    )
+    def test_the_host_decides_as_it_does_for_a_client(
+        self, engine: str, model: str, base_url: str, bool_met: bool, str_need: str
+    ) -> None:
+        def _unmet(env_settings: Any, **fields: Any) -> list[str]:
+            return unmet_requirements(
+                AIConfigRequirements(capabilities=[str_need]),
+                [
+                    (
+                        "default",
+                        [AIFallbackCandidate(engine=engine, model=model, **fields)],
+                    )
+                ],
+                env_settings=env_settings,
+            )
+
+        assert (_unmet(None, base_url=base_url) == []) is bool_met
+        # The provider's base-URL setting counts as the client reads it.
+        settings = Mock()
+        settings.get_setting.side_effect = lambda name, default=None: (
+            base_url if name.endswith("_BASE_URL_OVERRIDE") else default
+        )
+        assert (_unmet(settings) == []) is bool_met
+        with patch.dict(os.environ, DICT_KEYS):
+            client = AIFactory.get_ai_completions_client(
+                completions_engine=engine, model_name=model, base_url=base_url
+            )
+        assert client.capabilities.supports_native_builtin_tools is bool_met
+        assert ("web_search" in client.capabilities.builtin_tool_specs) is bool_met
+
+    def test_chat_completions_takes_no_native_tool(self) -> None:
+        assert unmet_requirements(
+            AIConfigRequirements(capabilities=["native_builtin_tools"]),
+            [("default", [AIFallbackCandidate(engine="openai", model="gpt-6-luna")])],
+        )
+
+    def test_the_schema_takes_what_the_loader_takes(self) -> None:
+        jsonschema = pytest.importorskip("jsonschema")
+        document = {
+            "completions": {
+                "require": {
+                    "capabilities": ["builtin_tool:web_search", "native_builtin_tools"]
+                }
+            }
+        }
+        jsonschema.validate(document, models_config_schema())
+        document["completions"]["require"]["capabilities"] = ["builtin_tool:nope"]
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(document, models_config_schema())
 
     def test_an_unknown_kind_is_refused(self) -> None:
         with pytest.raises(ValidationError, match="builtin_tool:time_travel"):

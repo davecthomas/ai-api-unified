@@ -94,11 +94,21 @@ def _patch_models_schema(dict_schema: dict[str, Any]) -> dict[str, Any]:
         "default": None,
         "title": "Thinking",
     }
-    from .routing.config_checks import FROZENSET_CAPABILITY_FIELDS
+    from .builtin_tools import FROZENSET_KIND_NAMES
+    from .routing.config_checks import (
+        FROZENSET_CAPABILITY_FIELDS,
+        STR_BUILTIN_TOOL_CAPABILITY_PREFIX,
+    )
 
     dict_defs["AIConfigRequirements"]["properties"]["capabilities"]["items"] = {
         "type": "string",
-        "enum": sorted(FROZENSET_CAPABILITY_FIELDS),
+        "enum": [
+            *sorted(FROZENSET_CAPABILITY_FIELDS),
+            *(
+                f"{STR_BUILTIN_TOOL_CAPABILITY_PREFIX}{str_kind}"
+                for str_kind in sorted(FROZENSET_KIND_NAMES)
+            ),
+        ],
     }
     dict_defs["AIClassifierSelection"]["properties"]["thinking"] = {
         "anyOf": [{"$ref": "#/$defs/AIThinkingLevel"}, {"type": "null"}],

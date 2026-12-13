@@ -6,6 +6,7 @@ resume, the one-shot prompt path, the response cache skip, the cost line
 item, and fallback candidate skipping.
 """
 
+import json
 import os
 from decimal import Decimal
 from types import SimpleNamespace
@@ -1186,3 +1187,103 @@ def test_a_stream_the_caller_abandons_keeps_its_cost_scope() -> None:
     # The provider call ends, and records its cost, before the report.
     assert list_order[0] == "provider call closed"
     assert "report built" in list_order
+
+
+# ── An empty allow list is not "everything" ─────────────────────────────────
+
+
+def test_an_empty_allow_list_is_refused() -> None:
+    with pytest.raises(ValueError, match="allowed_domains is empty"):
+        AIBuiltinTool(kind="web_search", allowed_domains=[])
+    with pytest.raises(ValueError, match="allowed_domains is empty"):
+        AIBuiltinTool(kind="web_search", options={"allowed_domains": []})
+    dict_server: dict[str, Any] = {
+        "server_label": "s",
+        "server_url": "https://s.example/mcp",
+    }
+    with pytest.raises(ValueError, match="allowed_tools is empty"):
+        AIBuiltinTool(kind="mcp", options={**dict_server, "allowed_tools": []})
+    # Nothing blocked is what an empty block list says, so it is fine.
+    assert AIBuiltinTool(kind="web_search", blocked_domains=[]).blocked_domains is None
+    assert AIBuiltinTool(kind="mcp", options=dict_server).kind == "mcp"
+
+
+# ── Claude's sandbox across an unfinished turn ──────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "bool_reused"),
+    [
+        (AIFinishReason.PAUSED, True),
+        (AIFinishReason.TOOL_USE, True),
+        (AIFinishReason.COMPLETE, False),
+    ],
+)
+def test_an_unfinished_turn_goes_back_to_its_sandbox(
+    finish_reason: AIFinishReason, bool_reused: bool
+) -> None:
+    client = _claude_client()
+    turn = AITurnResult(
+        finish_reason=finish_reason,
+        raw_content=[{"type": "text", "text": "Working."}],
+        container_id="container_1",
+    )
+    messages = client.extend_messages_with_turn(list(MESSAGES), turn)
+    # The history is plain JSON, so a caller may store it between calls.
+    messages = json.loads(json.dumps(messages))
+    client.client.messages.create.return_value = _claude_response(
+        [_block(type="text", text="Done.")]
+    )
+    client.send_conversation("s", messages, builtin_tools=["code_execution"])
+    kwargs = client.client.messages.create.call_args.kwargs
+    assert kwargs.get("container") == ("container_1" if bool_reused else None)
+    assert kwargs["messages"][-1] == {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "Working."}],
+    }
+    # The caller's own history is left as it was.
+    assert ("container_id" in messages[-1]) is bool_reused
+
+
+def test_a_turn_reports_the_sandbox_it_used() -> None:
+    client = _claude_client()
+    response = _claude_response([_block(type="text", text="Done.")])
+    response.container = SimpleNamespace(id="container_9")
+    client.client.messages.create.return_value = response
+    turn = client.send_conversation("s", MESSAGES, builtin_tools=["code_execution"])
+    assert turn.container_id == "container_9"
+
+
+@pytest.mark.parametrize(
+    ("builtin_tools", "bool_named"),
+    [
+        (["code_execution"], True),
+        ([AIBuiltinTool.native_tool("code_execution_20250825")], True),
+        (
+            [AIBuiltinTool(kind="web_search", options={"type": "web_search_20260318"})],
+            True,
+        ),
+        (["web_search", "web_fetch"], False),
+        (None, False),
+    ],
+)
+def test_a_request_names_a_sandbox_only_when_a_tool_runs_code(
+    builtin_tools: Any, bool_named: bool
+) -> None:
+    # The API rejects a sandbox id on any other request (live, 2026-12-13).
+    client = _claude_client()
+    client.client.messages.create.return_value = _claude_response(
+        [_block(type="text", text="Done.")]
+    )
+    messages = [
+        *MESSAGES,
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "Working."}],
+            "container_id": "container_1",
+        },
+    ]
+    client.send_conversation("s", messages, builtin_tools=builtin_tools)
+    kwargs = client.client.messages.create.call_args.kwargs
+    assert ("container" in kwargs) is bool_named
+    assert "container_id" not in kwargs["messages"][-1]

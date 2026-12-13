@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
+from urllib.parse import urlparse
 
 from ..builtin_tools import (
     OPTION_ALLOWED_DOMAINS,
@@ -166,12 +167,35 @@ class AIToolAdapter:
     # True when the API takes a provider tool the library has no kind for.
     BOOL_NATIVE_TOOLS: ClassVar[bool] = False
 
+    # The provider's own API hosts, when its tools run only there. Empty when
+    # the tools do not depend on the host.
+    TUPLE_API_HOSTS: ClassVar[tuple[str, ...]] = ()
     # The kind behind each provider tool name that is one of the library's
     # kinds, lowercase. A native tool is checked against the models.json
     # lists by its kind as well as by its own name.
     DICT_TYPE_KINDS: ClassVar[dict[str, str]] = {}
 
     # ── Catalog ──────────────────────────────────────────────────────────
+
+    @classmethod
+    def runs_on_host(cls, str_base_url: str | None) -> bool:
+        """
+        Whether the API at a base URL has the provider's built-in tools. A
+        gateway or proxy behind a base-URL override may not.
+
+        Args:
+            str_base_url: The URL requests go to; None for the provider's
+                default.
+        """
+        if not cls.TUPLE_API_HOSTS or not str_base_url:
+            # Early return: no host rule, or the provider's own host.
+            return True
+        str_host: str = (urlparse(str_base_url).hostname or "").lower()
+        # Normal return with whether the host is the provider's.
+        return any(
+            str_host == str_api_host or str_host.endswith(f".{str_api_host}")
+            for str_api_host in cls.TUPLE_API_HOSTS
+        )
 
     @classmethod
     def builtin_kind_of_type(cls, str_type: str) -> str | None:

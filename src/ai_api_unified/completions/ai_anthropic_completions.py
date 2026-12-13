@@ -21,7 +21,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import urllib.parse
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any, ClassVar, Type
@@ -282,6 +281,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     )
     # The Messages API's tool shapes and its catalog of built-in tools.
     TOOL_ADAPTER: ClassVar[type[AIToolAdapterAnthropic]] = AIToolAdapterAnthropic
+    # Where a replayed assistant turn keeps the sandbox it ran code in. The
+    # library takes it off before the request; see _split_container.
+    MESSAGE_KEY_CONTAINER: ClassVar[str] = "container_id"
     # True when requests go to Anthropic's own API host; set in __init__.
     _bool_anthropic_host: bool = False
     # Most times one turn is resumed after the API pauses it (pause_turn).
@@ -331,11 +333,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         Returns:
             True when base_url's host is api.anthropic.com.
         """
-        str_host: str = (
-            urllib.parse.urlparse(getattr(self, "base_url", "") or "").hostname or ""
-        ).lower()
         # Normal return with the host check.
-        return str_host == "api.anthropic.com"
+        return AIToolAdapterAnthropic.runs_on_host(getattr(self, "base_url", None))
 
     def _usable_prompt_cache(
         self, prompt_cache: AIPromptCacheHint | None
@@ -1099,6 +1098,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             builtin_tool_uses=report.uses,
             sources=report.sources,
             builtin_tool_calls=report.calls,
+            container_id=self._container_id(response),
         )
 
     @staticmethod
@@ -1107,6 +1107,36 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         str_id: Any = getattr(getattr(response, "container", None), "id", None)
         # Normal return with the id, or None.
         return str_id if isinstance(str_id, str) and str_id else None
+
+    @classmethod
+    def _split_container(
+        cls, messages: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """
+        Takes the sandbox id off a history's assistant turns; the API has no
+        such message field.
+
+        Returns:
+            (the messages without it, the last assistant turn's id or None).
+        """
+        str_container_id: str | None = None
+        list_messages: list[dict[str, Any]] = []
+        # Loop over the history; a later assistant turn replaces the answer.
+        for message in messages:
+            if not isinstance(message, dict):
+                list_messages.append(message)
+                continue
+            if message.get("role") == "assistant":
+                str_container_id = message.get(cls.MESSAGE_KEY_CONTAINER)
+            if cls.MESSAGE_KEY_CONTAINER in message:
+                message = {
+                    str_key: value
+                    for str_key, value in message.items()
+                    if str_key != cls.MESSAGE_KEY_CONTAINER
+                }
+            list_messages.append(message)
+        # Normal return with the clean history and the sandbox to reuse.
+        return list_messages, str_container_id
 
     @staticmethod
     def _resume_request_kwargs(
@@ -1188,6 +1218,14 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 "builtin_tool_uses": report.uses,
                 "sources": report.sources,
                 "builtin_tool_calls": report.calls,
+                "container_id": next(
+                    (
+                        turn.container_id
+                        for turn in reversed(list_turns)
+                        if turn.container_id
+                    ),
+                    None,
+                ),
             }
         )
 
@@ -1204,7 +1242,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         output plus correction feedback); a supplied prompt is appended as the
         final user turn.
         """
-        list_messages: list[dict[str, Any]] = list(messages or [])
+        list_messages, _ = self._split_container(list(messages or []))
         if prompt is not None and prompt.strip():
             str_redacted_prompt: str = self.pii_middleware.process_input(prompt)
             list_messages.append({"role": "user", "content": str_redacted_prompt})
@@ -1563,6 +1601,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         prompt_cache = self._defer_to_caller_breakpoints(
             self._usable_prompt_cache(prompt_cache), messages, dict_merge_options
         )
+        messages, str_container_id = self._split_container(messages)
         dict_request_kwargs: dict[str, Any] = {
             "model": self.completions_model,
             "max_tokens": max_response_tokens or self.SEND_PROMPT_MAX_TOKENS,
@@ -1582,6 +1621,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         ]
         if list_provider_tools:
             dict_request_kwargs["tools"] = list_provider_tools
+        if str_container_id is not None and AIToolAdapterAnthropic.uses_sandbox(
+            tool_request.tools
+        ):
+            dict_request_kwargs["container"] = str_container_id
         if tool_choice is not None:
             if self.completions_model in self.SET_MODELS_WITHOUT_FORCED_TOOL_CHOICE:
                 # Early exit: the provider 400s on any forced tool choice for
@@ -2136,8 +2179,22 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     ) -> None:
         """
         Appends one Messages API assistant turn wrapping the raw content blocks.
+
+        A turn that is not finished (paused, or waiting for a tool result)
+        also carries the sandbox it ran code in, which the next request sends
+        back. A finished turn does not: a sandbox expires, and the API rejects
+        a later request that names an expired one.
         """
-        messages.append({"role": "assistant", "content": turn.raw_content})
+        dict_message: dict[str, Any] = {
+            "role": "assistant",
+            "content": turn.raw_content,
+        }
+        if turn.container_id and turn.finish_reason in (
+            AIFinishReason.PAUSED,
+            AIFinishReason.TOOL_USE,
+        ):
+            dict_message[self.MESSAGE_KEY_CONTAINER] = turn.container_id
+        messages.append(dict_message)
         # Normal return after appending the assistant turn.
         return None
 

@@ -363,14 +363,19 @@ class _BuiltinToolsNeed(str):
     when it can serve the tools as the call asks: the model has each kind,
     models.json allows it, the provider has a field for each option set,
     and the kinds can share a turn with the caller's own tools when the
-    call offers any.
+    call offers any. For a one-shot prompt, the provider must also run every
+    tool itself.
     """
 
     tuple_tools: tuple[Any, ...]
     bool_own_tools: bool
+    bool_one_shot: bool
 
     def __new__(
-        cls, tuple_tools: tuple[Any, ...], bool_own_tools: bool
+        cls,
+        tuple_tools: tuple[Any, ...],
+        bool_own_tools: bool,
+        bool_one_shot: bool = False,
     ) -> "_BuiltinToolsNeed":
         need: _BuiltinToolsNeed = super().__new__(
             cls,
@@ -381,12 +386,13 @@ class _BuiltinToolsNeed(str):
         )
         need.tuple_tools = tuple_tools
         need.bool_own_tools = bool_own_tools
+        need.bool_one_shot = bool_one_shot
         # Normal return with the need.
         return need
 
 
 def _builtin_tool_capabilities(
-    builtin_tools: Any, bool_own_tools: bool = False
+    builtin_tools: Any, bool_own_tools: bool = False, bool_one_shot: bool = False
 ) -> tuple[str, ...]:
     """The capability a candidate needs to run a call's built-in tools.
 
@@ -397,10 +403,14 @@ def _builtin_tool_capabilities(
         builtin_tools: The call's built-in tools.
         bool_own_tools: True when the call also offers the caller's own
             tools.
+        bool_one_shot: True for a prompt, which the caller cannot answer.
     """
     tuple_tools: tuple[Any, ...] = normalize_builtin_tools(builtin_tools)
-    # Normal return with the one need, or nothing when no tool is offered.
-    return (_BuiltinToolsNeed(tuple_tools, bool_own_tools),) if tuple_tools else ()
+    if not tuple_tools:
+        # Early return: no tool is offered.
+        return ()
+    # Normal return with the one need.
+    return (_BuiltinToolsNeed(tuple_tools, bool_own_tools, bool_one_shot),)
 
 
 def _has_capability(client: Any, str_capability: str) -> bool:
@@ -409,7 +419,9 @@ def _has_capability(client: Any, str_capability: str) -> bool:
         if isinstance(client, AIBaseCompletions):
             # Early return with whether the client would serve the call.
             return client.serves_builtin_tools(
-                str_capability.tuple_tools, own_tools=str_capability.bool_own_tools
+                str_capability.tuple_tools,
+                own_tools=str_capability.bool_own_tools,
+                one_shot=str_capability.bool_one_shot,
             )
         set_kinds: set[Any] = {
             getattr(kind, "value", kind)
@@ -1594,7 +1606,7 @@ class AiFallbackCompletions(AIBaseCompletions):
                 other_params=other_params,
             ),
             tuple_capabilities=_builtin_tool_capabilities(
-                getattr(other_params, "builtin_tools", None)
+                getattr(other_params, "builtin_tools", None), bool_one_shot=True
             ),
         )
 
@@ -1621,7 +1633,7 @@ class AiFallbackCompletions(AIBaseCompletions):
             tuple_capabilities=(
                 "supports_async",
                 *_builtin_tool_capabilities(
-                    getattr(other_params, "builtin_tools", None)
+                    getattr(other_params, "builtin_tools", None), bool_one_shot=True
                 ),
             ),
         )
@@ -1660,7 +1672,7 @@ class AiFallbackCompletions(AIBaseCompletions):
             tuple_capabilities=(
                 "supports_streaming",
                 *_builtin_tool_capabilities(
-                    getattr(other_params, "builtin_tools", None)
+                    getattr(other_params, "builtin_tools", None), bool_one_shot=True
                 ),
             ),
             set_failed_accounts=set_failed_accounts,
