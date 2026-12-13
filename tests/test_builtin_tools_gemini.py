@@ -13,7 +13,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from ai_api_unified import AIBuiltinTool, AIBuiltinToolKind, AITool
+from ai_api_unified import (
+    AIBuiltinTool,
+    AIBuiltinToolKind,
+    AIBuiltinToolPolicy,
+    AITool,
+)
 from ai_api_unified.ai_provider_exceptions import (
     AiBuiltinToolDeniedError,
     AiProviderCapabilityUnsupportedError,
@@ -454,3 +459,18 @@ class TestSearchBilling:
         assert turn.builtin_tool_uses == {}
         assert turn.cost.builtin_tool_usd is None
         assert [source.url for source in turn.sources] == ["https://python.org"]
+
+
+@pytest.mark.parametrize(
+    "str_field", ["parallel_ai_search", "exa_ai_search", "retrieval", "mcp_servers"]
+)
+def test_a_denied_kind_cannot_be_offered_by_another_field(str_field: str) -> None:
+    client = _client()
+    client.set_builtin_tool_policy(
+        AIBuiltinToolPolicy(deny=["web_search", "file_search", "mcp"])
+    )
+    with pytest.raises(AiBuiltinToolDeniedError):
+        client.send_conversation(
+            "s", MESSAGES, builtin_tools=[AIBuiltinTool.native_tool(str_field)]
+        )
+    client.client.models.generate_content.assert_not_called()

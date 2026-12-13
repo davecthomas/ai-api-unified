@@ -291,9 +291,6 @@ class TestNoWayAround:
             ("openai-responses", "gpt-6-luna", "code_interpreter"),
             ("openai-responses", "gpt-6-luna", "programmatic_tool_calling"),
             ("openai-responses", "gpt-6-luna", "mcp"),
-            ("google-gemini", "gemini-3.5-flash", "parallel_ai_search"),
-            ("google-gemini", "gemini-3.5-flash", "exa_ai_search"),
-            ("google-gemini", "gemini-3.5-flash", "mcp_servers"),
         ],
     )
     def test_by_its_provider_name(
