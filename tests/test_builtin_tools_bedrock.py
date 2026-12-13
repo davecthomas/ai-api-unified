@@ -454,6 +454,13 @@ class TestClaudeCallerRunTools:
         turn = client.send_conversation("s", _messages(), tools=[own])
         assert turn.tool_calls[0].builtin_tool is None
 
+    def test_a_tool_offered_by_its_native_name_is_marked(self) -> None:
+        client = _client(HAIKU)
+        _respond(client, _caller_use("bash", command="ls"), stop_reason="tool_use")
+        native = AIBuiltinTool.native_tool("bash_20250124", name="bash")
+        turn = client.send_conversation("s", _messages(), builtin_tools=[native])
+        assert turn.tool_calls[0].builtin_tool == "shell"
+
     def test_thinking_and_provider_options_keep_the_tools(self) -> None:
         client = _client(HAIKU)
         _respond(client, {"text": "Hi."})

@@ -59,7 +59,6 @@ from ..ai_base import (
 from ..builtin_tools import (
     AIBuiltinToolReport,
     builtin_tools_for_call,
-    kinds_of,
     uses_metadata,
 )
 from .ai_anthropic_tools import AIToolAdapterAnthropic
@@ -1046,7 +1045,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         list_raw_blocks: list[dict[str, Any]] = []
         # A tool call for a built-in tool the caller runs is marked with its
         # kind, when the call offered that kind.
-        tuple_offered_kinds: tuple[str, ...] = kinds_of(builtin_tools_for_call())
+        set_offered_kinds: frozenset[str] = AIToolAdapterAnthropic.offered_kinds(
+            builtin_tools_for_call()
+        )
         # Loop over response blocks so text, tool calls, and raw replay content align.
         for block in getattr(response, "content", None) or []:
             list_raw_blocks.append(self._serialize_content_block(block))
@@ -1069,7 +1070,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                         input=dict(getattr(block, "input", None) or {}),
                         builtin_tool=(
                             str_builtin_kind
-                            if str_builtin_kind in tuple_offered_kinds
+                            if str_builtin_kind in set_offered_kinds
                             else None
                         ),
                     )
@@ -1082,7 +1083,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         str_text: str = "".join(list_text_parts)
         str_thinking_text: str = "\n\n".join(list_thinking_parts)
         report: AIBuiltinToolReport = AIToolAdapterAnthropic.report(
-            list_raw_blocks, offered_kinds=tuple_offered_kinds
+            list_raw_blocks, offered_kinds=set_offered_kinds
         )
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
@@ -1201,7 +1202,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # Read from all the blocks together: a pause can fall between a
         # tool's request and its result, which are one call.
         report: AIBuiltinToolReport = AIToolAdapterAnthropic.report(
-            list_raw_blocks, offered_kinds=kinds_of(builtin_tools_for_call())
+            list_raw_blocks,
+            offered_kinds=AIToolAdapterAnthropic.offered_kinds(
+                builtin_tools_for_call()
+            ),
         )
         str_text: str = "".join(turn.text or "" for turn in list_turns)
         str_thinking_text: str = "\n\n".join(

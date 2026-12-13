@@ -254,22 +254,6 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
         return None
 
     @classmethod
-    def offered_kinds(cls, tuple_tools: tuple[AIBuiltinTool, ...]) -> frozenset[str]:
-        """
-        The kinds a call offers. A native tool that names one of the
-        library's own (`google_search`) counts as that kind.
-        """
-        # Normal return with the kinds.
-        return frozenset(
-            (
-                (cls.builtin_kind_of_type(tool.kind) or tool.kind)
-                if tool.native
-                else tool.kind
-            )
-            for tool in tuple_tools
-        )
-
-    @classmethod
     def caller_tools(cls, list_tools: list[Any]) -> list[Any]:
         """Maps AITool definitions onto one Tool of function declarations."""
         if not list_tools:
@@ -391,9 +375,14 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
             if str_document is not None:
                 str_passage: str = _text(getattr(passage, "text", None)) or ""
                 list_passages.append(f"{str_document}: {str_passage}".rstrip(": "))
-        list_queries: list[str] = [
-            str(query) for query in _items(grounding, "web_search_queries")
-        ]
+        # Google bills each unique query and ignores an empty one.
+        list_queries: list[str] = list(
+            dict.fromkeys(
+                str(query)
+                for query in _items(grounding, "web_search_queries")
+                if str(query or "").strip()
+            )
+        )
         cls._read_queries(
             report,
             list_queries,
@@ -466,7 +455,12 @@ class AIToolAdapterGoogleGemini(AIToolAdapter):
             report.calls.append(
                 AIBuiltinToolCall(kind=KIND_WEB_SEARCH, input={"queries": list_queries})
             )
-            report.add_use(KIND_WEB_SEARCH, 1 if bool_per_prompt else len(list_queries))
+            if not bool_per_prompt:
+                report.add_use(KIND_WEB_SEARCH, len(list_queries))
+            elif bool_web_chunks:
+                # An older model bills the answer, and only when a page
+                # grounded it.
+                report.add_use(KIND_WEB_SEARCH, 1)
         list_maps_queries: list[str] = list_queries if bool_queries_are_maps else []
         # An older model bills Maps only when a place grounded the answer.
         if bool_maps and (

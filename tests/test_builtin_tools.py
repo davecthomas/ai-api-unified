@@ -1334,3 +1334,27 @@ def test_an_mcp_allow_list_cannot_be_undone(dict_override: dict[str, Any]) -> No
         (AIBuiltinTool(kind="mcp", options={**dict_server, **dict_override}),), "m"
     )
     assert dict_override.items() <= request.tools[0].items()
+
+
+def test_a_candidate_that_would_refuse_the_request_is_not_eligible() -> None:
+    claude = _claude_client()
+    openai_only = AIBuiltinTool(
+        kind="web_search", options={"type": "web_search_preview"}
+    )
+    assert not claude.serves_builtin_tools([openai_only], own_tools=False)
+    version = AIBuiltinTool(kind="web_search", options={"type": "web_search_20260318"})
+    assert claude.serves_builtin_tools([version], own_tools=False)
+
+
+def test_a_native_name_for_a_caller_run_tool_is_recognized() -> None:
+    client = _claude_client()
+    client.client.messages.create.return_value = _claude_response(
+        [_block(type="tool_use", id="t1", name="bash", input={"command": "ls"})],
+        "tool_use",
+    )
+    turn = client.send_conversation(
+        "s",
+        MESSAGES,
+        builtin_tools=[AIBuiltinTool.native_tool("bash_20250124", name="bash")],
+    )
+    assert turn.tool_calls[0].builtin_tool == "shell"

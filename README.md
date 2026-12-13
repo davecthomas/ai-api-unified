@@ -1257,7 +1257,8 @@ exists. The line item and the cost event name those kinds in
 leaves their cost out.
 
 OpenAI and Gemini report no billed count, so the library counts the uses in
-the response. Treat their fee as an estimate. A provider's monthly free
+the response. Treat their fee as an estimate: Google bills every search a
+Gemini 3 model ran, and its response can list fewer. A provider's monthly free
 allowance is not subtracted. Rates are as of 2026-12-13.
 
 #### Caching, fallback, and routing

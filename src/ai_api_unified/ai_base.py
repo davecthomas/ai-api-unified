@@ -6322,7 +6322,8 @@ class AIBaseCompletions(AIBase):
         """
         True when this client can serve a call's built-in tools as asked:
         the model has each kind, models.json allows it, and the provider
-        has a field for each option set.
+        has a field for each option set. The request's tool definitions are
+        built and dropped, so whatever the call would refuse counts.
 
         Args:
             builtin_tools: The call's built-in tools.
@@ -6341,6 +6342,10 @@ class AIBaseCompletions(AIBase):
             )
             if one_shot:
                 self._require_no_caller_run(tuple_checked)
+            if tuple_checked and self.TOOL_ADAPTER is not None:
+                self.TOOL_ADAPTER.builtin_request(
+                    tuple_checked, str(self.model_name or "")
+                )
         except (
             AiProviderCapabilityUnsupportedError,
             AiBuiltinToolDeniedError,

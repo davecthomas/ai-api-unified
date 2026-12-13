@@ -32,7 +32,6 @@ from .ai_tool_adapter import AIToolRequest
 from ..builtin_tools import (
     AIBuiltinToolReport,
     builtin_tools_for_call,
-    kinds_of,
     uses_metadata,
 )
 from ..conversation_media import (
@@ -2084,7 +2083,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         list_tool_calls: list[AIToolCall] = []
         # A tool call for a built-in tool the caller runs is marked with its
         # kind, when the call offered that kind.
-        set_offered_kinds: set[str] = set(kinds_of(builtin_tools_for_call()))
+        set_offered_kinds: frozenset[str] = AIToolAdapterBedrock.offered_kinds(
+            builtin_tools_for_call()
+        )
         # Loop over content blocks so text and tool calls align with replay.
         for dict_block in list_content:
             if "text" in dict_block:

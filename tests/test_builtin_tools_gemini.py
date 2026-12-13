@@ -404,3 +404,38 @@ class TestPolicy:
                     builtin_tools=[AIBuiltinTool.native_tool(str_type)],
                 )
         client.client.models.generate_content.assert_not_called()
+
+
+class TestSearchBilling:
+    def test_an_older_model_bills_only_a_grounded_answer(self) -> None:
+        turn = _turn(
+            _response(grounding={"web_search_queries": ["python"]}),
+            ["web_search"],
+            MODEL_PER_PROMPT,
+        )
+        # The search is listed, and Google charges nothing for it.
+        assert [call.kind for call in turn.builtin_tool_calls] == ["web_search"]
+        assert turn.builtin_tool_uses == {}
+        assert turn.cost.builtin_tool_usd is None
+        grounded = _turn(
+            _response(
+                grounding={
+                    "web_search_queries": ["python", "python 3"],
+                    "grounding_chunks": [{"web": {"uri": "https://python.org"}}],
+                }
+            ),
+            ["web_search"],
+            MODEL_PER_PROMPT,
+        )
+        assert grounded.builtin_tool_uses == {"web_search": 1}
+        assert str(grounded.cost.builtin_tool_usd) == "0.035"
+
+    def test_a_newer_model_bills_each_unique_query(self) -> None:
+        turn = _turn(
+            _response(
+                grounding={"web_search_queries": ["python", "", "python", "pip"]}
+            ),
+            ["web_search"],
+        )
+        assert turn.builtin_tool_uses == {"web_search": 2}
+        assert turn.builtin_tool_calls[0].input == {"queries": ["python", "pip"]}

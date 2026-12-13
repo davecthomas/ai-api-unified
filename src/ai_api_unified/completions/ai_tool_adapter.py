@@ -207,6 +207,23 @@ class AIToolAdapter:
         return cls.DICT_TYPE_KINDS.get(str_type.strip().lower())
 
     @classmethod
+    def offered_kinds(cls, tuple_tools: tuple[AIBuiltinTool, ...]) -> frozenset[str]:
+        """
+        The kinds a call offers. A native tool that names one of the
+        library's own (Gemini's `google_search`, Anthropic's
+        `bash_20250124`) counts as that kind.
+        """
+        # Normal return with the kinds.
+        return frozenset(
+            (
+                (cls.builtin_kind_of_type(tool.kind) or tool.kind)
+                if tool.native
+                else tool.kind
+            )
+            for tool in tuple_tools
+        )
+
+    @classmethod
     def require_same_kind(cls, tool: AIBuiltinTool) -> None:
         """
         Refuses a `type` option that turns a tool into another one. The
