@@ -654,7 +654,7 @@ DeepSeek, Qwen, and GLM models it hosts, so those record no control.
 
 Nova 2 accepts no output limit at `high`: the library leaves out
 `max_response_tokens` and logs a warning if you set it. An answer can then run
-to 128K tokens and take minutes, so the library waits up to 60 minutes for it
+to 128K tokens and take minutes. The library waits up to 60 minutes for it,
 unless you set `request_timeout_seconds` or pass your own `bedrock_client`. Use
 `medium` to keep a limit on length and cost.
 
@@ -1778,13 +1778,14 @@ Google Imagen 4, and Veo 2.0 / 3.0 are retired. As of 3.31.0, `o4-mini`,
 `gpt-4.1-nano`, and `gpt-image-1` (shut down 2026-10-23) and
 `gpt-5.1-codex-max` (2026-07-23) are retired. As of 4.16.1, `gpt-5`,
 `gpt-5-mini`, and `gpt-5-nano` (2026-12-11), `gpt-image-1.5` and
-`gpt-image-1-mini` (2026-12-01), `claude-sonnet-4-5` (2026-11-30), and, on
-Bedrock, `amazon.nova-premier-v1:0` and
-`us.anthropic.claude-3-5-haiku-20241022-v1:0` are retired. Azure keeps its own
-dates, so a deployment mapped to a model OpenAI retired still works there.
-Deprecated, with the provider's shutdown date: `gemini-2.5-pro`
-and `gemini-2.5-flash` (2026-12-01), `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, and
-`gpt-4.1-mini` (2027-01-14), `gpt-image-2` (2027-02-10), `gpt-5.4-nano` (2027-04-01),
+`gpt-image-1-mini` (2026-12-01), and `claude-sonnet-4-5` (2026-11-30) are
+retired. On Bedrock, so are `amazon.nova-premier-v1:0` and
+`us.anthropic.claude-3-5-haiku-20241022-v1:0`. Azure sets its own dates, so a
+deployment mapped to a model OpenAI retired works until Azure retires it.
+Deprecated, with the provider's shutdown date: `gemini-2.5-pro` and
+`gemini-2.5-flash` (2026-12-01), `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, and
+`gpt-4.1-mini` (2027-01-14), `gpt-image-2` (2027-02-10), `gpt-5.4-nano`
+(2027-04-01),
 `gemini-3.1-flash-lite` (2027-05-07), and `gemini-2.5-flash-image`
 (2026-10-02). `gemini-3.7-flash`, `gemini-3.5-flash`, and
 `gemini-3.1-flash-image` are deprecated with no shutdown date.
