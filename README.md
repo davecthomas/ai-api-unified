@@ -1038,9 +1038,10 @@ Per provider:
   `max_uses` as `max_tool_calls`. `shell` runs at OpenAI, and needs no answer
   from you, with `options={"environment": {"type": "container_auto"}}`.
   Code that raises an error still reports `ok` as true, with no output.
-- **Gemini.** Built-in tools cannot share a turn with your own `tools`. A
-  search source URL is a Google redirect link, and its title is the site's
-  domain.
+- **Gemini.** Built-in tools cannot share a turn with your own `tools`.
+  `web_search`, `web_fetch`, and `code_execution` can share a call. `maps` and
+  `file_search` each need a call of their own. A search source URL is a Google
+  redirect link, and its title is the site's domain.
 - **Amazon Nova.** The caller's IAM identity needs `bedrock:InvokeTool` on the
   system tool, for example
   `arn:aws:bedrock::<account>:system-tool/amazon.nova_grounding`. AWS runs
@@ -1200,7 +1201,7 @@ reads as input tokens.
 | OpenAI | Code execution, image generation | Not priced by the library |
 | Google | Web search, Gemini 3 and later | $14 per 1,000 search queries |
 | Google | Web search, Gemini 2.5 | $35 per 1,000 answers that searched |
-| Google | Maps, Gemini 3 and later | $14 per 1,000 answers that used it |
+| Google | Maps, Gemini 3 and later | $14 per 1,000 search queries |
 | Google | Maps, Gemini 2.5 | $25 per 1,000 answers that used it |
 | Amazon | Nova web search | $30 per 1,000 requests |
 | Amazon | Nova code execution | Not priced by the library |

@@ -855,7 +855,10 @@ DICT_BUILTIN_TOOL_FEES: dict[tuple[str, str], AIBuiltinToolFee] = {
     (PROVIDER_GOOGLE, AIBuiltinToolKind.MAPS.value): AIBuiltinToolFee(
         usd_per_use=Decimal("0.014"),
         source=URL_GOOGLE_PRICING,
-        note="$14 per 1,000 grounded answers on Gemini 3 and later.",
+        note=(
+            "$14 per 1,000 search queries on Gemini 3 and later, after a "
+            "monthly free allowance."
+        ),
     ),
     (PROVIDER_ANTHROPIC, AIBuiltinToolKind.TOOL_SEARCH.value): AIBuiltinToolFee(
         usd_per_use=Decimal("0"),
