@@ -21,7 +21,8 @@ version lives in `pyproject.toml` (see the README release section).
 - `completions.builtin_tools` in `models.json` holds an allow list and a deny
   list of `engine:kind` patterns. Deny wins, and with no list every tool is
   allowed. A denied tool is left out of `capabilities`, and a call that offers
-  it raises `AiBuiltinToolDeniedError`.
+  it raises `AiBuiltinToolDeniedError`. The top-level model lists cover the
+  model an `advisor` runs.
 - `completions.require.capabilities` accepts `builtin_tool:<kind>`.
 - `capabilities.builtin_tools` lists the kinds a model has.
   `capabilities.builtin_tool_specs` describes each one: who runs it, its

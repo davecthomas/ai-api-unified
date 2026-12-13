@@ -56,6 +56,7 @@ from ai_api_unified.ai_completions_exceptions import (
 )
 from ai_api_unified.ai_provider_exceptions import (
     AiBuiltinToolDeniedError,
+    AiModelDeniedError,
     AiProviderCapabilityUnsupportedError,
     AiProviderConfigurationError,
     AiProviderRefusalError,
@@ -6161,20 +6162,69 @@ class AIBaseCompletions(AIBase):
         # Normal return with the validated tools.
         return tuple_tools
 
-    def set_builtin_tool_policy(self, policy: AIBuiltinToolPolicy | None) -> None:
+    def set_builtin_tool_policy(
+        self, policy: AIBuiltinToolPolicy | None, *, model_policy: Any = None
+    ) -> None:
         """
-        Sets the built-in tool policy this client applies.
+        Sets the policies this client applies to built-in tools.
 
         The factory calls it on each client it builds, so a client built
         from a per-call models document follows that document's
-        `completions.builtin_tools`. A client built directly reads the
-        process's models.json.
+        `completions.builtin_tools` and its model allow and deny lists. A
+        client built directly reads the process's models.json.
 
         Args:
-            policy: The policy; None goes back to the process's models.json.
+            policy: Which tools a call may offer; None goes back to the
+                process's models.json.
+            model_policy: Which models a tool may name (an AIModelPolicy);
+                None goes back to the process's models.json.
         """
         self._builtin_tool_policy_loaded = policy
-        # Normal return after setting the policy.
+        self._builtin_tool_model_policy_loaded = model_policy
+        # Normal return after setting the policies.
+        return None
+
+    def _models_config(self) -> Any:
+        """The process's models.json, as this client's settings read it."""
+        from ai_api_unified.util.env_settings import EnvSettings
+
+        env_settings: Any = getattr(self, "env", None)
+        if not isinstance(env_settings, EnvSettings):
+            env_settings = EnvSettings()
+        # Normal return with the file's contents, or None without one.
+        return env_settings.get_models_config()
+
+    def _require_tool_model_allowed(self, builtin_tool: AIBuiltinTool) -> None:
+        """
+        Raises when a tool runs a model (an advisor does) that the model
+        allow and deny lists refuse.
+
+        Raises:
+            AiModelDeniedError: The lists deny the tool's model.
+        """
+        str_model: str = str(builtin_tool.options.get("model") or "").strip()
+        if not str_model:
+            # Early return: the tool names no model.
+            return None
+        from ai_api_unified.ai_models_config import AIModelPolicy
+
+        policy: Any = getattr(self, "_builtin_tool_model_policy_loaded", None)
+        if not isinstance(policy, AIModelPolicy):
+            policy = getattr(self._models_config(), "policy", None)
+        if not isinstance(policy, AIModelPolicy):
+            # Early return: no file, so no lists.
+            return None
+        str_engine: str = self.TOOL_ADAPTER.STR_ENGINE
+        str_reason: str | None = policy.denial_reason(str_engine, str_model)
+        if str_reason is not None:
+            raise AiModelDeniedError(
+                f"The model {str_engine}:{str_model} of the built-in tool "
+                f"{builtin_tool.kind} is {str_reason} (models.json allow/deny).",
+                engine=str_engine,
+                model=str_model,
+                reason=str_reason,
+            )
+        # Normal return: the model is permitted.
         return None
 
     def _builtin_tool_policy(self) -> AIBuiltinToolPolicy:
@@ -6186,13 +6236,7 @@ class AIBaseCompletions(AIBase):
         if isinstance(policy, AIBuiltinToolPolicy):
             # Early return with the policy this client already read.
             return policy
-        from ai_api_unified.util.env_settings import EnvSettings
-
-        env_settings: Any = getattr(self, "env", None)
-        if not isinstance(env_settings, EnvSettings):
-            env_settings = EnvSettings()
-        config: Any = env_settings.get_models_config()
-        policy = getattr(config, "builtin_tool_policy", None)
+        policy = getattr(self._models_config(), "builtin_tool_policy", None)
         if not isinstance(policy, AIBuiltinToolPolicy):
             policy = AIBuiltinToolPolicy()
         self._builtin_tool_policy_loaded = policy
@@ -6203,10 +6247,12 @@ class AIBaseCompletions(AIBase):
         self, tuple_tools: tuple[AIBuiltinTool, ...]
     ) -> None:
         """
-        Raises when models.json denies one of a call's built-in tools.
+        Raises when models.json denies one of a call's built-in tools, or
+        the model one of them runs.
 
         Raises:
             AiBuiltinToolDeniedError: The policy denies a tool.
+            AiModelDeniedError: The model lists deny a tool's model.
         """
         adapter: Any = self.TOOL_ADAPTER
         if adapter is None:
@@ -6233,6 +6279,7 @@ class AIBaseCompletions(AIBase):
                     kind=builtin_tool.kind,
                     reason=str_reason,
                 )
+            self._require_tool_model_allowed(builtin_tool)
         # Normal return: every tool is permitted.
         return None
 

@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from ai_api_unified import (
     AIBuiltinTool,
     AiBuiltinToolDeniedError,
+    AiModelDeniedError,
     AIBuiltinToolPolicy,
     AIConfigRequirements,
     AIFactory,
@@ -145,6 +146,43 @@ class TestClient:
                 MESSAGES,
                 builtin_tools=[AIBuiltinTool.native_tool("computer")],
             )
+
+    @pytest.mark.parametrize(
+        "lists", [{"deny": ["claude:claude-fable-*"]}, {"allow": ["claude:*haiku*"]}]
+    )
+    @pytest.mark.parametrize("bool_per_call", [False, True])
+    @pytest.mark.parametrize("bool_native", [False, True])
+    def test_an_advisor_cannot_run_a_denied_model(
+        self,
+        process_config: Any,
+        lists: dict[str, Any],
+        bool_per_call: bool,
+        bool_native: bool,
+    ) -> None:
+        document = {**_completions(engine="claude", model="claude-haiku-5-5"), **lists}
+        process_config(_completions() if bool_per_call else document)
+        client = AIFactory.get_ai_completions_client(
+            **({"config": document} if bool_per_call else {})
+        )
+        client.client = Mock()
+
+        def _advisor(str_model: str) -> AIBuiltinTool:
+            if bool_native:
+                return AIBuiltinTool.native_tool("advisor_20260301", model=str_model)
+            return AIBuiltinTool(kind="advisor", options={"model": str_model})
+
+        denied = _advisor("claude-fable-5-2")
+        with pytest.raises(AiModelDeniedError, match="claude-fable-5-2") as info:
+            client.send_conversation(
+                "s", [{"role": "user", "content": "Hi"}], builtin_tools=[denied]
+            )
+        assert (info.value.engine, info.value.model) == ("claude", "claude-fable-5-2")
+        client.client.messages.create.assert_not_called()
+        assert not client.serves_builtin_tools([denied], own_tools=False)
+        # The lists still let an allowed model advise.
+        assert client.serves_builtin_tools(
+            [_advisor("claude-haiku-5-5")], own_tools=False
+        )
 
     def test_a_one_shot_prompt_is_refused_too(self, process_config: Any) -> None:
         from ai_api_unified.ai_base import AICompletionsPromptParamsBase

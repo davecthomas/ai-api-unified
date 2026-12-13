@@ -887,7 +887,7 @@ class AIFactory:
                 client.thinking_level = level_thinking
             setter: Any = getattr(client, "set_builtin_tool_policy", None)
             if callable(setter):
-                setter(policy_builtin_tools)
+                setter(policy_builtin_tools, model_policy=policy)
             _stamp_identity(client)
             # Normal return with the leveled client.
             return client

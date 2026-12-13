@@ -1201,6 +1201,9 @@ client built with `config=` follows that document's lists. The
 lists cover a tool offered by its provider name under its kind too: denying
 `web_search` also denies `native_tool("web_search_20260318")`.
 
+The [model lists](#allow-and-deny-lists) also cover a model that a tool runs. An
+`advisor` whose `model` they deny raises `AiModelDeniedError`.
+
 To require a tool on every route, add `builtin_tool:<kind>` to
 [`completions.require.capabilities`](#startup-requirements).
 
