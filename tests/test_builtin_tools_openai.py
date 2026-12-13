@@ -19,7 +19,12 @@ from ai_api_unified import (
     AIBuiltinToolRunsOn,
     AISource,
 )
-from ai_api_unified.ai_base import AIFinishReason, AITool, AITurnResult
+from ai_api_unified.ai_base import (
+    AICompletionsPromptParamsBase,
+    AIFinishReason,
+    AITool,
+    AITurnResult,
+)
 from ai_api_unified.ai_provider_exceptions import (
     AiBuiltinToolDeniedError,
     AiProviderCapabilityUnsupportedError,
@@ -733,3 +738,63 @@ class TestCallerRun:
         )
         assert answer["type"] == "function_call_output"
         assert answer["call_id"] == "call_1"
+
+
+# ── One-shot prompts: who has to answer ─────────────────────────────────────
+
+
+class TestPrompt:
+    def _send(self, tool: Any, items: list[Any] | None = None) -> str:
+        client = _client()
+        client.client.responses.create.return_value = Mock(
+            output=items or [_message()],
+            output_text="Done.",
+            status="completed",
+            usage=None,
+        )
+        return client.send_prompt(
+            "Go.", other_params=AICompletionsPromptParamsBase(builtin_tools=[tool])
+        )
+
+    @pytest.mark.parametrize(
+        "tool",
+        [
+            {
+                "kind": "shell",
+                "options": {"environment": {"type": "container_auto"}},
+            },
+            {"kind": "mcp", "options": DICT_MCP},
+            {"kind": "mcp", "options": {**DICT_MCP, "require_approval": "never"}},
+        ],
+    )
+    def test_a_tool_openai_runs_is_accepted(self, tool: dict[str, Any]) -> None:
+        assert self._send(tool) == "Done."
+
+    @pytest.mark.parametrize(
+        "tool",
+        [
+            "shell",
+            {"kind": "shell", "options": {"environment": {"type": "local"}}},
+            "apply_patch",
+            {"kind": "mcp", "options": {**DICT_MCP, "require_approval": "always"}},
+        ],
+    )
+    def test_a_tool_the_caller_must_answer_is_refused(self, tool: Any) -> None:
+        with pytest.raises(
+            AiProviderCapabilityUnsupportedError, match="send_conversation"
+        ):
+            self._send(tool)
+
+    def test_a_native_tool_that_asks_the_caller_raises(self) -> None:
+        # Nothing says up front who runs a tool with no kind, so the turn does.
+        item = _Item(
+            type="computer_call",
+            id="cu_1",
+            call_id="call_1",
+            status="completed",
+            actions=[{"type": "screenshot"}],
+        )
+        with pytest.raises(
+            AiProviderCapabilityUnsupportedError, match="asked the caller to run"
+        ):
+            self._send(AIBuiltinTool.native_tool("computer"), [item])

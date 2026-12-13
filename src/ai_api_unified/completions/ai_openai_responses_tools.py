@@ -312,6 +312,26 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
         return list_provider_tools
 
     @classmethod
+    def needs_caller(cls, tool: AIBuiltinTool, spec: AIBuiltinToolSpec) -> bool:
+        """
+        As the base class says, with the two options that change it: a shell
+        with a hosted environment runs at OpenAI, and an MCP server that
+        requires approval asks the caller for it.
+        """
+        if tool.kind == KIND_SHELL:
+            environment: Any = tool.options.get("environment")
+            # Early return: only the local environment is the caller's.
+            return (
+                not isinstance(environment, dict)
+                or environment.get("type", "local") == "local"
+            )
+        if tool.kind == KIND_MCP:
+            # Early return: every setting but "never" can ask for approval.
+            return (tool.options.get("require_approval") or "never") != "never"
+        # Normal return with what the kind says.
+        return super().needs_caller(tool, spec)
+
+    @classmethod
     def builtin_request(
         cls, tuple_tools: tuple[AIBuiltinTool, ...], str_model: str, **context: Any
     ) -> AIToolRequest:

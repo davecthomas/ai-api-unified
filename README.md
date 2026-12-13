@@ -954,8 +954,8 @@ print(result.text, result.builtin_tool_uses, result.sources)
 
 `send_prompt`, `asend_prompt`, `send_prompt_streaming`,
 `send_prompt_with_result`, and `asend_prompt_with_result` read it from
-`other_params`. A prompt has no turn for your code to answer, so it refuses
-the kinds that run on your side.
+`other_params`. A prompt has no turn for your code to answer, so it refuses a
+tool that would ask your code to do something.
 
 The library runs such a prompt as a one-turn conversation. The shared prompt
 parameters apply: `system_prompt`, `thinking`, `prompt_cache`, and attached
@@ -1035,7 +1035,9 @@ Per provider:
   are on every model. `apply_patch` needs GPT-5.1 or later, `shell` and
   `image_generation` GPT-5.2, and `tool_search` GPT-5.4. OpenAI takes one
   limit for all built-in tools on a call, so the library sends the lowest
-  `max_uses` as `max_tool_calls`.
+  `max_uses` as `max_tool_calls`. `shell` runs at OpenAI, and needs no answer
+  from you, with `options={"environment": {"type": "container_auto"}}`.
+  Code that raises an error still reports `ok` as true, with no output.
 - **Gemini.** Built-in tools cannot share a turn with your own `tools`. A
   search source URL is a Google redirect link, and its title is the site's
   domain.
@@ -1113,7 +1115,9 @@ example runs on `claude-opus-4-8`, and `claude-haiku-5-5` rejects it.
   `output` (the text that came back), and `files`.
 
 An `AIBuiltinToolFile` is an image or a file the tool made. It has `data` (the
-bytes) and `mime_type`, or a `file_id` to download from the provider:
+bytes) and `mime_type`, or a `file_id` to download from the provider. On
+OpenAI, images and plots come as bytes. A file the code wrote comes as a
+`file_id` and a `container_id`:
 
 ```python
 turn = client.send_conversation(

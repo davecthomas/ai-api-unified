@@ -39,6 +39,7 @@ from ..builtin_tools import (
     AIBuiltinToolKind,
     AIBuiltinToolOptionSpec,
     AIBuiltinToolReport,
+    AIBuiltinToolRunsOn,
     AIBuiltinToolSpec,
 )
 
@@ -197,6 +198,20 @@ class AIToolAdapter:
             "builtin_tool_specs": dict_specs,
             "supports_native_builtin_tools": bool(cls.BOOL_NATIVE_TOOLS),
         }
+
+    @classmethod
+    def needs_caller(cls, tool: AIBuiltinTool, spec: AIBuiltinToolSpec) -> bool:
+        """
+        Whether a tool, with the options it carries, hands the caller work to
+        answer. An option can change it: OpenAI's shell runs in OpenAI's own
+        container when asked to.
+
+        Args:
+            tool: The built-in tool a call offers.
+            spec: The model's spec for its kind.
+        """
+        # Normal return with what the kind says.
+        return spec.runs_on == AIBuiltinToolRunsOn.CALLER
 
     # ── Request ──────────────────────────────────────────────────────────
 

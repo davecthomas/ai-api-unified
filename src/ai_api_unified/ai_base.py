@@ -105,7 +105,6 @@ from ai_api_unified.builtin_tools import (
     AIBuiltinToolKind,
     AIBuiltinToolPolicy,
     AIBuiltinToolReport,
-    AIBuiltinToolRunsOn,
     AIBuiltinToolSpec,
     AISource,
     check_builtin_tool,
@@ -6195,13 +6194,13 @@ class AIBaseCompletions(AIBase):
             tool.kind
             for tool in tuple_checked
             if not tool.native
-            and dict_specs[tool.kind].runs_on == AIBuiltinToolRunsOn.CALLER
+            and self.TOOL_ADAPTER.needs_caller(tool, dict_specs[tool.kind])
         ]
         if list_caller_run:
             raise AiProviderCapabilityUnsupportedError(
-                f"The built-in tool {', '.join(list_caller_run)} is run by the "
-                "caller, which a one-shot prompt has no turn for. Use "
-                "send_conversation and answer its tool calls."
+                f"The built-in tool {', '.join(list_caller_run)}, as offered, "
+                "needs the caller to answer it, which a one-shot prompt has no "
+                "turn for. Use send_conversation and answer its tool calls."
             )
         # The turn is built from the shared prompt parameters. A field only
         # one engine's parameter class has (Gemini's top_p, say) has no
@@ -6255,6 +6254,8 @@ class AIBaseCompletions(AIBase):
         Raises:
             AiProviderRefusalError: The model declined.
             AiProviderTurnPausedError: The turn is still paused.
+            AiProviderCapabilityUnsupportedError: The model asked the caller
+                to run a tool.
         """
         if turn.finish_reason == AIFinishReason.REFUSAL:
             raise AiProviderRefusalError(
@@ -6265,6 +6266,18 @@ class AIBaseCompletions(AIBase):
                 f"Model '{self.model_name}' was still running built-in tools "
                 "when the turn was paused, so it has no answer yet. Use "
                 "send_conversation, which can continue a paused turn."
+            )
+        if turn.tool_calls:
+            # A prompt offers no tools of the caller's own, so this is a
+            # provider tool with no kind (a computer tool, say), which only
+            # its turn shows is the caller's to run.
+            str_names: str = ", ".join(
+                dict.fromkeys(call.name for call in turn.tool_calls)
+            )
+            raise AiProviderCapabilityUnsupportedError(
+                f"Model '{self.model_name}' asked the caller to run {str_names}, "
+                "which a one-shot prompt has no turn for. Use "
+                "send_conversation and answer its tool calls."
             )
         # Normal return: the turn is an answer.
         return None
