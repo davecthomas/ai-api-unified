@@ -70,8 +70,6 @@ version lives in `pyproject.toml` (see the README release section).
 - A streamed call that the caller stops reading records its cost in the
   request's cost report. The report was built before the call ended, so the
   cost was missing.
-- A streamed Claude turn counts every input token. It missed the tokens added
-  while the turn ran.
 
 ## 4.14.1
 
