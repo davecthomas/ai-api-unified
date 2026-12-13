@@ -1028,8 +1028,9 @@ Per provider:
   only a URL that is already in the conversation: in a user message, a tool
   result, or an earlier search or fetch result. An organization admin can turn
   web search off in the Claude Console, and the API then rejects the request.
-  `AIBuiltinTool(options={"type": "web_search_20260318"}, ...)` picks another
-  version of a tool. The advisor model must be at least as capable as the model
+  To pick another version of a tool, set its `type`:
+  `AIBuiltinTool(kind="web_search", options={"type": "web_search_20260318"})`.
+  The advisor model must be at least as capable as the model
   that asks it, and the API rejects a weaker one. Once a conversation has used
   `tool_search`, keep offering it on later turns.
 - **OpenAI.** The tools are on the Responses API, so use the
@@ -1118,10 +1119,8 @@ example runs on `claude-opus-4-8`, and `claude-haiku-5-5` rejects it.
   `output` (the text that came back), and `files`.
 
 An `AIBuiltinToolFile` is an image or a file the tool made. It has `data` (the
-bytes) and `mime_type`, or a `file_id` to download from the provider. On
-OpenAI, images and plots come as bytes. A file the code wrote comes as a
-`file_id` and a `container_id`. On Claude, a file comes as a `file_id`, which
-`client.client.files.download(file_id)` reads:
+bytes) and `mime_type`, or a `file_id` to download from the provider. A
+generated image comes as bytes:
 
 ```python
 turn = client.send_conversation(
@@ -1131,6 +1130,10 @@ turn = client.send_conversation(
 image = turn.builtin_tool_calls[0].files[0]
 Path("circle.png").write_bytes(image.data)
 ```
+
+Plots that code shows on OpenAI and Gemini come as bytes too. A file that code
+writes on OpenAI comes as a `file_id` and a `container_id`. On Claude it comes as
+a `file_id`, and `client.client.files.download(file_id)` reads it.
 
 The provider's tool blocks stay in `raw_content`, so
 `extend_messages_with_turn` replays the turn on the next call. A streamed
@@ -1169,8 +1172,8 @@ fails when the file loads. A name that matches no kind logs a warning.
 A denied tool is missing from `client.capabilities`. A call that offers one
 raises `AiBuiltinToolDeniedError` before any request, with `engine`, `kind`,
 and `reason`, and a fallback chain does not retry it on another model. A
-client built with `config=` follows that document's lists. A tool offered by its
-provider name is checked under that name and under its kind: denying
+client built with `config=` follows that document's lists. The
+lists cover a tool offered by its provider name under its kind too: denying
 `web_search` also denies `native_tool("web_search_20260318")`.
 
 To require a tool on every route, add `builtin_tool:<kind>` to
