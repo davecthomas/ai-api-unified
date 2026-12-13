@@ -13,6 +13,7 @@ per tool), read 2026-12-13, and the anthropic SDK's ToolUnionParam.
 
 from __future__ import annotations
 
+import re
 from typing import Any, ClassVar
 
 from ..builtin_tools import (
@@ -63,6 +64,9 @@ DICT_TOOL_SEARCH_VARIANTS: dict[str, tuple[str, str]] = {
 }
 STR_DEFAULT_TOOL_SEARCH_VARIANT: str = "bm25"
 
+# The date that ends a Messages tool type and names its version.
+REGEX_TYPE_DATE: re.Pattern[str] = re.compile(r"_\d{8}$")
+
 
 class AIToolAdapterAnthropic(AIToolAdapter):
     """The Messages API's tool shapes."""
@@ -102,6 +106,19 @@ class AIToolAdapterAnthropic(AIToolAdapter):
         "tool_search_tool_bm25": KIND_TOOL_SEARCH,
         "tool_search_tool_regex": KIND_TOOL_SEARCH,
         "advisor": KIND_ADVISOR,
+    }
+    # The kind behind each Messages tool type, by the type without its date.
+    DICT_TYPE_FAMILIES: ClassVar[dict[str, str]] = {
+        "web_search": KIND_WEB_SEARCH,
+        "web_fetch": KIND_WEB_FETCH,
+        "code_execution": KIND_CODE_EXECUTION,
+        "advisor": KIND_ADVISOR,
+        "bash": KIND_SHELL,
+        "text_editor": KIND_TEXT_EDITOR,
+        "memory": KIND_MEMORY,
+        "tool_search_tool_bm25": KIND_TOOL_SEARCH,
+        "tool_search_tool_regex": KIND_TOOL_SEARCH,
+        "mcp_toolset": KIND_MCP,
     }
     # The kind behind each result block type.
     DICT_RESULT_BLOCK_KINDS: ClassVar[dict[str, str]] = {
@@ -162,7 +179,7 @@ class AIToolAdapterAnthropic(AIToolAdapter):
                     required=True,
                     description=(
                         "The advisor model; at least as capable as the "
-                        "model that answers."
+                        "model that answers, or the API refuses the call."
                     ),
                 ),
                 OPTION_SPEC_MAX_USES,
@@ -235,6 +252,17 @@ class AIToolAdapterAnthropic(AIToolAdapter):
         # Normal return with the catalog.
         return {spec.kind: spec for spec in cls.TUPLE_SPECS}
 
+    @classmethod
+    def builtin_kind_of_type(cls, str_type: str) -> str | None:
+        """
+        The kind a Messages tool type is a version of: `web_search` for
+        `web_search_20260318`; None when the library has no kind for it.
+        """
+        # Normal return with the kind, or None.
+        return cls.DICT_TYPE_FAMILIES.get(
+            REGEX_TYPE_DATE.sub("", str_type.strip().lower())
+        )
+
     # ── Request ──────────────────────────────────────────────────────────
 
     @classmethod
@@ -297,6 +325,14 @@ class AIToolAdapterAnthropic(AIToolAdapter):
                 dict_tool["allowed_domains"] = list(tool.allowed_domains)
             if tool.blocked_domains:
                 dict_tool["blocked_domains"] = list(tool.blocked_domains)
+            str_version: str = str(dict_options.get("type") or str_type)
+            if cls.builtin_kind_of_type(str_version) != tool.kind:
+                raise ValueError(
+                    f"The type option of the built-in tool {tool.kind} picks "
+                    f"its version, and {str_version!r} is another tool. Offer "
+                    "that tool by its own kind, or with "
+                    "AIBuiltinTool.native_tool."
+                )
             # The other options are the tool's own fields, sent as given.
             dict_tool.update(dict_options)
             if tool.kind == KIND_ADVISOR:
@@ -359,9 +395,20 @@ class AIToolAdapterAnthropic(AIToolAdapter):
         page could not be fetched) is not a use and is not billed. Sources
         are the pages the text cites, then the pages web fetch read.
 
+        The later web search and web fetch versions run code of their own to
+        filter results. That code is free and the caller did not ask for
+        it, so it is listed in `calls` and left out of `uses`.
+
         Args:
             payload: The turn's content blocks, as dicts.
+            **context: `offered_kinds`, the kinds the call offered; without
+                it every use is counted.
         """
+        offered_kinds: Any = context.get("offered_kinds")
+        bool_count_code: bool = not offered_kinds or any(
+            str(str_offered).startswith(KIND_CODE_EXECUTION)
+            for str_offered in offered_kinds
+        )
         report: AIBuiltinToolReport = AIBuiltinToolReport()
         dict_calls: dict[str, AIBuiltinToolCall] = {}
         list_fetched: list[tuple[Any, Any]] = []
@@ -392,7 +439,9 @@ class AIToolAdapterAnthropic(AIToolAdapter):
                     call_done = AIBuiltinToolCall(id=str_use_id or None, kind=str_kind)
                     report.calls.append(call_done)
                 cls._read_result(str_type, dict_block, call_done, list_fetched)
-                if call_done.ok:
+                if call_done.ok and (
+                    bool_count_code or call_done.kind != KIND_CODE_EXECUTION
+                ):
                     report.add_use(call_done.kind)
             elif str_type == "text":
                 # Loop over the text's citations; each names a page.

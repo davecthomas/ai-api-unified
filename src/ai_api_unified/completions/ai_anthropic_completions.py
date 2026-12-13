@@ -282,6 +282,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     )
     # The Messages API's tool shapes and its catalog of built-in tools.
     TOOL_ADAPTER: ClassVar[type[AIToolAdapterAnthropic]] = AIToolAdapterAnthropic
+    # True when requests go to Anthropic's own API host; set in __init__.
+    _bool_anthropic_host: bool = False
     # Most times one turn is resumed after the API pauses it (pause_turn).
     INT_MAX_PAUSE_RESUMES: ClassVar[int] = 5
 
@@ -305,7 +307,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         self._capabilities: AICompletionsCapabilitiesAnthropic = (
             AICompletionsCapabilitiesAnthropic.for_model(self.completions_model)
         )
-        if not self._targets_anthropic_api():
+        self._bool_anthropic_host = self._targets_anthropic_api()
+        if not self._bool_anthropic_host:
             # A gateway or proxy may reject cache_control fields it does not
             # know, so the hint is off for any host but Anthropic's own. The
             # built-in tools are Anthropic's API's, so they are too.
@@ -316,11 +319,6 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     "builtin_tool_specs": {},
                     "supports_native_builtin_tools": False,
                 }
-            )
-        else:
-            # Less the built-in tools models.json denies.
-            self._capabilities = self._capabilities.model_copy(
-                update=self._builtin_tool_capabilities()
             )
 
     def _targets_anthropic_api(self) -> bool:
@@ -369,8 +367,16 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
     @property
     def capabilities(self) -> AICompletionsCapabilitiesAnthropic:
-        """Return the resolved capabilities for the current Claude model."""
-        return self._capabilities
+        """
+        Return the resolved capabilities for the current Claude model, less
+        the built-in tools the client's policy denies.
+        """
+        if not self._bool_anthropic_host:
+            # Early return: no built-in tools off Anthropic's own host.
+            return self._capabilities
+        # Normal return, filtered on each read: the factory can set the
+        # policy after the client is built.
+        return self._capabilities.model_copy(update=self._builtin_tool_capabilities())
 
     @property
     def list_model_names(self) -> list[str]:
@@ -976,14 +982,21 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 **request.request_fields,
             }
         if request.betas:
-            dict_headers: dict[str, Any] = dict(
+            dict_headers: dict[str, Any] = {}
+            list_betas: list[str] = []
+            # Loop over the caller's headers, taking out its beta flags;
+            # header names are case-insensitive.
+            for str_name, value in (
                 dict_request_kwargs.get("extra_headers") or {}
-            )
-            list_betas: list[str] = [
-                str_beta.strip()
-                for str_beta in str(dict_headers.get("anthropic-beta") or "").split(",")
-                if str_beta.strip()
-            ]
+            ).items():
+                if str(str_name).lower() != "anthropic-beta":
+                    dict_headers[str_name] = value
+                    continue
+                list_betas.extend(
+                    str_flag.strip()
+                    for str_flag in str(value or "").split(",")
+                    if str_flag.strip()
+                )
             # Loop over the tools' flags, adding each the caller did not set.
             for str_beta in request.betas:
                 if str_beta not in list_betas:
@@ -1031,7 +1044,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         list_raw_blocks: list[dict[str, Any]] = []
         # A tool call for a built-in tool the caller runs is marked with its
         # kind, when the call offered that kind.
-        set_offered_kinds: set[str] = set(kinds_of(builtin_tools_for_call()))
+        tuple_offered_kinds: tuple[str, ...] = kinds_of(builtin_tools_for_call())
         # Loop over response blocks so text, tool calls, and raw replay content align.
         for block in getattr(response, "content", None) or []:
             list_raw_blocks.append(self._serialize_content_block(block))
@@ -1054,7 +1067,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                         input=dict(getattr(block, "input", None) or {}),
                         builtin_tool=(
                             str_builtin_kind
-                            if str_builtin_kind in set_offered_kinds
+                            if str_builtin_kind in tuple_offered_kinds
                             else None
                         ),
                     )
@@ -1066,7 +1079,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         )
         str_text: str = "".join(list_text_parts)
         str_thinking_text: str = "\n\n".join(list_thinking_parts)
-        report: AIBuiltinToolReport = AIToolAdapterAnthropic.report(list_raw_blocks)
+        report: AIBuiltinToolReport = AIToolAdapterAnthropic.report(
+            list_raw_blocks, offered_kinds=tuple_offered_kinds
+        )
         # Normal return with the provider-neutral turn result.
         return AITurnResult(
             text=str_text if str_text else None,
@@ -1084,22 +1099,40 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         )
 
     @staticmethod
+    def _container_id(response: Any) -> str | None:
+        """The code execution sandbox a response ran in, when it used one."""
+        str_id: Any = getattr(getattr(response, "container", None), "id", None)
+        # Normal return with the id, or None.
+        return str_id if isinstance(str_id, str) and str_id else None
+
+    @staticmethod
     def _resume_request_kwargs(
-        dict_request_kwargs: dict[str, Any], turn: AITurnResult
+        dict_request_kwargs: dict[str, Any],
+        turn: AITurnResult,
+        str_container_id: str | None = None,
     ) -> dict[str, Any]:
         """
         The request that resumes a turn the API paused (pause_turn): the
         same request with the paused turn appended, unchanged, as an
         assistant message. The API continues from its last block.
+
+        Args:
+            dict_request_kwargs: The request the API paused.
+            turn: The paused turn.
+            str_container_id: The sandbox the turn ran code in. Sent back,
+                because a resume without it starts in an empty one.
         """
-        # Normal return with the resuming request.
-        return {
+        dict_resumed: dict[str, Any] = {
             **dict_request_kwargs,
             "messages": [
                 *dict_request_kwargs["messages"],
                 {"role": "assistant", "content": turn.raw_content},
             ],
         }
+        if str_container_id is not None:
+            dict_resumed["container"] = str_container_id
+        # Normal return with the resuming request.
+        return dict_resumed
 
     @classmethod
     def _should_resume(cls, list_turns: list[AITurnResult]) -> bool:
@@ -1121,7 +1154,6 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         if len(list_turns) == 1:
             # Early return: the turn was never paused.
             return list_turns[0]
-        report: AIBuiltinToolReport = AIBuiltinToolReport()
         list_raw_blocks: list[Any] = []
         list_tool_calls: list[AIToolCall] = []
         dict_usage: dict[str, int] = {}
@@ -1129,17 +1161,15 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         for turn in list_turns:
             list_raw_blocks.extend(turn.raw_content or [])
             list_tool_calls.extend(turn.tool_calls)
-            report.merge(
-                AIBuiltinToolReport(
-                    uses=dict(turn.builtin_tool_uses),
-                    sources=list(turn.sources),
-                    calls=list(turn.builtin_tool_calls),
-                )
-            )
             # Loop over the usage counts the turn reported.
             for str_field, value in turn.usage.model_dump().items():
                 if isinstance(value, int):
                     dict_usage[str_field] = dict_usage.get(str_field, 0) + value
+        # Read from all the blocks together: a pause can fall between a
+        # tool's request and its result, which are one call.
+        report: AIBuiltinToolReport = AIToolAdapterAnthropic.report(
+            list_raw_blocks, offered_kinds=kinds_of(builtin_tools_for_call())
+        )
         str_text: str = "".join(turn.text or "" for turn in list_turns)
         str_thinking_text: str = "\n\n".join(
             turn.thinking_text for turn in list_turns if turn.thinking_text
@@ -1734,6 +1764,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             except Exception as exception:
                 self._raise_request_error(exception)
                 raise
+            dict_state["container"] = self._container_id(response)
             # Normal return with the observed conversation turn.
             return self._observed_turn_result(response)
 
@@ -1759,7 +1790,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 if not self._should_resume(list_parts):
                     break
                 dict_state["request"] = self._resume_request_kwargs(
-                    dict_state["request"], list_parts[-1]
+                    dict_state["request"], list_parts[-1], dict_state.get("container")
                 )
             # Normal return with the turn's parts, in order.
             return list_parts
@@ -1827,6 +1858,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             except Exception as exception:
                 self._raise_request_error(exception)
                 raise
+            dict_state["container"] = self._container_id(response)
             # Normal return with the observed conversation turn.
             return self._observed_turn_result(response)
 
@@ -1852,7 +1884,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 if not self._should_resume(list_parts):
                     break
                 dict_state["request"] = self._resume_request_kwargs(
-                    dict_state["request"], list_parts[-1]
+                    dict_state["request"], list_parts[-1], dict_state.get("container")
                 )
             # Normal return with the turn's parts, in order.
             return list_parts
@@ -2008,7 +2040,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 if not self._should_resume(list_turns):
                     break
                 dict_state["request"] = self._resume_request_kwargs(
-                    dict_state["request"], list_turns[-1]
+                    dict_state["request"],
+                    list_turns[-1],
+                    self._container_id(accumulator),
                 )
                 dict_state["accumulator"] = _MessageStreamAccumulator()
             # The turn comes last, once the calls above have been metered.
@@ -3057,6 +3091,11 @@ class _MessageStreamAccumulator:
         self.dict_partial_json: dict[int, list[str]] = {}
         self.stop_reason: str | None = None
         self.start_usage: Any = None
+        # Usage from message_delta: the turn's final counts. A turn that ran
+        # built-in tools reads their results as input after message_start.
+        self.final_usage: Any = None
+        # The code execution sandbox the turn ran in, when it used one.
+        self.container: Any = None
         self.output_tokens: int | None = None
         self.int_chunk_count: int = 0
         self.bool_completed: bool = False
@@ -3115,6 +3154,7 @@ class _MessageStreamAccumulator:
         if str_type == "message_start":
             message: Any = getattr(event, "message", None)
             self.start_usage = getattr(message, "usage", None)
+            self.container = getattr(message, "container", None)
         elif str_type == "content_block_start":
             dict_block: dict[str, Any] = self._start_block(
                 getattr(event, "content_block", None)
@@ -3167,9 +3207,9 @@ class _MessageStreamAccumulator:
             str_stop: Any = getattr(delta, "stop_reason", None)
             if str_stop is not None:
                 self.stop_reason = str(str_stop)
-            int_output: Any = getattr(
-                getattr(event, "usage", None), "output_tokens", None
-            )
+            self.container = getattr(delta, "container", None) or self.container
+            self.final_usage = getattr(event, "usage", None)
+            int_output: Any = getattr(self.final_usage, "output_tokens", None)
             if isinstance(int_output, int):
                 self.output_tokens = int_output
         elif str_type == "message_stop":
@@ -3192,9 +3232,12 @@ class _MessageStreamAccumulator:
         dict_block: dict[str, Any] = self.list_blocks[int_index]
         if not isinstance(parsed, dict):
             # Cut off (max_tokens) or malformed: the arguments are unknown.
-            self.list_incomplete_tool_calls.append(
-                (str(dict_block.get("name") or ""), str(dict_block.get("id") or ""))
-            )
+            if dict_block.get("type") == "tool_use":
+                # Only a call the caller runs is refused for it; a blocking
+                # turn also returns when a provider-run tool was cut off.
+                self.list_incomplete_tool_calls.append(
+                    (str(dict_block.get("name") or ""), str(dict_block.get("id") or ""))
+                )
             parsed = {}
         dict_block["input"] = parsed
 
@@ -3254,8 +3297,14 @@ class _MessageStreamAccumulator:
             self._close_tool_input(int_index)
 
         def _count(name: str) -> int | None:
-            value: Any = getattr(self.start_usage, name, None)
-            return value if isinstance(value, int) else None
+            # Loop over the final counts first, then the opening ones.
+            for usage_source in (self.final_usage, self.start_usage):
+                value: Any = getattr(usage_source, name, None)
+                if isinstance(value, int):
+                    # Early return with the latest count.
+                    return value
+            # Normal return: the stream reported none.
+            return None
 
         usage: SimpleNamespace = SimpleNamespace(
             input_tokens=_count("input_tokens"),
@@ -3269,4 +3318,5 @@ class _MessageStreamAccumulator:
             content=[_StreamedBlock(**dict_block) for dict_block in self.list_blocks],
             stop_reason=self.stop_reason,
             usage=usage,
+            container=self.container,
         )
