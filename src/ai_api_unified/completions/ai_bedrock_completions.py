@@ -661,6 +661,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             # Early return: no thinking control on this model.
             return {}
         if nova_thinking_capabilities(self.model) is not None:
+            if level is not AIThinkingLevel.OFF and str_force_off_reason is not None:
+                # Nova 2 rejects an assistant prefill with reasoning on.
+                level = AIThinkingLevel.OFF
+                self._thinking_applied_override(level, str_force_off_reason)
             dict_nova_fields: dict[str, Any] = nova_thinking_request_fields(level)
             if inference_config is not None and self._is_nova_high(dict_nova_fields):
                 # High effort rejects the sampling parameters as well.
@@ -878,15 +882,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             other_params,
             max_tokens=max_response_tokens,
             inference_config=inference_config,
-            # Claude rejects thinking alongside an assistant prefill.
+            # Claude and Nova 2 reject thinking alongside an assistant prefill.
             str_force_off_reason="assistant_prefill" if bool_prefill else None,
-            caller_max_tokens=(
-                max_response_tokens
-                if max_response_tokens != self.STRUCTURED_DEFAULT_MAX_RESPONSE_TOKENS
-                else None
-            ),
         )
-        call_client: Any = self._client_for_thinking(self.client, dict_thinking_kwargs)
 
         def _execute_structured_prompt() -> (
             AiApiObservedCompletionsResultModel[AIStructuredPrompt]
@@ -896,7 +894,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             # Loop through Bedrock retries while preserving existing JSON repair and validation behavior.
             for attempt, delay in enumerate(self.backoff_delays, start=1):
                 try:
-                    resp = call_client.converse(
+                    resp = self.client.converse(
                         modelId=self.model,
                         messages=messages,
                         system=self._build_converse_system(
@@ -2953,15 +2951,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             )
         )
         dict_request_kwargs.update(dict_merge_options)
-        self._apply_converse_call_options(
-            dict_request_kwargs,
-            (
-                max_response_tokens
-                if max_response_tokens != self.STRUCTURED_DEFAULT_MAX_RESPONSE_TOKENS
-                else self._max_tokens_option(dict_merge_options)
-            ),
-        )
-        call_client = self._client_for_thinking(call_client, dict_request_kwargs)
+        self._apply_converse_call_options(dict_request_kwargs)
         dict_input_metadata: dict[str, ObservabilityMetadataValue] = {
             "response_mode": self.RESPONSE_MODE_STRUCTURED,
             "prompt_char_count": len(prompt) if prompt else 0,

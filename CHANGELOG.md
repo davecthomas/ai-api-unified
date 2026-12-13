@@ -15,6 +15,10 @@ version lives in `pyproject.toml` (see the README release section).
 - A Nova 2 call at `high` waits up to 60 minutes for the answer, as AWS
   recommends, and not the AWS SDK's 60 seconds. `request_timeout_seconds` and a
   caller's own `bedrock_client` still decide when given.
+- `strict_schema_prompt` failed on Nova 2 unless thinking was set to `off`.
+  The library starts the answer itself there, which Nova 2 refuses while it
+  thinks. Such a call now runs with thinking off, as on Claude, and
+  `last_thinking` says so.
 - Azure deployments mapped to a model OpenAI has retired are no longer refused.
   Azure sets its own retirement dates, and still serves `gpt-4.1-nano`, for
   example.

@@ -942,14 +942,9 @@ class TestNovaReasoning:
         params = _Params(thinking=L.HIGH)
         options: dict[str, Any] = {"thinking_level": "high"}
         messages = [{"role": "user", "content": [{"text": "hi"}]}]
-        schema: dict[str, Any] = {"type": "object", "properties": {}}
         client = _nova_2()
         client.send_prompt("hi", other_params=params)
-        client.strict_schema_prompt("hi", _Word, other_params=params)
         client.send_conversation("s", messages, provider_options=options)
-        client.send_structured_output(
-            prompt="hi", response_schema=schema, provider_options=options
-        )
         list(client.send_prompt_streaming("hi", other_params=params))
         list(
             client.send_conversation_streaming("s", messages, provider_options=options)
@@ -958,13 +953,29 @@ class TestNovaReasoning:
             *client.client.converse.call_args_list,
             *client.client.converse_stream.call_args_list,
         ]
-        assert len(list_calls) == 6
+        assert len(list_calls) == 4
         for call in list_calls:
             dict_reasoning = call.kwargs["additionalModelRequestFields"]
             assert dict_reasoning["reasoningConfig"]["maxReasoningEffort"] == "high"
             assert not {"maxTokens", "temperature", "topP", "topK"} & set(
                 call.kwargs["inferenceConfig"]
             )
+
+    @pytest.mark.parametrize("level", [L.LOW, L.MEDIUM, L.HIGH])
+    def test_a_schema_prompt_turns_reasoning_off(self, level: AIThinkingLevel) -> None:
+        # It starts the answer itself, which Nova 2 refuses with reasoning on.
+        client = _nova_2()
+        result = client.strict_schema_prompt(
+            "hi", _Word, other_params=_Params(thinking=level)
+        )
+        assert result.word == "hi"
+        kwargs = client.client.converse.call_args.kwargs
+        assert kwargs["additionalModelRequestFields"] == {
+            "reasoningConfig": {"type": "disabled"}
+        }
+        assert "maxTokens" in kwargs["inferenceConfig"]
+        assert client.last_thinking.applied is L.OFF
+        assert client.last_thinking.reason == "assistant_prefill"
 
     def test_medium_effort_keeps_the_callers_limit(self) -> None:
         client = _nova_2()
