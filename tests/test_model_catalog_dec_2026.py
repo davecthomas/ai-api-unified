@@ -9,13 +9,16 @@ on Bedrock, the retirement dates announced since November, and the thinking
 levels the new models take. Gemini Omni Flash has its own file.
 """
 
+import os
 from datetime import date
 from decimal import Decimal
 from enum import Enum
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 
+from ai_api_unified import request_cost_scope
 from ai_api_unified.ai_provider_exceptions import AiProviderConfigurationError
 from ai_api_unified.pricing.model_pricing import ModelLifecycleStatus
 from ai_api_unified.pricing.pricing_registry import (
@@ -147,6 +150,38 @@ class TestLongPromptPrices:
             cached_input_tokens=60_000,
             cache_write_5m_tokens=60_000,
         ) == Decimal("0.0405")
+
+    def test_a_continuation_is_priced_on_its_own(self) -> None:
+        # The first prompt is at the limit; only the sum is past it.
+        def _answer(str_finish: str, int_prompt: int) -> SimpleNamespace:
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason=str_finish,
+                        message=SimpleNamespace(content="x", refusal=None),
+                    )
+                ],
+                usage=SimpleNamespace(
+                    prompt_tokens=int_prompt,
+                    completion_tokens=1_000,
+                    total_tokens=int_prompt + 1_000,
+                ),
+            )
+
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            client = AiOpenAICompletions(model="gpt-6.2-sol")
+        client.client = Mock()
+        client.client.with_options.return_value = client.client
+        client.client.chat.completions.create.side_effect = [
+            _answer("length", 272_000),
+            _answer("stop", 10),
+        ]
+        with request_cost_scope("unit") as scope:
+            assert client.send_prompt("hi") == "xx"
+        assert scope.report is not None
+        # 272,010 in at $2.00 and 2,000 out at $10.00.
+        assert scope.report.total_usd == Decimal("0.56402")
+        assert scope.report.calls[0].input_tokens == 272_010
 
 
 class TestLifecycle:

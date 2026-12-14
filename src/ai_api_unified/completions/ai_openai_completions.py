@@ -56,6 +56,7 @@ from ..ai_provider_exceptions import (
 )
 from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
+    AiApiProviderRequestUsage,
     ObservabilityMetadataValue,
 )
 from ..middleware.stream_usage_estimate import request_char_count
@@ -1871,6 +1872,11 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                     self._extract_openai_cache_write_tokens(response)
                 )
                 bool_continued_response: bool = False
+                # Each request is priced alone: a long prompt raises the rate
+                # of its own request, never of a continuation.
+                list_request_usages: list[AiApiProviderRequestUsage] = [
+                    self._request_usage(response)
+                ]
 
                 # An explicit caller budget disables the legacy auto-continue
                 # loop; continuing past "length" would defeat the budget.
@@ -1887,6 +1893,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                         **self._storage_request_kwargs(),
                     )
                     raw_output_text += response.choices[0].message.content or ""
+                    list_request_usages.append(self._request_usage(response))
                     int_provider_prompt_tokens = self._sum_optional_ints(
                         int_provider_prompt_tokens,
                         self._extract_openai_prompt_tokens(response),
@@ -1919,6 +1926,11 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                         provider_cache_write_30m_tokens=int_provider_cache_writes,
                         provider_total_tokens=int_provider_total_tokens,
                         dict_metadata={"continued_response": bool_continued_response},
+                        provider_request_usages=(
+                            tuple(list_request_usages)
+                            if bool_continued_response
+                            else ()
+                        ),
                     )
                 )
                 # Normal return with raw completion text and aggregated provider usage metadata.
@@ -2310,6 +2322,18 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         except AttributeError:
             # Early return because the SDK response did not expose usage metadata as expected.
             return None
+
+    def _request_usage(self, response: Any) -> AiApiProviderRequestUsage:
+        """The tokens one response reported, for pricing that request alone."""
+        # Normal return with the response's own counts.
+        return AiApiProviderRequestUsage(
+            provider_prompt_tokens=self._extract_openai_prompt_tokens(response),
+            provider_completion_tokens=self._extract_openai_completion_tokens(response),
+            provider_cached_input_tokens=self._extract_openai_cached_tokens(response),
+            provider_cache_write_30m_tokens=self._extract_openai_cache_write_tokens(
+                response
+            ),
+        )
 
     @staticmethod
     def _extract_openai_cache_write_tokens(completion: Any) -> int | None:

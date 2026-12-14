@@ -162,6 +162,25 @@ class AiApiCallContextModel:
 
 
 @dataclass(frozen=True)
+class AiApiProviderRequestUsage:
+    """
+    The tokens of one provider request, when a call made several.
+
+    Attributes:
+        provider_prompt_tokens: Prompt tokens, cached and written ones included.
+        provider_completion_tokens: Output tokens.
+        provider_cached_input_tokens: Prompt tokens read from a cache.
+        provider_cache_write_30m_tokens: Prompt tokens OpenAI wrote to a
+            30-minute cache.
+    """
+
+    provider_prompt_tokens: int | None = None
+    provider_completion_tokens: int | None = None
+    provider_cached_input_tokens: int | None = None
+    provider_cache_write_30m_tokens: int | None = None
+
+
+@dataclass(frozen=True)
 class AiApiCallResultSummaryModel:
     """
     Lightweight output metadata summary emitted by observability lifecycle middleware.
@@ -205,6 +224,9 @@ class AiApiCallResultSummaryModel:
             the request line item use it in place of registry pricing.
         provider_reported_cost_source: Who reported that cost; it becomes the
             pricing_source on the cost event and the line item.
+        provider_request_usages: Each request's own tokens, when the call made
+            more than one and the counts above are their sum. Each is priced
+            alone, since a long prompt raises the rate of its own request only.
     """
 
     provider_elapsed_ms: float
@@ -231,6 +253,7 @@ class AiApiCallResultSummaryModel:
     provider_reported_cost_source: str | None = None
     provider_cache_write_30m_tokens: int | None = None
     provider_cache_write_12h_tokens: int | None = None
+    provider_request_usages: tuple[AiApiProviderRequestUsage, ...] = ()
 
     def __post_init__(self) -> None:
         """

@@ -71,6 +71,7 @@ from ai_api_unified.middleware.observability_runtime import (
     TOKEN_COUNT_SOURCE_NONE as _TOKEN_COUNT_SOURCE_NONE_RUNTIME,
     AiApiCallContextModel,
     AiApiCallResultSummaryModel,
+    AiApiProviderRequestUsage,
     OBSERVABILITY_DIRECTION_INPUT,
     ObservabilityMetadataValue,
     TOKEN_COUNT_SOURCE_NONE,
@@ -2170,6 +2171,8 @@ class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
     provider_reasoning_tokens: int | None = None
     provider_cache_write_30m_tokens: int | None = None
     provider_cache_write_12h_tokens: int | None = None
+    # Each request's own tokens, when the call made more than one.
+    provider_request_usages: tuple[AiApiProviderRequestUsage, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -4864,6 +4867,7 @@ class AIBaseCompletions(AIBase):
             provider_cache_write_1h_tokens=observed_result.provider_cache_write_1h_tokens,
             provider_cache_write_30m_tokens=observed_result.provider_cache_write_30m_tokens,
             provider_cache_write_12h_tokens=observed_result.provider_cache_write_12h_tokens,
+            provider_request_usages=observed_result.provider_request_usages,
             provider_reasoning_tokens=observed_result.provider_reasoning_tokens,
             provider_total_tokens=observed_result.provider_total_tokens,
             finish_reason=observed_result.finish_reason,

@@ -24,6 +24,7 @@ from ai_api_unified.ai_base import (
     AiApiObservedVideosResultModel,
 )
 from ai_api_unified.ai_google_base import AIGoogleBase
+from ai_api_unified.middleware.request_cost import PRICING_MODEL_METADATA_KEY
 from ai_api_unified.pricing.pricing_registry import (
     PROVIDER_GOOGLE,
     enforce_model_lifecycle,
@@ -774,7 +775,12 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
             self._execute_provider_call_with_observability(
                 capability=self.CLIENT_TYPE_VIDEOS,
                 operation="download_video_result",
-                dict_input_metadata={"provider_job_id": current_job.provider_job_id},
+                dict_input_metadata={
+                    "provider_job_id": current_job.provider_job_id,
+                    # The model that made the video sets its price, and this
+                    # client may be set to another one.
+                    PRICING_MODEL_METADATA_KEY: current_job.provider_model_name,
+                },
                 callable_execute=_execute_download,
                 callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_videos_observability_result_summary(
                     observed_result=result,

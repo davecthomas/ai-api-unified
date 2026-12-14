@@ -418,6 +418,7 @@ DICT_REVIEWED_OPENAI_METHODS: dict[str, str] = {
     "_extract_openai_completion_tokens": "shared",
     "_extract_openai_prompt_tokens": "shared",
     "_extract_openai_total_tokens": "shared",
+    "_request_usage": "shared",
     "_observed_chat_structured_result": "shared",
     "_observed_chat_turn_result": "shared",
     "_raise_request_error": "shared",

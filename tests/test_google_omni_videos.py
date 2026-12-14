@@ -257,6 +257,22 @@ class TestAJobFromAnotherModel:
         assert job.provider_model_name == STR_OMNI
         engine.client.operations.get.assert_not_called()
 
+    def test_it_is_priced_as_the_model_that_made_it(self, tmp_path: Path) -> None:
+        submitted = _engine(STR_OMNI).submit_video_generation(
+            "A boat.", AIBaseVideoProperties(output_dir=tmp_path)
+        )
+        engine = _engine(STR_VEO)
+        interaction = _interaction("completed", BYTES_VIDEO)
+        interaction.usage = SimpleNamespace(
+            total_input_tokens=0, total_output_tokens=1_000, total_thought_tokens=0
+        )
+        engine.client.interactions.get.return_value = interaction
+        with request_cost_scope("unit") as scope:
+            engine.download_video_result(engine.get_video_generation_job(submitted))
+        assert scope.report is not None
+        assert scope.report.total_usd == Decimal("0.012")
+        assert scope.report.unpriced_calls == 0
+
 
 class _InteractionsError(Exception):
     """The Interactions API's errors, which are not google.genai.errors."""

@@ -28,6 +28,7 @@ import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -476,6 +477,26 @@ def compute_call_cost(
     Returns:
         USD cost, or None when the provider reported no usage at all.
     """
+    if call_result_summary.provider_request_usages:
+        # Early return with the sum of the requests, each at its own rate.
+        list_costs: list[Decimal | None] = [
+            compute_call_cost(
+                pricing,
+                replace(
+                    call_result_summary,
+                    provider_prompt_tokens=usage.provider_prompt_tokens,
+                    provider_completion_tokens=usage.provider_completion_tokens,
+                    provider_cached_input_tokens=usage.provider_cached_input_tokens,
+                    provider_cache_write_30m_tokens=(
+                        usage.provider_cache_write_30m_tokens
+                    ),
+                    provider_request_usages=(),
+                ),
+            )
+            for usage in call_result_summary.provider_request_usages
+        ]
+        list_known: list[Decimal] = [cost for cost in list_costs if cost is not None]
+        return sum(list_known, Decimal("0")) if list_known else None
     int_input_tokens: int | None = call_result_summary.provider_prompt_tokens
     int_output_tokens: int | None = call_result_summary.provider_completion_tokens
     int_cache_write_5m_tokens: int | None = (
