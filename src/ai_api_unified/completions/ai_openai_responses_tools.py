@@ -487,20 +487,22 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
     @classmethod
     def keep_unstored_images(cls, dict_request: dict[str, Any]) -> None:
         """
-        Replays generated images as content when OpenAI is storing nothing.
+        Replays generated images as content, since OpenAI may not have them.
 
-        OpenAI looks a replayed image_generation_call up by its id, so on a
-        request with `store` off it fails with a 404. The image goes back as
-        a user message holding the same bytes, which the model sees and can
-        edit. A call that made no image is left out. The request's `input` is
-        replaced, never the caller's list.
+        OpenAI looks a replayed image_generation_call up by its id, and
+        answers 404 unless the turn that made it was stored. This request's
+        own `store` does not say whether that turn was, so the image always
+        goes back as a user message holding the same bytes, which the model
+        sees and can edit. A call with no image goes back by id when the
+        caller has OpenAI keep the conversation, and is left out otherwise.
+        The request's `input` is replaced, never the caller's list.
 
         Args:
             dict_request: The request, after provider_options merged.
         """
         list_items: Any = dict_request.get("input")
-        if dict_request.get("store") is not False or not isinstance(list_items, list):
-            # Early return: the ids still resolve, or the input is plain text.
+        if "store" not in dict_request or not isinstance(list_items, list):
+            # Early return: another server's request, or plain text input.
             return
         list_kept: list[Any] = []
         # Loop over the input items to swap each generated image.
@@ -510,6 +512,8 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
                 continue
             str_result: str = str(item_field(item, "result") or "")
             if not str_result:
+                if dict_request["store"] is not False:
+                    list_kept.append(item)
                 continue
             str_format: str = str(item_field(item, "output_format") or "png")
             list_kept.append(

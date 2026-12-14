@@ -35,6 +35,7 @@ version lives in `pyproject.toml` (see the README release section).
   models `veo-3.1-generate-001`, `veo-3.1-fast-generate-001`, and
   `veo-3.1-lite-generate-001`, and, on Bedrock, `us.zai.glm-5.4`,
   `global.zai.glm-5.4`, `us.zai.glm-5.3`, and `global.zai.glm-5.3`.
+- A Gemini Omni Flash video has a cost, recorded once, when it is saved.
 - Thinking level `max` on Gemini 4 Neon and Hydrogen, sent as `XHIGH` when the
   installed `google-genai` has it.
 

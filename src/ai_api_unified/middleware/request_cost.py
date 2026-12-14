@@ -222,6 +222,8 @@ class AIRequestCostLineItem(BaseModel):
                 self.output_tokens,
                 self.cache_write_5m_tokens,
                 self.cache_write_1h_tokens,
+                self.cache_write_30m_tokens,
+                self.cache_write_12h_tokens,
             )
         )
 
@@ -487,6 +489,8 @@ def compute_call_cost(
         and int_output_tokens is None
         and int_cache_write_5m_tokens is None
         and int_cache_write_1h_tokens is None
+        and call_result_summary.provider_cache_write_30m_tokens is None
+        and call_result_summary.provider_cache_write_12h_tokens is None
     ):
         # Early return because there is no usage to cost.
         return None

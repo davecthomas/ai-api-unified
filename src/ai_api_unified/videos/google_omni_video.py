@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from google.genai import errors as gerr
@@ -35,6 +36,7 @@ INT_OMNI_MAX_REFERENCE_IMAGES: int = 6
 STR_TASK_IMAGE_TO_VIDEO: str = "image_to_video"
 STR_TASK_REFERENCE_TO_VIDEO: str = "reference_to_video"
 STR_STATUS_COMPLETED: str = "completed"
+STR_USAGE_METADATA_KEY: str = "usage"
 # Statuses of an interaction that is still working.
 FROZENSET_RUNNING_STATUSES: frozenset[str] = frozenset({"in_progress", "queued"})
 # Veo settings the Interactions API has no field for.
@@ -207,6 +209,37 @@ def call_interactions(callable_call: Callable[[], T]) -> T:
         ) from exception
 
 
+@dataclass(frozen=True)
+class OmniUsage:
+    """The tokens one finished video is billed for."""
+
+    int_input_tokens: int | None = None
+    int_output_tokens: int | None = None
+    int_total_tokens: int | None = None
+
+
+def _omni_usage(interaction: Any) -> OmniUsage:
+    """The interaction's billed tokens; thinking counts as output."""
+    usage: Any = getattr(interaction, "usage", None)
+
+    def _count(str_name: str) -> int | None:
+        value: Any = getattr(usage, str_name, None)
+        return value if isinstance(value, int) else None
+
+    int_video: int | None = _count("total_output_tokens")
+    int_thinking: int | None = _count("total_thought_tokens")
+    # Normal return with each count Google reported.
+    return OmniUsage(
+        int_input_tokens=_count("total_input_tokens"),
+        int_output_tokens=(
+            None
+            if int_video is None and int_thinking is None
+            else (int_video or 0) + (int_thinking or 0)
+        ),
+        int_total_tokens=_count("total_tokens"),
+    )
+
+
 def omni_operation(interaction: Any) -> types.GenerateVideosOperation:
     """
     Presents an interaction as the operation the Veo path works with.
@@ -216,7 +249,8 @@ def omni_operation(interaction: Any) -> types.GenerateVideosOperation:
 
     Returns:
         An operation named by the interaction id: running, failed with the
-        interaction's status, or done with the video's bytes.
+        interaction's status, or done with the video's bytes and, in
+        `metadata["usage"]`, the OmniUsage it is billed for.
     """
     status: Any = getattr(interaction, "status", None)
     str_status: str = str(getattr(status, "value", status) or "").lower()
@@ -247,5 +281,6 @@ def omni_operation(interaction: Any) -> types.GenerateVideosOperation:
     return types.GenerateVideosOperation(
         name=str_id,
         done=True,
+        metadata={STR_USAGE_METADATA_KEY: _omni_usage(interaction)},
         response=types.GenerateVideosResponse(generated_videos=list_videos),
     )

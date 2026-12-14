@@ -9,6 +9,7 @@ for the video download on Vertex AI, where the answer holds the video itself.
 from __future__ import annotations
 
 import base64
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ pytest.importorskip("google.genai")
 from google.genai import errors as gerr
 from google.genai import types
 
+from ai_api_unified import request_cost_scope
 from ai_api_unified.ai_base import (
     AIBaseVideoProperties,
     AIMediaReference,
@@ -187,6 +189,25 @@ class TestLifecycle:
         assert result.artifacts[0].duration_seconds == 3
         engine.client.interactions.get.assert_called_with("v1_abc")
         engine.client.files.download.assert_not_called()
+
+    def test_a_video_is_costed_once(self, tmp_path: Path) -> None:
+        engine = _engine()
+        interaction = _interaction("completed", BYTES_VIDEO)
+        interaction.usage = SimpleNamespace(
+            total_input_tokens=17,
+            total_output_tokens=5_793,
+            total_thought_tokens=364,
+            total_tokens=6_174,
+        )
+        engine.client.interactions.get.return_value = interaction
+        properties = AIBaseVideoProperties(output_dir=tmp_path)
+        with request_cost_scope("unit") as scope:
+            result = engine.generate_video("A boat.", properties)
+            engine.download_video_result(result.job)
+        assert scope.report is not None
+        # 17 in at $1.50/1M, 5793 video and 364 thinking out at $12.00/1M.
+        assert scope.report.total_usd == Decimal("0.0739095")
+        assert scope.report.billed_calls == 1
 
     @pytest.mark.parametrize("str_status", ["failed", "cancelled", "incomplete"])
     def test_a_run_that_ended_without_a_video_failed(self, str_status: str) -> None:

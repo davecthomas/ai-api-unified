@@ -30,6 +30,8 @@ from ai_api_unified.pricing.pricing_registry import (
 )
 from ai_api_unified.util.env_settings import EnvSettings
 from ai_api_unified.videos.google_omni_video import (
+    STR_USAGE_METADATA_KEY,
+    OmniUsage,
     build_omni_request,
     call_interactions,
     is_omni_model,
@@ -167,6 +169,27 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
 
     def list_model_names(self) -> list[str]:
         return list(self.SUPPORTED_VIDEO_MODELS)
+
+    def _take_usage(self, operation: types.GenerateVideosOperation) -> OmniUsage:
+        """
+        The tokens a finished video is billed for, the first time it is saved.
+
+        Saving it again costs nothing, so this client reports each job's
+        tokens once. Empty for Veo, which Google bills by the second.
+        """
+        usage: Any = (getattr(operation, "metadata", None) or {}).get(
+            STR_USAGE_METADATA_KEY
+        )
+        set_reported: set[str] | None = getattr(self, "_set_usage_reported", None)
+        if set_reported is None:
+            set_reported = set()
+            self._set_usage_reported = set_reported
+        if not isinstance(usage, OmniUsage) or operation.name in set_reported:
+            # Early return: no token billing, or already reported.
+            return OmniUsage()
+        set_reported.add(str(operation.name))
+        # Normal return with the tokens to bill.
+        return usage
 
     def _get_job_timestamp_cache(self) -> dict[str, dict[str, str]]:
         cache: dict[str, dict[str, str]] | None = getattr(
@@ -724,10 +747,14 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
                     "provider_job_id": current_job.provider_job_id,
                 },
             )
+            usage: OmniUsage = self._take_usage(operation)
             return AiApiObservedVideosResultModel(
                 return_value=result,
                 generated_video_count=len(artifacts),
                 total_output_bytes=total_output_bytes,
+                provider_input_tokens=usage.int_input_tokens,
+                provider_output_tokens=usage.int_output_tokens,
+                provider_total_tokens=usage.int_total_tokens,
                 dict_metadata={"download_outputs": download_outputs},
             )
 

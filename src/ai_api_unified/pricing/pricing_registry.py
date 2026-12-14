@@ -1110,8 +1110,9 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 effective=_EFFECTIVE_DEC,
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
-                notes="Video model: the output rate is for video tokens; text "
-                "and thinking output bills at $9.00/1M.",
+                notes="Video model: the output rate is for video tokens. "
+                "Google bills thinking at $9.00/1M; the library prices it at "
+                "the video rate, about 2% over on a short video.",
             ),
         ),
         # ── Google video (Veo 2.0 and 3.0 retired 2026-06-30, the Veo 3.1

@@ -34,7 +34,10 @@ from ai_api_unified.completions.ai_openai_responses_tools import (
 from ai_api_unified.middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
 )
-from ai_api_unified.middleware.request_cost import compute_call_cost
+from ai_api_unified.middleware.request_cost import (
+    AIRequestCostLineItem,
+    compute_call_cost,
+)
 from ai_api_unified.pricing.pricing_registry import get_model_pricing
 
 MESSAGES: list[dict[str, Any]] = [{"role": "user", "content": "Weather in Paris?"}]
@@ -173,14 +176,29 @@ class TestGeneratedImageReplay:
         # The caller's history is not edited.
         assert list_messages[1] == _image_call(output_format="webp")
 
-    def test_the_call_is_replayed_by_id_when_openai_keeps_it(self) -> None:
+    def test_storing_this_turn_does_not_mean_the_last_one_was(self) -> None:
+        # The turn that made the image may have run with the default.
         client, create = _client(AiOpenAIResponsesCompletions)
         kwargs = _request(
             client,
             create,
             lambda c: c.send_conversation(
-                "s", [*MESSAGES, _image_call()], provider_options={"store": True}
+                "s",
+                [*MESSAGES, _image_call(), _image_call(result=None)],
+                provider_options={"store": True},
             ),
+        )
+        assert _image_call() not in kwargs["input"]
+        assert kwargs["input"][2]["content"][1]["type"] == "input_image"
+        # With no bytes to send, its id is the only way back.
+        assert kwargs["input"][3] == _image_call(result=None)
+
+    def test_another_server_gets_the_history_as_it_is(self) -> None:
+        client, create = _client(
+            AiOpenAIResponsesCompletions, base_url="https://llm.example.com/v1"
+        )
+        kwargs = _request(
+            client, create, lambda c: c.send_conversation("s", [_image_call()])
         )
         assert _image_call() in kwargs["input"]
 
@@ -310,6 +328,31 @@ class TestCacheWriteCost:
         assert self._cost(
             "gpt-6-luna", provider_cache_write_12h_tokens=1_000_000
         ) == decimal_plain * Decimal("2.5")
+
+    @pytest.mark.parametrize(
+        "str_field", ["cache_write_30m_tokens", "cache_write_12h_tokens"]
+    )
+    def test_writes_alone_are_a_charge(self, str_field: str) -> None:
+        pricing = get_model_pricing("openai", "gpt-6-luna")
+        assert pricing is not None
+        assert compute_call_cost(
+            pricing,
+            AiApiCallResultSummaryModel(
+                provider_elapsed_ms=1.0, **{f"provider_{str_field}": 1_000}
+            ),
+        )
+        # An unpriced model's call still counts as billed.
+        item = AIRequestCostLineItem(
+            call_id="c",
+            role="primary",
+            provider="openai",
+            provider_engine="openai",
+            operation="send_prompt",
+            model="m",
+            outcome="ok",
+            **{str_field: 1_000},
+        )
+        assert item.billed
 
     def test_a_turn_is_reported_with_its_writes(self) -> None:
         client, create = _client(AiOpenAIResponsesCompletions)

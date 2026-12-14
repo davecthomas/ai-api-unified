@@ -2009,7 +2009,9 @@ sound. `AIGoogleGeminiVideoProperties` adds images: `image` for the first
 frame, `last_frame_image` for the last one, and up to six `reference_images`.
 The model has no seed or negative prompt, so the engine raises `ValueError` for
 a setting it lacks before Google bills anything. Google stores the prompt and the
-video while the job runs and for its retention period after that.
+video while the job runs and for its retention period after that. The library
+records the cost when `generate_video` or `download_video_result` saves the
+video.
 
 Google took the Veo models off the Gemini API on 2026-10-22. They still run on
 Vertex AI, as `veo-3.1-generate-001`, `veo-3.1-fast-generate-001`, and

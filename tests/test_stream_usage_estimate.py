@@ -122,6 +122,7 @@ class TestCharCounts:
             # Pictures and documents are left out, in every engine's shape.
             ({"type": "input_image", "image_url": "data:" + "x" * 900}, 0),
             ({"type": "image", "source": {"data": "x" * 900}}, 0),
+            ({"type": "image_generation_call", "id": "i", "result": "x" * 900}, 0),
             ({"image": {"source": {"bytes": b"x" * 900}}}, 0),
             ({"inline_data": {"data": b"x" * 900, "mime_type": "image/png"}}, 0),
             (None, 0),

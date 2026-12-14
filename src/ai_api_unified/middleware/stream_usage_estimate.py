@@ -59,6 +59,8 @@ FROZENSET_MEDIA_KEYS: frozenset[str] = frozenset(
         "source",
     }
 )
+# A replayed image OpenAI generated: its base64 sits in the block's `result`.
+STR_GENERATED_IMAGE_TYPE: str = "image_generation_call"
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,9 @@ def text_char_count(value: Any) -> int:
         # Early return with a piece of text.
         return len(value)
     if isinstance(value, Mapping):
+        if value.get("type") == STR_GENERATED_IMAGE_TYPE:
+            # Early return: a picture.
+            return 0
         # Early return with the sum over the fields the model reads.
         return sum(
             text_char_count(item)

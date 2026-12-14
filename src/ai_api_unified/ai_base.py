@@ -2460,6 +2460,7 @@ class AiApiObservedVideosResultModel(Generic[VideosReturnType]):
     generated_video_count: int
     total_output_bytes: int = 0
     provider_input_tokens: int | None = None
+    provider_output_tokens: int | None = None
     provider_total_tokens: int | None = None
     dict_metadata: Mapping[str, ObservabilityMetadataValue] = field(
         default_factory=dict
@@ -8639,10 +8640,14 @@ class AIBaseVideos(AIBase):
             provider_elapsed_ms=provider_elapsed_ms,
             input_token_count=input_token_count,
             input_token_count_source=input_token_count_source,
-            output_token_count=None,
-            output_token_count_source=TOKEN_COUNT_SOURCE_NONE,
+            output_token_count=observed_result.provider_output_tokens,
+            output_token_count_source=(
+                TOKEN_COUNT_SOURCE_PROVIDER
+                if observed_result.provider_output_tokens is not None
+                else TOKEN_COUNT_SOURCE_NONE
+            ),
             provider_prompt_tokens=observed_result.provider_input_tokens,
-            provider_completion_tokens=None,
+            provider_completion_tokens=observed_result.provider_output_tokens,
             provider_total_tokens=observed_result.provider_total_tokens,
             finish_reason=None,
             dict_metadata={
