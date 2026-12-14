@@ -4,6 +4,61 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.17.0
+
+### Fixed
+
+- A streamed answer its caller leaves early is now recorded with a cost.
+  OpenAI and Bedrock report a stream's tokens at its end, so these calls had
+  none, though the provider bills them. The library estimates the tokens from
+  the text sent and received. The line item and the cost event carry
+  `estimated: true`, and the request report counts them in `estimated_calls`.
+- OpenAI's prompt-cache writes are billed. From GPT-5.6 on they cost 1.25x the
+  input rate (2.5x for a 12-hour entry), and the library priced them as plain
+  input. The counts are in the new `cache_write_30m_tokens` and
+  `cache_write_12h_tokens` fields.
+- Claude 5.x and Nova 2 Lite on Bedrock had no price, so their calls had no
+  cost. Nova 1 cache reads and writes are priced too.
+- The Google video engine works again. Google shut down every model it offered
+  on 2026-10-22.
+- A Veo video made on Vertex AI can be saved. The download failed before, after
+  the video was billed.
+- On `openai-responses`, GPT-6.2 and later never read the system prompt from
+  the prompt cache, because OpenAI places the `instructions` field after the
+  input for them. The library sends those models the system prompt as a
+  developer message at the start of the input.
+
+### Added
+
+- Models: `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gemini-4-neon`,
+  `gemini-nano-banana-3`, `gemini-omni-1.2-flash` (video), the Vertex AI Veo
+  models `veo-3.1-generate-001`, `veo-3.1-fast-generate-001`, and
+  `veo-3.1-lite-generate-001`, and, on Bedrock, `us.zai.glm-5.4`,
+  `global.zai.glm-5.4`, `us.zai.glm-5.3`, and `global.zai.glm-5.3`.
+- Thinking level `max` on Gemini 4 Neon and Hydrogen, sent as `XHIGH` when the
+  installed `google-genai` has it.
+
+### Changed
+
+- Every OpenAI call is sent with `store: false`, so OpenAI does not keep it for
+  later retrieval. It kept Responses API calls for 30 days before. If you read
+  calls back by id or use `previous_response_id`, pass
+  `provider_options={"store": True}`. A generated image in the history is
+  replayed as image content, since its id no longer resolves.
+- The default Google video model is `gemini-omni-1.2-flash`. It refuses settings
+  it lacks, such as `seed`, `negative_prompt`, and `num_videos` above 1.
+- `output_gcs_uri` on a Veo request needs `download_outputs=False`.
+- The `veo-3.1-*-preview` models are retired and raise
+  `AiProviderConfigurationError` when a client is built.
+- New deprecation warnings, with each model's last day: `gemini-4-argon`
+  (2026-12-15), `claude-opus-4-5` (2027-01-22), `us.deepseek.r1-v1:0`
+  (2027-03-30), and `gpt-5.1` and `gpt-5.3-codex` (2027-04-01). Google moved
+  `gemini-3.1-flash-tts-preview` up to 2026-12-18.
+- `gpt-5.6-sol` costs $5 in and $30 out per 1M tokens, up from $4 and $20.
+  `gemini-2.5-pro` and `gemini-3.5-flash` have the prices of the models that
+  now answer them.
+- Gemini 3.7 Flash no longer offers `minimal` thinking; Google refuses it.
+
 ## 4.16.1
 
 ### Fixed

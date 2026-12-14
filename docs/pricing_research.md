@@ -40,10 +40,13 @@ models split into input / cached-input / output.
 
 | Provider | Model | Input | Cached input | Output | Conf. |
 |---|---|---:|---:|---:|---|
+| OpenAI | gpt-6.3-astra (≤272K) | 8.00 | 0.40 | 40.00 | high |
+| OpenAI | gpt-6.2-astra (≤272K) | 8.00 | 0.40 | 40.00 | high |
+| OpenAI | gpt-6.2-sol (≤272K) | 2.00 | 0.10 | 10.00 | high |
 | OpenAI | gpt-6-astra (≤272K) | 10.00 | 1.00 | 50.00 | high |
 | OpenAI | gpt-6-sol (≤272K) | 2.00 | 0.20 | 10.00 | high |
 | OpenAI | gpt-6-luna (≤272K) | 0.10 | 0.01 | 0.50 | high |
-| OpenAI | gpt-5.6-sol (≤272K) | 4.00 | 0.40 | 20.00 | high |
+| OpenAI | gpt-5.6-sol (≤272K) | 5.00 | 0.50 | 30.00 | high |
 | OpenAI | gpt-5.6-terra (≤272K) | 2.00 | 0.20 | 12.00 | high |
 | OpenAI | gpt-5.6-luna (≤272K) | 0.20 | 0.02 | 1.20 | high |
 | OpenAI | gpt-5.5 | 5.00 | 0.50 | 30.00 | high |
@@ -61,17 +64,17 @@ models split into input / cached-input / output.
 | OpenAI | o4-mini ⚠ | 1.10 | 0.275 | 4.40 | high |
 | OpenAI | gpt-4o | 2.50 | 1.25 | 10.00 | high |
 | OpenAI | gpt-4o-mini | 0.15 | 0.075 | 0.60 | high |
+| Google | gemini-4-neon | 3.00 | 0.15 | 15.00 | high |
 | Google | gemini-3.8-flash ‡ | 1.50 | 0.15 | 7.50 | high |
 | Google | gemini-3.7-flash ‡ | 1.50 | 0.15 | 7.50 | high |
 | Google | gemini-3.6-flash ‡ | 1.50 | 0.15 | 7.50 | high |
-| Google | gemini-3.5-flash | 1.50 | 0.15 | 9.00 | high |
+| Google | gemini-3.5-flash (answered by 3.6 Flash) ⚠ | 1.50 | 0.15 | 7.50 | high |
 | Google | gemini-3.5-flash-lite | 0.30 | 0.03 | 2.50 | high |
 | Google | gemini-3.1-flash-lite | 0.25 | 0.025 | 1.50 | high |
 | Google | gemini-3.1-pro-preview (≤200K) | 2.00 | 0.20 | 12.00 | high |
 | Google | gemini-3.1-pro-preview (>200K) | 4.00 | 0.40 | 18.00 | high |
-| Google | gemini-2.5-pro (≤200K) | 1.25 | 0.13 | 10.00 | high |
-| Google | gemini-2.5-pro (>200K) | 2.50 | 0.25 | 15.00 | high |
-| Google | gemini-2.5-flash | 0.30 | 0.03 | 2.50 | high |
+| Google | gemini-2.5-pro (answered by 3.8 Flash) ⚠ | 1.50 | 0.15 | 7.50 | high |
+| Google | gemini-2.5-flash (answered by 3.5 Flash-Lite) ⚠ | 0.30 | 0.03 | 2.50 | high |
 | Google | gemini-2.5-flash-lite | 0.10 | 0.01 | 0.40 | high |
 | Google | gemini-2.0-flash ⚠ | 0.10 | n/a | 0.40 | med |
 | Google | gemini-2.0-flash-lite ⚠ | 0.075 | n/a | 0.30 | med |
@@ -85,11 +88,15 @@ models split into input / cached-input / output.
 | Bedrock | amazon.nova-2-5-sonic, amazon.nova-2-sonic-v1:0 (text tokens) | 0.33 | n/a | 2.75 | high |
 | Bedrock | claude-3-5-haiku | 0.80 | n/a | 4.00 | high |
 | Bedrock | deepseek.v3.2 | 0.62 | n/a | 1.85 | high |
-| Bedrock | us.deepseek.r1-v1:0 | 1.35 | n/a | 5.40 | high |
+| Bedrock | us.deepseek.r1-v1:0 ⚠ | 1.35 | n/a | 5.40 | high |
 | Bedrock | qwen.qwen3-next-80b-a3b § | 0.14 | n/a | 1.20 | med |
 | Bedrock | qwen.qwen3-235b-a22b-2507-v1:0 (us-east-2) | 0.22 | n/a | 0.88 | high |
 | Bedrock | qwen.qwen3-coder-next | 0.50 | n/a | 1.20 | high |
 | Bedrock | qwen.qwen3-32b-v1:0 | 0.15 | n/a | 0.60 | high |
+| Bedrock | us.zai.glm-5.4 | 1.54 | 0.286 | 4.84 | high |
+| Bedrock | global.zai.glm-5.4 | 1.40 | 0.26 | 4.40 | high |
+| Bedrock | us.zai.glm-5.3 | 1.848 | 0.3432 | 5.808 | high |
+| Bedrock | global.zai.glm-5.3 | 1.68 | 0.312 | 5.28 | high |
 | Bedrock | zai.glm-5 | 1.00 | n/a | 3.20 | high |
 | Bedrock | zai.glm-4.7 | 0.60 | n/a | 2.20 | high |
 | Bedrock | zai.glm-4.7-flash | 0.07 | n/a | 0.40 | high |
@@ -122,7 +129,11 @@ cached input and 1.5x output (registry tier `context>272k`). ‡ Gemini 3.6–3.
 Flash rows show list rates; promotional pricing ($0.75 in / $0.075 cached /
 $3.75 out) runs through 2026-12-31. † claude-sonnet-5's launch rate became its
 standard price; the increase to $3 / $15 scheduled for 2026-09-01 was
-canceled. claude-fable-5-1 reads cache at 0.025x base input and
+canceled. Rows added 2026-12-14 (GPT-6.2 and 6.3, gemini-4-neon, GLM 5.3 and
+5.4, gemini-omni-1.2-flash, and Claude and Nova 2 Lite on Bedrock) come from
+the provider pricing pages and the AWS Price List API. From GPT-5.6 on, OpenAI
+bills a cache write at 1.25x input for 30 minutes and 2.5x for 12 hours
+(`cache_write_30m_per_1m` / `cache_write_12h_per_1m`). claude-fable-5-1 reads cache at 0.025x base input and
 claude-opus-5-5 at 0.05x, not the usual 0.1x. gemini-3.1-pro-preview is the
 latest pro tier served by the Gemini API (preview-only as of 2026-08).
 Anthropic rates are the native-API list (added 2026-07 with the `claude`
@@ -172,6 +183,7 @@ in, $40 image out per 1M) when used in the multimodal token path.
 |---|---|---|---|
 | OpenAI | sora-2 | 0.10 (720p) | high |
 | OpenAI | sora-2-pro | 0.30 (720p) / 0.50 / 0.70 (1080p) | high |
+| Google | gemini-omni-1.2-flash | billed per token: 1.50 in, 12.00 video out per 1M | high |
 | Google | veo-3.1 | 0.40 (720/1080p) / 0.60 (4K) | high |
 | Google | veo-3.1-lite | 0.05 (720p) / 0.08 (1080p) | med |
 | Bedrock | amazon.nova-reel-v1:0 | 0.08 (720p) | med |

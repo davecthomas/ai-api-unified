@@ -1,4 +1,4 @@
-# ai-api-unified 4.16.1
+# ai-api-unified 4.17.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -51,47 +51,47 @@ models is a configuration change: set the capability's engine and model in
 <!-- supported-models:start -->
 | Capability | Provider | Engine (`<section>.engine`) | Models |
 | --- | --- | --- | --- |
-| Completions | OpenAI | `openai`, `openai-responses` | `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` (default), `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano` ⚠ until 2027-04-01, `gpt-5.2`, `gpt-4.1` ⚠ until 2027-01-14, `gpt-4.1-mini` ⚠ until 2027-01-14, `gpt-4o` ⚠ until 2027-01-14, `gpt-4o-mini` ⚠ until 2027-01-14 |
+| Completions | OpenAI | `openai`, `openai-responses` | `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` (default), `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano` ⚠ until 2027-04-01, `gpt-5.2`, `gpt-4.1` ⚠ until 2027-01-14, `gpt-4.1-mini` ⚠ until 2027-01-14, `gpt-4o` ⚠ until 2027-01-14, `gpt-4o-mini` ⚠ until 2027-01-14 |
 | Completions | Anthropic | `claude` | `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5` (default), `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-haiku-4-5` |
-| Completions | Google | `google-gemini` | `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-3.8-flash` (default), `gemini-3.7-flash` ⚠, `gemini-3.6-flash`, `gemini-3.5-flash` ⚠, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` ⚠ until 2027-05-07, `gemini-3.1-pro-preview`, `gemini-2.5-pro` ⚠ until 2026-12-01, `gemini-2.5-flash` ⚠ until 2026-12-01, `gemini-2.5-flash-lite` |
+| Completions | Google | `google-gemini` | `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-argon` ⚠ until 2026-12-15, `gemini-3.8-flash` (default), `gemini-3.7-flash` ⚠, `gemini-3.6-flash`, `gemini-3.5-flash` ⚠, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` ⚠ until 2027-05-07, `gemini-3.1-pro-preview`, `gemini-2.5-pro` ⚠ until 2026-12-01, `gemini-2.5-flash` ⚠ until 2026-12-01, `gemini-2.5-flash-lite` |
 | Completions | Amazon Bedrock: Amazon Nova | `bedrock`, `nova` | `us.amazon.nova-2-lite-v1:0`, `amazon.nova-micro-v1:0`, `amazon.nova-lite-v1:0` (default), `amazon.nova-pro-v1:0` |
 | Completions | Amazon Bedrock: Amazon Ergo | `bedrock` | `us.amazon.ergo-1.0`, `global.amazon.ergo-1.0` |
 | Completions | Amazon Bedrock: Anthropic Claude | `bedrock`, `anthropic` | `us.anthropic.claude-fable-5-2`, `us.anthropic.claude-fable-5-1`, `us.anthropic.claude-opus-5-5`, `us.anthropic.claude-sonnet-5-5`, `us.anthropic.claude-haiku-5-5`, `us.anthropic.claude-opus-5`, `us.anthropic.claude-sonnet-5` |
-| Completions | Amazon Bedrock: DeepSeek | `bedrock` | `deepseek.v3.2`, `us.deepseek.r1-v1:0` |
+| Completions | Amazon Bedrock: DeepSeek | `bedrock` | `deepseek.v3.2`, `us.deepseek.r1-v1:0` ⚠ until 2027-03-30 |
 | Completions | Amazon Bedrock: Qwen (Alibaba) | `bedrock` | `qwen.qwen3-next-80b-a3b`, `qwen.qwen3-235b-a22b-2507-v1:0`, `qwen.qwen3-coder-next`, `qwen.qwen3-32b-v1:0` |
-| Completions | Amazon Bedrock: GLM (Z.ai) | `bedrock` | `zai.glm-5`, `zai.glm-4.7`, `zai.glm-4.7-flash` |
+| Completions | Amazon Bedrock: GLM (Z.ai) | `bedrock` | `us.zai.glm-5.4`, `global.zai.glm-5.4`, `us.zai.glm-5.3`, `global.zai.glm-5.3`, `zai.glm-5`, `zai.glm-4.7`, `zai.glm-4.7-flash` |
 | Completions | Any OpenAI-compatible server (vLLM, Ollama, LiteLLM, ...) | `openai-compatible` | any model the server hosts (`completions.model`) |
 | Completions | Azure OpenAI | `azure-openai` | any deployment on the resource (`completions.model` is the deployment name) |
 | Embeddings | OpenAI | `openai` | `text-embedding-3-small` (default), `text-embedding-3-large`, `text-embedding-ada-002` |
 | Embeddings | Google | `google-gemini` | `gemini-embedding-001` (default), `gemini-embedding-2` (multimodal) |
 | Embeddings | Voyage AI | `voyage` | `voyage-4-large`, `voyage-4`, `voyage-4-lite`, `voyage-code-4`, `voyage-3.5`, `voyage-3.5-lite`, `voyage-3-lite`, `voyage-3` (default), `voyage-3-large`, `voyage-code-3`, `voyage-finance-2`, `voyage-law-2` |
 | Embeddings | Amazon Bedrock: Titan | `titan` | `amazon.titan-embed-text-v2:0` (default), `amazon.titan-embed-text-v1` |
-| Classification | OpenAI Decisions API | `openai-decisions` | `gpt-6-luna` (default, public beta) |
+| Classification | OpenAI Decisions API | `openai-decisions` | `gpt-6-luna` (default) |
 | Classification | Google Gemini Decisions API | `google-gemini-decisions` | `gemini-decision-1` (default) |
 | Classification | TypeSafe Jev | `jev` | `jev-latest` (default), `jev-1.14.0`, `jev-1.13.0` |
 | Classification | Any completions engine with structured output | `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` | the engine's completions models above, except Nova |
 | Images | OpenAI | `openai` | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst` (default), `gpt-image-2.5-flare`, `gpt-image-2` ⚠ until 2027-02-10 |
-| Images | Google | `google-gemini` | `gemini-nano-banana-2.1` (default), `gemini-3.1-flash-image` ⚠, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-2.5-flash-image` ⚠ until 2026-10-02 |
+| Images | Google | `google-gemini` | `gemini-nano-banana-3`, `gemini-nano-banana-2.1` (default), `gemini-3.1-flash-image` ⚠, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-2.5-flash-image` ⚠ until 2027-03-15 |
 | Images | Amazon Bedrock: Nova Canvas | `nova-canvas`, `bedrock`, `nova` | `amazon.nova-canvas-v1:0` (default) |
-| Video | Google | `google-gemini` | `veo-3.1-generate-preview`, `veo-3.1-fast-generate-preview`, `veo-3.1-lite-generate-preview` (default) |
+| Video | Google | `google-gemini` | `gemini-omni-1.2-flash` (default); with Vertex AI only: `veo-3.1-generate-001`, `veo-3.1-fast-generate-001`, `veo-3.1-lite-generate-001` |
 | Video | Amazon Bedrock: Nova Reel | `nova-reel`, `bedrock`, `nova` | `amazon.nova-reel-v1:1` (default) |
 | Video | OpenAI | `openai` | none: `sora-2` and `sora-2-pro` retired 2026-09-24 |
 | Text to speech | OpenAI | `openai` | `gpt-realtime-2.1-mini` (default), `gpt-realtime-2.1`, `tts-1-hd` ⚠ until 2027-01-06, `tts-1` ⚠ until 2027-01-06, `gpt-4o-mini-tts` ⚠ until 2027-01-06 |
-| Text to speech | Google | `google` | `gemini-3.8-flash-tts` (default), `gemini-3.8-flash-lite-tts`, `gemini-2.5-pro-tts` ⚠ until 2027-06-15, `gemini-2.5-flash-tts` ⚠ until 2027-06-15, `gemini-3.1-flash-tts-preview` ⚠ until 2027-02-28 |
+| Text to speech | Google | `google` | `gemini-3.8-flash-tts` (default), `gemini-3.8-flash-lite-tts`, `gemini-2.5-pro-tts` ⚠ until 2027-06-15, `gemini-2.5-flash-tts` ⚠ until 2027-06-15, `gemini-3.1-flash-tts-preview` ⚠ until 2026-12-18 |
 | Text to speech | ElevenLabs | `elevenlabs` | `eleven_multilingual_v2` (default), `eleven_v3`, `eleven_flash_v2_5` |
 | Text to speech | Microsoft Azure | `azure` | `neural`, `neural_hd`, `openai_neural`, `openai_hd` voice families |
 | Speech to text | OpenAI | `openai` | `gpt-transcribe` |
 | Speech to text | Google | `google` | Google Cloud Speech-to-Text |
 | Speech to text | ElevenLabs | `elevenlabs` | `scribe_v1` |
 | Speech to speech | Amazon Bedrock: Nova Sonic | `nova-sonic` | `amazon.nova-2-5-sonic` (default), `amazon.nova-2-sonic-v1:0` |
-| Speech to speech | OpenAI | `openai-realtime` | `gpt-realtime-2.1` (default), `gpt-realtime-2.1-mini`, `gpt-realtime-1.5`, `gpt-realtime-2` ⚠ until 2027-06-01, `gpt-realtime` ⚠ |
+| Speech to speech | OpenAI | `openai-realtime` | `gpt-realtime-2.1` (default), `gpt-realtime-2.1-mini`, `gpt-realtime-1.5`, `gpt-realtime-2` ⚠ until 2027-06-01, `gpt-realtime` ⚠ until 2027-01-20 |
 <!-- supported-models:end -->
 
 (default) marks the model an engine uses when no model is configured. ⚠
 marks a deprecated model that still works until the date shown. Bedrock
 models run on AWS under your AWS account; AWS serves Qwen3 235B only in
 us-east-2 and us-west-2. The list matches each provider's live model list as
-of 2026-09-25 (Bedrock: the AWS model cards), and each model carries pricing
+of 2026-12-14 (Bedrock: the AWS model cards), and each model carries pricing
 in the [cost registry](#model-pricing).
 
 Some completions models can search the web, run code, or use other tools
@@ -144,7 +144,7 @@ Default model guidance in the checked-in OSS env files:
 - Google completions: `gemini-3.8-flash`
 - Google embeddings: `gemini-embedding-001` (text-only) or `gemini-embedding-2` (multimodal)
 - Google images: `gemini-nano-banana-2.1`
-- Google videos: `veo-3.1-lite-generate-preview`
+- Google videos: `gemini-omni-1.2-flash`
 - Google voice: `gemini-3.8-flash-tts`
 
 ## Installation
@@ -250,7 +250,7 @@ GOOGLE_GEMINI_API_KEY=...
   "completions": {"engine": "google-gemini", "model": "gemini-3.8-flash", "thinking": "medium"},
   "embeddings":  {"engine": "google-gemini", "model": "gemini-embedding-001"},
   "images":      {"engine": "google-gemini", "model": "gemini-nano-banana-2.1"},
-  "videos":      {"engine": "google-gemini", "model": "veo-3.1-lite-generate-preview"},
+  "videos":      {"engine": "google-gemini", "model": "gemini-omni-1.2-flash"},
   "voice":       {"engine": "google", "model": "gemini-3.8-flash-tts"}
 }
 ```
@@ -634,14 +634,16 @@ How each engine applies a level:
 | `claude`, Bedrock Claude | Sonnet 5.5 | `thinking.type: between_tools` | nearest: `off` | `thinking.type: adaptive` + `output_config.effort` |
 | `claude`, Bedrock Claude | Haiku 4.5, Sonnet 4.5, Opus 4.5, Opus 4.1, Sonnet 4, Opus 4, 3.7 Sonnet | omit `thinking` | nearest: `off` | `thinking.budget_tokens` 1024 / 4096 / 16384 / 32768, capped at `max_tokens` less 1024 kept for the answer |
 | `claude`, Bedrock Claude | Claude 3 Opus and Haiku, 3.5 Sonnet and Haiku | no control | no control | no control |
-| `openai`, `openai-responses` | GPT-5.1 and later, GPT-6 | `reasoning_effort: none` (not on GPT-6 Astra) | nearest | `low` / `medium` / `high` / `xhigh` |
+| `openai`, `openai-responses` | GPT-5.1 and later, GPT-6 | `reasoning_effort: none` (nearest: `low` on GPT-6 Astra, GPT-6.1 Sol, GPT-6.2, and GPT-6.3) | nearest | `low` / `medium` / `high` / `xhigh` |
 | `openai`, `openai-responses` | GPT-5, GPT-5 mini, nano, pro, codex, and dated snapshots | nearest: `minimal` | `minimal` | `low` / `medium` / `high` / nearest: `high` |
 | `openai`, `openai-responses` | o-series | nearest: `low` | nearest: `low` | `low` / `medium` / `high` / nearest: `high` |
 | `openai` | GPT-4.1, GPT-4o, uncataloged | no control | no control | no control |
 | `openai-compatible` | `thinking_control: reasoning_effort` | nearest: `low` | nearest: `low` | `reasoning_effort` `low` / `medium` / `high` / nearest: `high` |
 | `openai-compatible` | `thinking_control: enable_thinking` (vLLM, SGLang) | `enable_thinking: false` | nearest: `off` | `enable_thinking: true`, recorded as `medium` |
 | `openai-compatible` | `thinking_control` unset or `none` | no control | no control | no control |
-| `google-gemini` | Gemini 3 Flash and later | nearest: `minimal` | `thinking_level: MINIMAL` | `LOW` / `MEDIUM` / `HIGH` / nearest: `HIGH` |
+| `google-gemini` | Gemini 4 Neon, Gemini 4 Hydrogen | nearest: `low` | nearest: `low` | `LOW` / `MEDIUM` / `HIGH` / `XHIGH` (nearest: `HIGH` when the installed `google-genai` has no `XHIGH`) |
+| `google-gemini` | Other Gemini 4, Gemini 3.7 Flash, Gemini 3.8 Flash | nearest: `low` | nearest: `low` | `LOW` / `MEDIUM` / `HIGH` / nearest: `HIGH` |
+| `google-gemini` | Earlier Gemini 3 Flash models | nearest: `minimal` | `thinking_level: MINIMAL` | `LOW` / `MEDIUM` / `HIGH` / nearest: `HIGH` |
 | `google-gemini` | Gemini 3 Pro | nearest: `low` | nearest: `low` | `LOW` / nearest / `HIGH` / nearest: `HIGH` |
 | `google-gemini` | Gemini 2.5 Flash, Flash Lite | `thinking_budget: 0` | nearest: `off` | `thinking_budget` 1024 / 8192 / 16384 / 24576 |
 | `google-gemini` | Gemini 2.5 Pro | nearest: `low` | nearest: `low` | `thinking_budget` 1024 / 8192 / 16384 / 32768 |
@@ -1583,7 +1585,8 @@ report both columns per model. Caching changes cost and latency but never the
 response, so an engine that cannot honor the hint ignores it instead of raising.
 The hint is not free on every provider: Anthropic and Bedrock bill cache
 writes at 1.25x base input (2x for the 1-hour TTL), so it pays off only when
-requests sharing the prefix repeat within the TTL. A hit needs a byte-identical
+requests sharing the prefix repeat within the TTL. OpenAI bills writes at 1.25x
+from GPT-5.6 on, with or without a hint. A hit needs a byte-identical
 prefix, so keep timestamps and request IDs out of the system prompt. Cache
 reads and writes show up in `AITurnResult.usage` and in the cost-tracking
 events described under [Cost tracking](#cost-tracking-financial-ops).
@@ -1748,6 +1751,10 @@ usd = client.compute_completion_cost(
 )
 ```
 
+OpenAI is the exception on writes: it counts them in the prompt, so take them
+out of `input_tokens` too and pass them as `cache_write_30m_tokens` or
+`cache_write_12h_tokens`.
+
 Note the difference from the cost event, where `input_tokens` *includes* the
 cached subset because that is what providers report. This API takes the split
 already applied.
@@ -1780,15 +1787,35 @@ Google Imagen 4, and Veo 2.0 / 3.0 are retired. As of 3.31.0, `o4-mini`,
 `gpt-5-mini`, and `gpt-5-nano` (2026-12-11), `gpt-image-1.5` and
 `gpt-image-1-mini` (2026-12-01), and `claude-sonnet-4-5` (2026-11-30) are
 retired. On Bedrock, so are `amazon.nova-premier-v1:0` and
-`us.anthropic.claude-3-5-haiku-20241022-v1:0`. Azure sets its own dates, so a
-deployment mapped to a model OpenAI retired works until Azure retires it.
-Deprecated, with the provider's shutdown date: `gemini-2.5-pro` and
-`gemini-2.5-flash` (2026-12-01), `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, and
-`gpt-4.1-mini` (2027-01-14), `gpt-image-2` (2027-02-10), `gpt-5.4-nano`
-(2027-04-01),
-`gemini-3.1-flash-lite` (2027-05-07), and `gemini-2.5-flash-image`
-(2026-10-02). `gemini-3.7-flash`, `gemini-3.5-flash`, and
-`gemini-3.1-flash-image` are deprecated with no shutdown date.
+`us.anthropic.claude-3-5-haiku-20241022-v1:0`. As of 4.17.0, the
+`veo-3.1-*-preview` video models (2026-10-22) are retired. Azure sets its own
+dates, so a deployment mapped to a model OpenAI retired works until Azure
+retires it.
+
+Deprecated models, with the last day each provider has announced:
+
+| Last day | Models |
+| --- | --- |
+| 2026-12-15 | `gemini-4-argon` |
+| 2026-12-18 | `gemini-3.1-flash-tts-preview` |
+| 2027-01-06 | `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` |
+| 2027-01-14 | `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-4.1-mini` |
+| 2027-01-20 | `gpt-realtime` |
+| 2027-01-22 | `claude-opus-4-5` |
+| 2027-02-10 | `gpt-image-2` |
+| 2027-03-15 | `gemini-2.5-flash-image` |
+| 2027-03-30 | `us.deepseek.r1-v1:0` |
+| 2027-04-01 | `gpt-5.1`, `gpt-5.3-codex`, `gpt-5.4-nano` |
+| 2027-05-07 | `gemini-3.1-flash-lite` |
+| 2027-06-01 | `gpt-realtime-2` |
+| 2027-06-15 | `gemini-2.5-pro-tts`, `gemini-2.5-flash-tts` |
+| None announced | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.1-flash-image` |
+
+Google already answers some old names with a newer model, at the newer model's
+price: `gemini-2.5-pro` (last day 2026-12-01) and `gemini-3.7-flash` with
+Gemini 3.8 Flash, `gemini-2.5-flash` (2026-12-01) with Gemini 3.5 Flash-Lite,
+and `gemini-3.5-flash` with Gemini 3.6 Flash. The registry has those prices. An
+account that never used `gemini-2.5-pro` gets a 404.
 
 ### Embeddings
 
@@ -1950,7 +1977,7 @@ print(result.job.status, result.artifacts[0].file_path)
 Environment:
 
 ```json
-"videos": {"engine": "google-gemini", "model": "veo-3.1-lite-generate-preview"}
+"videos": {"engine": "google-gemini", "model": "gemini-omni-1.2-flash"}
 ```
 
 ```dotenv
@@ -1976,6 +2003,19 @@ result = client.generate_video(
 
 print(result.artifacts[0].file_path)
 ```
+
+`gemini-omni-1.2-flash` makes one video of 3 to 15 seconds per request, with
+sound. `AIGoogleGeminiVideoProperties` adds images: `image` for the first
+frame, `last_frame_image` for the last one, and up to six `reference_images`.
+The model has no seed or negative prompt, so the engine raises `ValueError` for
+a setting it lacks before anything is billed. Google stores the prompt and the
+video while the job runs and for its retention period after that.
+
+Google took the Veo models off the Gemini API on 2026-10-22. They still run on
+Vertex AI, as `veo-3.1-generate-001`, `veo-3.1-fast-generate-001`, and
+`veo-3.1-lite-generate-001`: set `providers.google.auth_method` to
+`service_account` and `providers.google.location` to a region that has them,
+such as `us-central1`.
 
 #### Kick Off OpenAI Video Generation
 
@@ -2405,7 +2445,7 @@ bills every input token.
 
 | Engine | How it classifies | Models |
 | ------ | ----------------- | ------ |
-| `openai-decisions` | OpenAI's Decisions API (`POST /v1/decisions`). Native choice, predicate, and score answers with probabilities. About ten times faster than a chat completion. Bills input tokens only, at $0.10 per 1M. | `gpt-6-luna` (public beta) |
+| `openai-decisions` | OpenAI's Decisions API (`POST /v1/decisions`). Native choice, predicate, and score answers with probabilities. About ten times faster than a chat completion. Bills input tokens only, at $0.10 per 1M. | `gpt-6-luna` |
 | `google-gemini-decisions` | Google's Gemini Decisions API (`POST /v1beta/decisions`). Native choice, predicate, and score answers with calibrated probabilities, up to 255 options. Bills input tokens only, at $0.10 per 1M; the Gemini API's free tier covers it too. Needs google-genai 3.2.0 or later, and `GOOGLE_GEMINI_API_KEY` even when `GOOGLE_AUTH_METHOD=service_account`, because Vertex AI does not serve it. | `gemini-decision-1` |
 | `jev` | TypeSafe's Jev model through its System One API (`POST https://api.typesafe.ai/v1/systemone`). Choice answers with confidence and probabilities; writes no text. Bills input tokens only, at $0.042 per 1M. Needs `TYPESAFE_API_KEY`; `TYPESAFE_BASE_URL_OVERRIDE` points it elsewhere. Predicate and score questions are not offered yet. | `jev-latest` (default; moves to new versions), `jev-1.14.0`, `jev-1.13.0`. Pin a version where thresholds must stay stable. |
 | `openai`, `openai-responses`, `openai-compatible` | Structured output (a one-field enum schema) | Every model the engine lists |
@@ -3378,7 +3418,7 @@ the value may also be inline JSON).
   "model_check": {"mode": "prune", "timeout_seconds": 10},
   "embeddings":  {"engine": "google-gemini", "model": "gemini-embedding-001"},
   "images":      {"engine": "google-gemini", "model": "gemini-nano-banana-2.1"},
-  "videos":      {"engine": "google-gemini", "model": "veo-3.1-lite-generate-preview"},
+  "videos":      {"engine": "google-gemini", "model": "gemini-omni-1.2-flash"},
   "voice":       {"engine": "google", "model": "gemini-3.8-flash-tts", "language": "en-US"}
 }
 ```
@@ -3635,6 +3675,13 @@ Required:
 Optional: `providers.openai.base_url`. Models and dimensions are selected in
 `models.json`.
 
+OpenAI keeps Responses API calls for 30 days unless the request says otherwise,
+and on newer accounts it keeps Chat Completions calls too. From 4.17.0 the
+library sends `store: false` on both, so OpenAI does not keep them for later
+retrieval. Your account's abuse-monitoring terms still apply. To keep one
+conversation or structured call, pass `provider_options={"store": True}`. A
+`base_url` that points at another server never gets the field.
+
 #### Anthropic (native Claude API)
 
 Required for the `claude` completions engine:
@@ -3682,11 +3729,13 @@ AWS_PROFILE=<your profile>
 | Model | Context | Tool calls and structured output | Notes |
 | --- | ---: | --- | --- |
 | `deepseek.v3.2` | 164K | yes | |
-| `us.deepseek.r1-v1:0` | 128K | no | reasoning model; `strict_schema_prompt` extracts JSON from a plain reply |
+| `us.deepseek.r1-v1:0` | 128K | no | AWS ends it on 2027-03-30; reasoning model; `strict_schema_prompt` extracts JSON from a plain reply |
 | `qwen.qwen3-next-80b-a3b` | 256K | yes | reasoning |
 | `qwen.qwen3-235b-a22b-2507-v1:0` | 256K | yes | us-east-2 and us-west-2 only |
 | `qwen.qwen3-coder-next` | 256K | yes | coding |
 | `qwen.qwen3-32b-v1:0` | 32K | yes | reasoning |
+| `us.zai.glm-5.4`, `global.zai.glm-5.4` | 1M | yes | reasoning; AWS limits access to eligible accounts |
+| `us.zai.glm-5.3`, `global.zai.glm-5.3` | 1M | yes | reasoning; AWS limits access to eligible accounts |
 | `zai.glm-5` | 200K | yes | |
 | `zai.glm-4.7` | 203K | yes | |
 | `zai.glm-4.7-flash` | 203K | yes | lowest cost |
@@ -3767,14 +3816,14 @@ work in only one client:
 | Text embeddings | ✅ | ✅ | |
 | Image generation (Gemini image models) | ✅ | ✅ | the library sends `person_generation` only in Vertex mode |
 | Multimodal (media) embeddings | ✅ | ❌ | the SDK sends only text parts to the Vertex embedding endpoint, so the library raises `NotImplementedError` when a call attaches media in Vertex mode |
-| Text-to-video with local download | ✅ | ❌ | downloaded via the Files API (`client.files.download`), which the SDK supports only in the Developer client; under Vertex set `download_outputs=False` to receive a remote `gs://` URI instead |
-| `source_video` (video continuation) | ❌ | ✅ | the library raises `NotImplementedError` in `api_key` mode; this path requires Vertex |
+| Gemini Omni Flash video | ✅ | ✅ | |
+| Veo video | ❌ | ✅ | Google serves Veo only on Vertex AI. With `output_gcs_uri`, set `download_outputs=False` and read the `gs://` URI from `artifact.remote_uri` |
+| `source_video` (video continuation) | ❌ | ✅ | Veo only; the library raises `NotImplementedError` in `api_key` mode |
 | Text to speech on the Gemini 3.8 TTS models | ✅ | ✅ | the library calls the Gemini API (`google-genai`). The model takes the prompt of `text_to_voice_with_emotion_prompt` as a speech style and does not read it aloud |
 | Text to speech on the older Gemini TTS models, and speech to text | ⚠️ | ✅ | the library wires API keys into the Cloud TTS/STT clients. Google may reject a key not enabled for those APIs, so `service_account` is the reliable mode |
 
-Pick the mode for what you need: multimodal-media embeddings and
-text-to-video-with-download require `api_key`, and `source_video` requires
-`service_account`. Running both families means switching `auth_method`
+Pick the mode for what you need: multimodal-media embeddings require `api_key`,
+and Veo video requires `service_account`. Running both families means switching `auth_method`
 between runs or constructing two clients. For a single call, `get_client(...,
 use_api_key=True)` on the shared Google base forces the Developer client
 without changing the environment.
@@ -4212,22 +4261,23 @@ stored per lifetime and each event carries its own count:
 | --- | --- |
 | `cache_write_5m_tokens` | Tokens written to a 5-minute-TTL cache (Anthropic: 1.25x base input) |
 | `cache_write_1h_tokens` | Tokens written to a 1-hour-TTL cache (Anthropic: 2x base input) |
+| `cache_write_30m_tokens` | Tokens written to OpenAI's 30-minute cache (GPT-5.6 and later: 1.25x base input) |
+| `cache_write_12h_tokens` | Tokens written to OpenAI's 12-hour cache (GPT-5.6 and later, Responses API only: 2.5x base input) |
 
-Unlike cache reads, writes are **not** a subset of `input_tokens` — the provider
-reports them separately, so they add to the cost rather than re-slicing the
-prompt. They are likewise excluded from the provider's own total token count, so
+OpenAI counts its writes inside `input_tokens`, so the library takes them out
+of the input and bills them at the write rate. The 5-minute and 1-hour writes
+are **not** a subset of `input_tokens`: Anthropic and Bedrock report them
+separately, so they add to the cost. They are likewise excluded from the provider's own total token count, so
 `usd_cost / provider_total_tokens` is not a valid effective rate on a
 cache-priming call; include the cache-write counts in the denominator. Anthropic supplies the per-TTL split; Bedrock reports one
 `cacheWriteInputTokens` that is attributed to the 5-minute tier, the only
-lifetime it exposes. OpenAI charges nothing to write a cache, and Google bills
-explicit-cache storage per hour rather than per written token, so both carry an
-explicit zero write rate. The two states are recorded distinctly: a rate of
+lifetime it exposes. OpenAI charges nothing to write a cache on models before
+GPT-5.6, and Google bills explicit-cache storage per hour and charges nothing
+per written token, so both carry an explicit zero write rate. The two states are recorded distinctly: a rate of
 zero means the provider charges nothing to populate a cache, and writes bill as
 free. An absent rate means the write is charged but not yet rated — it falls
 back to the base input rate, under-reporting the premium rather than dropping
-the cost. Five Bedrock entries are in that second state today: the hosted Claude
-model and the four Amazon Nova models, all partner-priced with no
-authoritative AWS cache-write rate sourced.
+the cost.
 
 ```json
 "middleware": [
@@ -4328,6 +4378,17 @@ with no registry pricing counts as billed but unpriced
 (`unpriced_calls`), so `total_usd` understates the request by its cost.
 The ledger records calls whether or not the observability middleware is on.
 
+A caller can leave a streamed answer before it ends, for example when a browser
+tab closes. OpenAI and Bedrock report a stream's token counts at its end, and
+Claude its output count, so those never arrive. The provider still bills the
+call.
+From 4.17.0 the library estimates what is missing from the text sent and
+received, at four characters per token. The line item and the cost event carry
+`estimated: true`, and the report counts such calls in `estimated_calls`. The
+estimate is usually low: it leaves out attached images and documents, any
+thinking the provider does not show, and text written after the caller left. It
+prices all input at the full rate, since the cached share is unknown.
+
 An engine that calls no model itself, such as a harness engine whose model
 turns go through another service, records the dollars that service
 reported. It sets `provider_reported_usd_cost` and
@@ -4370,7 +4431,7 @@ event on the cost topic as it closes (normally or on an exception):
 `workflow_id`, `service`, `tenant`, `purpose`, `served_by`,
 `served_by_tier`, `served_by_method`,
 `total_usd`, `classifier_usd`, `wasted_usd`, `billed_calls`,
-`failed_calls`, `unpriced_calls`, `elapsed_ms`, and `calls` (a compact list
+`failed_calls`, `unpriced_calls`, `estimated_calls`, `elapsed_ms`, and `calls` (a compact list
 with `call_id`, `role`, `model`, `outcome`, `input_tokens`, `output_tokens`,
 `reasoning_tokens`, `usd_cost`, `pricing_source`, `pricing_effective_date`,
 `served`). The
