@@ -221,7 +221,7 @@ class AICompletionsCapabilitiesOpenAI(AICompletionsCapabilitiesBase):
         capabilities["thinking"] = openai_thinking_capabilities(normalized_name)
 
         # 3) Family properties: map by prefix to avoid duplicating per-model conditionals
-        # gpt-5.6 is checked before gpt-5 because it shares the prefix.
+        # The first prefix that matches wins.
         for str_prefix, dict_family in cls._OPENAI_FAMILY_PROPERTIES.items():
             if normalized_name.startswith(str_prefix):
                 capabilities.update(dict_family)

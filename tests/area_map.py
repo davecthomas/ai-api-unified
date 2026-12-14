@@ -195,6 +195,12 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "engine_bedrock",
         "middleware",
     ),
+    "test_openai_storage_and_cache_writes.py": (
+        "completions",
+        "engine_openai",
+        "middleware",
+        "pricing",
+    ),
     "test_streaming_review_fixes.py": (
         "completions",
         "engine_anthropic",
@@ -305,6 +311,14 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "engine_openai",
         "engine_gemini",
         "engine_bedrock",
+    ),
+    "test_model_catalog_dec_2026.py": (
+        "pricing",
+        "completions",
+        "engine_openai",
+        "engine_gemini",
+        "engine_bedrock",
+        "images",
     ),
     "test_model_catalog_nov_2026.py": (
         "pricing",
@@ -434,6 +448,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_ai_base_videos.py": ("videos",),
     "test_frame_helpers.py": ("videos",),
     "test_google_gemini_videos.py": ("videos", "engine_gemini"),
+    "test_google_omni_videos.py": ("videos", "engine_gemini"),
     "test_gemini_init_outage.py": ("engine_gemini", "completions", "classification"),
     "test_fallback_cooldown_nonmock.py": ("completions", "engine_gemini"),
     "test_router_options_nonmock.py": ("completions", "engine_anthropic"),

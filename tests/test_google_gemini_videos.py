@@ -267,7 +267,7 @@ def test_google_video_submit_forwards_optional_config_fields() -> None:
         enhance_prompt=True,
         output_gcs_uri="gs://my-bucket/out/",
         compression_quality="optimized",
-        output_dir=Path("/tmp/google-videos"),
+        download_outputs=False,
     )
 
     provider.submit_video_generation("A lighthouse in a storm.", properties)

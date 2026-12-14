@@ -390,7 +390,21 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
         video_prompt: str,
         google_properties: AIGoogleGeminiVideoProperties,
     ) -> dict[str, Any]:
-        """Builds the `models.generate_videos` arguments for a Veo model."""
+        """
+        Builds the `models.generate_videos` arguments for a Veo model.
+
+        Raises:
+            ValueError: output_gcs_uri was set with download_outputs left on.
+        """
+        if (
+            google_properties.output_gcs_uri is not None
+            and google_properties.download_outputs
+        ):
+            raise ValueError(
+                "With output_gcs_uri set, Google writes the video to your "
+                "bucket and returns only its URI. Set download_outputs=False "
+                "and read the artifact's remote_uri."
+            )
         config_kwargs: dict[str, Any] = {
             "number_of_videos": google_properties.num_videos,
             "aspect_ratio": google_properties.aspect_ratio,
@@ -648,11 +662,12 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
                 remote_uri: str | None = getattr(video_object, "uri", None)
                 video_bytes: bytes | None = None
                 if download_outputs:
-                    # Omni's video arrives with the interaction; Veo's is a
-                    # file to fetch.
+                    # Omni, and Veo on Vertex AI, answer with the video itself;
+                    # Vertex has no file download. Otherwise it is fetched.
+                    inline_bytes: Any = getattr(video_object, "video_bytes", None)
                     downloaded_bytes: Any = (
-                        video_object.video_bytes
-                        if is_omni_model(self.video_model_name)
+                        inline_bytes
+                        if isinstance(inline_bytes, (bytes, bytearray))
                         else self.client.files.download(file=video_object)
                     )
                     if isinstance(downloaded_bytes, (bytes, bytearray)):
