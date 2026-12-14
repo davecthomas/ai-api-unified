@@ -52,6 +52,8 @@ _EFFECTIVE_NOVA_SONIC: date = date(2026, 12, 9)
 _EFFECTIVE_GEMINI_DECISIONS: date = date(2026, 11, 11)
 # OpenAI Realtime speech-to-speech rates, read from each model's page.
 _EFFECTIVE_OPENAI_REALTIME: date = date(2026, 12, 9)
+# Rates from the 2026-12-14 provider sweep.
+_EFFECTIVE_DEC: date = date(2026, 12, 14)
 _SRC_OPENAI_MODELS: str = "https://developers.openai.com/api/docs/models/"
 # gpt-transcribe, the input-transcription model the OpenAI Realtime engine
 # turns on: billed per minute of transcribed user audio.
@@ -62,6 +64,10 @@ _SRC_GOOGLE_DEP: str = "https://ai.google.dev/gemini-api/docs/deprecations"
 _SRC_BEDROCK: str = "https://aws.amazon.com/bedrock/pricing/"
 _SRC_BEDROCK_PRICING_API: str = (
     "AWS Price List API (service AmazonBedrock), https://aws.amazon.com/bedrock/pricing/"
+)
+_SRC_BEDROCK_PRICING_API_MODELS: str = (
+    "AWS Price List API (service AmazonBedrockFoundationModels), "
+    "https://aws.amazon.com/bedrock/pricing/"
 )
 _SRC_BEDROCK_ERGO: str = (
     "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html"
@@ -1321,9 +1327,10 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             _tok(
                 "0.035",
                 "0.14",
-                None,
-                _SRC_BEDROCK,
-                notes="Bedrock reports cacheWriteInputTokens for this model but is partner-priced, and no authoritative AWS cache-write rate has been sourced. Writes fall back to the base input rate; if AWS charges a premium, that under-reports it. Add write_5m_r once the rate is confirmed.",
+                "0.00875",
+                _SRC_BEDROCK_PRICING_API,
+                effective=_EFFECTIVE_DEC,
+                write_5m_r=_FREE_WRITES,
             ),
         ),
         _info(
@@ -1332,9 +1339,10 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             _tok(
                 "0.06",
                 "0.24",
-                None,
-                _SRC_BEDROCK,
-                notes="Bedrock reports cacheWriteInputTokens for this model but is partner-priced, and no authoritative AWS cache-write rate has been sourced. Writes fall back to the base input rate; if AWS charges a premium, that under-reports it. Add write_5m_r once the rate is confirmed.",
+                "0.015",
+                _SRC_BEDROCK_PRICING_API,
+                effective=_EFFECTIVE_DEC,
+                write_5m_r=_FREE_WRITES,
             ),
         ),
         _info(
@@ -1343,9 +1351,10 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             _tok(
                 "0.80",
                 "3.20",
-                None,
-                _SRC_BEDROCK,
-                notes="Bedrock reports cacheWriteInputTokens for this model but is partner-priced, and no authoritative AWS cache-write rate has been sourced. Writes fall back to the base input rate; if AWS charges a premium, that under-reports it. Add write_5m_r once the rate is confirmed.",
+                "0.20",
+                _SRC_BEDROCK_PRICING_API,
+                effective=_EFFECTIVE_DEC,
+                write_5m_r=_FREE_WRITES,
             ),
         ),
         _info(
@@ -1360,6 +1369,90 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             ),
             status=ModelLifecycleStatus.RETIRED,
             replacement="amazon.nova-pro-v1:0",
+        ),
+        _info(
+            PROVIDER_BEDROCK,
+            "us.amazon.nova-2-lite-v1:0",
+            _tok(
+                "0.33",
+                "2.75",
+                "0.0825",
+                _SRC_BEDROCK_PRICING_API,
+                effective=_EFFECTIVE_DEC,
+                write_5m_r=_FREE_WRITES,
+            ),
+        ),
+        # Claude through the US inference profiles, which cost 10% more than
+        # the global ones: input, output, cache read, 5-minute cache write,
+        # 1-hour cache write.
+        *[
+            _info(
+                PROVIDER_BEDROCK,
+                str_claude_model,
+                _tok(
+                    tuple_rates[0],
+                    tuple_rates[1],
+                    tuple_rates[2],
+                    _SRC_BEDROCK_PRICING_API_MODELS,
+                    effective=_EFFECTIVE_DEC,
+                    write_5m_r=tuple_rates[3],
+                    write_1h_r=tuple_rates[4],
+                ),
+            )
+            for str_claude_model, tuple_rates in (
+                (
+                    "us.anthropic.claude-fable-5-2",
+                    ("8.80", "44.00", "0.22", "11.00", "17.60"),
+                ),
+                (
+                    "us.anthropic.claude-fable-5-1",
+                    ("11.00", "55.00", "0.275", "13.75", "22.00"),
+                ),
+                (
+                    "us.anthropic.claude-opus-5-5",
+                    ("4.40", "22.00", "0.22", "5.50", "8.80"),
+                ),
+                (
+                    "us.anthropic.claude-sonnet-5-5",
+                    ("2.20", "11.00", "0.11", "2.75", "4.40"),
+                ),
+                (
+                    "us.anthropic.claude-opus-5",
+                    ("5.50", "27.50", "0.55", "6.875", "11.00"),
+                ),
+                (
+                    "us.anthropic.claude-sonnet-5",
+                    ("2.20", "11.00", "0.22", "2.75", "4.40"),
+                ),
+            )
+        ],
+        _info(
+            PROVIDER_BEDROCK,
+            "us.anthropic.claude-haiku-5-5",
+            _tok(
+                "0.11",
+                "0.55",
+                "0.011",
+                _SRC_BEDROCK_PRICING_API_MODELS,
+                effective=_EFFECTIVE_DEC,
+                write_5m_r="0.1375",
+                write_1h_r="0.22",
+                tiers=[
+                    AIPricingTier(
+                        label="context>100k",
+                        token_rates=AITokenRates(
+                            input_per_1m=Decimal("0.55"),
+                            output_per_1m=Decimal("2.75"),
+                            cached_input_per_1m=Decimal("0.055"),
+                            cache_write_5m_per_1m=Decimal("0.6875"),
+                            cache_write_1h_per_1m=Decimal("1.10"),
+                        ),
+                    )
+                ],
+                notes="Base rates apply to prompts of <=100K input tokens "
+                "(cache reads and writes included); above that the whole "
+                "request bills at 5x.",
+            ),
         ),
         # Amazon Ergo is priced per inference profile: the US geo profile
         # carries a 10% premium over the global one. Its cache write has a
