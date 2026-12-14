@@ -29,13 +29,23 @@ from ai_api_unified.pricing.pricing_registry import (
     enforce_model_lifecycle,
 )
 from ai_api_unified.util.env_settings import EnvSettings
+from ai_api_unified.videos.google_omni_video import (
+    build_omni_request,
+    call_interactions,
+    is_omni_model,
+    omni_operation,
+    validate_omni_properties,
+)
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
 
 class AIGoogleGeminiVideoProperties(AIBaseVideoProperties):
     """
-    Google Gemini Veo request properties.
+    Google video request properties.
+
+    Veo takes all of them. Gemini Omni Flash takes the prompt, aspect ratio,
+    resolution, duration, and images, and refuses the rest.
     """
 
     reference_images: list[AIMediaReference] = Field(default_factory=list)
@@ -110,10 +120,14 @@ class AIGoogleGeminiVideoProperties(AIBaseVideoProperties):
 
 class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
     """
-    Google Gemini Veo video-generation provider.
+    Google video-generation provider: Gemini Omni Flash and Veo.
+
+    Omni Flash works with either Google auth method. Google took Veo off the
+    Gemini Developer API on 2026-10-22, so the Veo models need
+    GOOGLE_AUTH_METHOD=service_account, in a Vertex region that serves them.
     """
 
-    DEFAULT_VIDEO_MODEL: ClassVar[str] = "veo-3.1-lite-generate-preview"
+    DEFAULT_VIDEO_MODEL: ClassVar[str] = "gemini-omni-1.2-flash"
     DEFAULT_ASPECT_RATIO: ClassVar[str] = "16:9"
     DEFAULT_RESOLUTION: ClassVar[str] = "720p"
     DEFAULT_TIMEOUT_SECONDS: ClassVar[int] = 900
@@ -121,9 +135,10 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
     DOWNLOAD_OPERATION_READY_TIMEOUT_SECONDS: ClassVar[int] = 30
     DOWNLOAD_OPERATION_READY_POLL_INTERVAL_SECONDS: ClassVar[int] = 2
     SUPPORTED_VIDEO_MODELS: ClassVar[list[str]] = [
-        "veo-3.1-generate-preview",
-        "veo-3.1-fast-generate-preview",
-        "veo-3.1-lite-generate-preview",
+        "gemini-omni-1.2-flash",
+        "veo-3.1-generate-001",
+        "veo-3.1-fast-generate-001",
+        "veo-3.1-lite-generate-001",
     ]
     STATUS_RUNNING: ClassVar[AIVideoGenerationStatus] = AIVideoGenerationStatus.RUNNING
     PROVIDER_METADATA_SUBMITTED_AT_UTC_KEY: ClassVar[str] = "job_submitted_at_utc"
@@ -301,6 +316,15 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
             operation_reference = job.strip()
         if operation_reference == "":
             raise ValueError("job must be a non-empty string.")
+        if is_omni_model(self.video_model_name):
+            # Early return with the interaction, as an operation.
+            return omni_operation(
+                self._retry_with_exponential_backoff(
+                    lambda: call_interactions(
+                        lambda: self.client.interactions.get(operation_reference)
+                    )
+                )
+            )
         operation_handle: types.GenerateVideosOperation = types.GenerateVideosOperation(
             name=operation_reference
         )
@@ -361,35 +385,12 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
             provider_metadata=provider_metadata,
         )
 
-    def submit_video_generation(
+    def _build_veo_request(
         self,
         video_prompt: str,
-        video_properties: AIBaseVideoProperties = AIBaseVideoProperties(),
-    ) -> AIVideoGenerationJob:
-        if video_prompt.strip() == "":
-            raise ValueError("video_prompt must be a non-empty string.")
-        google_properties: AIGoogleGeminiVideoProperties = self._coerce_properties(
-            video_properties
-        )
-        resolved_output_dir: Path | None = None
-        if google_properties.download_outputs:
-            resolved_output_dir = self._resolve_video_output_dir(google_properties)
-
-        dict_input_metadata: dict[str, str | int | float | bool | None] = (
-            self._build_videos_observability_input_metadata(
-                video_prompt=video_prompt,
-                video_properties=google_properties,
-            )
-        )
-        dict_input_metadata.update(
-            {
-                "has_image": google_properties.image is not None,
-                "has_source_video": google_properties.source_video is not None,
-                "reference_image_count": len(google_properties.reference_images),
-                "has_last_frame_image": google_properties.last_frame_image is not None,
-            }
-        )
-
+        google_properties: AIGoogleGeminiVideoProperties,
+    ) -> dict[str, Any]:
+        """Builds the `models.generate_videos` arguments for a Veo model."""
         config_kwargs: dict[str, Any] = {
             "number_of_videos": google_properties.num_videos,
             "aspect_ratio": google_properties.aspect_ratio,
@@ -442,6 +443,50 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
             request_kwargs["video"] = self._to_google_video(
                 google_properties.source_video
             )
+        # Normal return with the Veo request.
+        return request_kwargs
+
+    def submit_video_generation(
+        self,
+        video_prompt: str,
+        video_properties: AIBaseVideoProperties = AIBaseVideoProperties(),
+    ) -> AIVideoGenerationJob:
+        if video_prompt.strip() == "":
+            raise ValueError("video_prompt must be a non-empty string.")
+        google_properties: AIGoogleGeminiVideoProperties = self._coerce_properties(
+            video_properties
+        )
+        bool_omni: bool = is_omni_model(self.video_model_name)
+        if bool_omni:
+            validate_omni_properties(google_properties)
+        resolved_output_dir: Path | None = None
+        if google_properties.download_outputs:
+            resolved_output_dir = self._resolve_video_output_dir(google_properties)
+
+        dict_input_metadata: dict[str, str | int | float | bool | None] = (
+            self._build_videos_observability_input_metadata(
+                video_prompt=video_prompt,
+                video_properties=google_properties,
+            )
+        )
+        dict_input_metadata.update(
+            {
+                "has_image": google_properties.image is not None,
+                "has_source_video": google_properties.source_video is not None,
+                "reference_image_count": len(google_properties.reference_images),
+                "has_last_frame_image": google_properties.last_frame_image is not None,
+            }
+        )
+
+        request_kwargs: dict[str, Any] = (
+            build_omni_request(
+                str_model=self.video_model_name,
+                str_prompt=video_prompt,
+                properties=google_properties,
+            )
+            if bool_omni
+            else self._build_veo_request(video_prompt, google_properties)
+        )
 
         provider_metadata: dict[str, str | int | float | bool | None] = {
             "download_outputs": google_properties.download_outputs,
@@ -458,7 +503,17 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
         def _execute_submit() -> AiApiObservedVideosResultModel[AIVideoGenerationJob]:
             try:
                 operation: types.GenerateVideosOperation = (
-                    self._retry_with_exponential_backoff(
+                    omni_operation(
+                        self._retry_with_exponential_backoff(
+                            lambda: call_interactions(
+                                lambda: self.client.interactions.create(
+                                    **request_kwargs
+                                )
+                            )
+                        )
+                    )
+                    if bool_omni
+                    else self._retry_with_exponential_backoff(
                         lambda: self.client.models.generate_videos(**request_kwargs)
                     )
                 )
@@ -593,8 +648,12 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
                 remote_uri: str | None = getattr(video_object, "uri", None)
                 video_bytes: bytes | None = None
                 if download_outputs:
-                    downloaded_bytes: Any = self.client.files.download(
-                        file=video_object
+                    # Omni's video arrives with the interaction; Veo's is a
+                    # file to fetch.
+                    downloaded_bytes: Any = (
+                        video_object.video_bytes
+                        if is_omni_model(self.video_model_name)
+                        else self.client.files.download(file=video_object)
                     )
                     if isinstance(downloaded_bytes, (bytes, bytearray)):
                         video_bytes = bytes(downloaded_bytes)
