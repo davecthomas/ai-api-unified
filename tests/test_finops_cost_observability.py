@@ -98,7 +98,7 @@ class TestCostEmission:
         assert fields["currency"] == "USD"
         assert fields["pricing_confidence"] == "high"
         assert fields["pricing_source"].startswith("https://")
-        assert fields["pricing_effective_date"] == "2026-07-07"
+        assert fields["pricing_effective_date"] == "2026-12-14"
 
     def test_cached_input_tokens_priced_at_cached_rate(self, cost_capture) -> None:
         mw = LoggerBackedObservabilityMiddleware(

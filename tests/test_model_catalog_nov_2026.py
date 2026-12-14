@@ -129,7 +129,7 @@ class TestLifecycleChanges:
                 date(2027, 5, 7),
                 "gemini-3.5-flash-lite",
             ),
-            ("google", "gemini-3.1-flash-image", None, "gemini-nano-banana-2.1"),
+            ("google", "gemini-3.1-flash-image", None, "gemini-nano-banana-3"),
             ("openai", "gpt-4o", date(2027, 1, 14), "gpt-6-luna"),
             ("openai", "gpt-4.1-mini", date(2027, 1, 14), "gpt-6-luna"),
             ("openai", "gpt-5.4-nano", date(2027, 4, 1), "gpt-6-luna"),
@@ -156,7 +156,7 @@ class TestDecember2026Retirements:
     @pytest.mark.parametrize(
         ("str_provider", "str_model", "str_replacement"),
         [
-            ("openai", "gpt-5", "gpt-6.1-sol"),
+            ("openai", "gpt-5", "gpt-6.2-sol"),
             ("openai", "gpt-5-mini", "gpt-6.1-terra"),
             ("openai", "gpt-5-nano", "gpt-6-luna"),
             ("openai", "gpt-image-1.5", "gpt-image-2.6-sunburst"),
@@ -189,7 +189,8 @@ class TestThinking:
 
     @pytest.mark.parametrize(
         "str_model",
-        ["gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash"],
+        # Google answers 3.7 Flash with 3.8 Flash, which has no MINIMAL.
+        ["gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash"],
     )
     def test_gemini_minimal_not_offered(self, str_model: str) -> None:
         capabilities = gemini_thinking_capabilities(str_model)
@@ -202,11 +203,6 @@ class TestThinking:
         assert gemini_thinking_config(str_model, AIThinkingLevel.LOW) == {
             "thinking_level": "LOW"
         }
-
-    def test_gemini_3_7_keeps_minimal(self) -> None:
-        capabilities = gemini_thinking_capabilities("gemini-3.7-flash")
-        assert capabilities is not None
-        assert AIThinkingLevel.MINIMAL in capabilities.levels
 
 
 # ── Anthropic engine ────────────────────────────────────────────────────────

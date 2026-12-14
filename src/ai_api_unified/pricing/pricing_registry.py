@@ -149,6 +149,54 @@ def _info(
     )
 
 
+def _openai_text(
+    model: str,
+    input_r: str,
+    output_r: str,
+    cached_r: str,
+    *,
+    writes_billed: bool = True,
+) -> tuple[tuple[str, str], AIModelInfo]:
+    """
+    One OpenAI text model with a long-context tier: above 272K input tokens
+    the whole request bills at 2x input, cached, and cache writes, and 1.5x
+    output. From GPT-5.6 on a cache write costs 1.25x input for a 30-minute
+    entry and 2.5x for a 12-hour one; earlier models write for free.
+    """
+
+    def _rates(factor_input: str, factor_output: str) -> AITokenRates:
+        decimal_input: Decimal = Decimal(input_r) * Decimal(factor_input)
+        # Normal return with one tier's rates.
+        return AITokenRates(
+            input_per_1m=decimal_input,
+            output_per_1m=Decimal(output_r) * Decimal(factor_output),
+            cached_input_per_1m=Decimal(cached_r) * Decimal(factor_input),
+            cache_write_5m_per_1m=Decimal(_FREE_WRITES),
+            cache_write_1h_per_1m=Decimal(_FREE_WRITES),
+            cache_write_30m_per_1m=(
+                decimal_input * Decimal("1.25") if writes_billed else Decimal("0")
+            ),
+            cache_write_12h_per_1m=(
+                decimal_input * Decimal("2.5") if writes_billed else Decimal("0")
+            ),
+        )
+
+    # Normal return with the registry pair.
+    return _info(
+        PROVIDER_OPENAI,
+        model,
+        AIModelPricing(
+            unit=PricingUnit.TOKEN,
+            effective_date=_EFFECTIVE_DEC,
+            source=_SRC_OPENAI,
+            token_rates=_rates("1", "1"),
+            tiers=[AIPricingTier(label="context>272k", token_rates=_rates("2", "1.5"))],
+            notes="Base rates apply to <=272K input tokens; above that the "
+            "whole request bills at 2x input/cached and 1.5x output.",
+        ),
+    )
+
+
 def _openai_realtime(
     model: str,
     audio: tuple[str, str, str],
@@ -217,195 +265,29 @@ def _openai_realtime(
 DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
     [
         # ── OpenAI completions ──────────────────────────────────────────────
-        _info(
-            PROVIDER_OPENAI,
-            "gpt-6.1-sol",
-            _tok(
-                "2.00",
-                "10.00",
-                "0.10",
-                _SRC_OPENAI,
-                effective=_EFFECTIVE_NOV,
-                write_5m_r=_FREE_WRITES,
-                write_1h_r=_FREE_WRITES,
-                tiers=[
-                    AIPricingTier(
-                        label="context>272k",
-                        token_rates=AITokenRates(
-                            input_per_1m=Decimal("4.00"),
-                            output_per_1m=Decimal("15.00"),
-                            cached_input_per_1m=Decimal("0.20"),
-                            cache_write_5m_per_1m=Decimal(_FREE_WRITES),
-                            cache_write_1h_per_1m=Decimal(_FREE_WRITES),
-                        ),
-                    )
-                ],
-                notes="Base rates apply to <=272K input tokens; above that the "
-                "whole request bills at 2x input/cached and 1.5x output.",
-            ),
-        ),
-        _info(
-            PROVIDER_OPENAI,
-            "gpt-6.1-terra",
-            _tok(
-                "1.00",
-                "5.00",
-                "0.05",
-                _SRC_OPENAI,
-                effective=_EFFECTIVE_NOV,
-                write_5m_r=_FREE_WRITES,
-                write_1h_r=_FREE_WRITES,
-                tiers=[
-                    AIPricingTier(
-                        label="context>272k",
-                        token_rates=AITokenRates(
-                            input_per_1m=Decimal("2.00"),
-                            output_per_1m=Decimal("7.50"),
-                            cached_input_per_1m=Decimal("0.10"),
-                            cache_write_5m_per_1m=Decimal(_FREE_WRITES),
-                            cache_write_1h_per_1m=Decimal(_FREE_WRITES),
-                        ),
-                    )
-                ],
-                notes="Base rates apply to <=272K input tokens; above that the "
-                "whole request bills at 2x input/cached and 1.5x output.",
-            ),
-        ),
-        _info(
-            PROVIDER_OPENAI,
-            "gpt-6-astra",
-            _tok(
-                "10.00",
-                "50.00",
-                "1.00",
-                _SRC_OPENAI,
-                effective=_EFFECTIVE_SEP,
-                write_5m_r=_FREE_WRITES,
-                write_1h_r=_FREE_WRITES,
-                tiers=[
-                    AIPricingTier(
-                        label="context>272k",
-                        token_rates=AITokenRates(
-                            input_per_1m=Decimal("20.00"),
-                            output_per_1m=Decimal("75.00"),
-                            cached_input_per_1m=Decimal("2.00"),
-                            cache_write_5m_per_1m=Decimal(_FREE_WRITES),
-                            cache_write_1h_per_1m=Decimal(_FREE_WRITES),
-                        ),
-                    )
-                ],
-                notes="Base rates apply to <=272K input tokens; above that the "
-                "whole request bills at 2x input/cached and 1.5x output.",
-            ),
-        ),
-        _info(
-            PROVIDER_OPENAI,
-            "gpt-6-sol",
-            _tok(
-                "2.00",
-                "10.00",
-                "0.20",
-                _SRC_OPENAI,
-                effective=_EFFECTIVE_SEP,
-                write_5m_r=_FREE_WRITES,
-                write_1h_r=_FREE_WRITES,
-                tiers=[
-                    AIPricingTier(
-                        label="context>272k",
-                        token_rates=AITokenRates(
-                            input_per_1m=Decimal("4.00"),
-                            output_per_1m=Decimal("15.00"),
-                            cached_input_per_1m=Decimal("0.40"),
-                            cache_write_5m_per_1m=Decimal(_FREE_WRITES),
-                            cache_write_1h_per_1m=Decimal(_FREE_WRITES),
-                        ),
-                    )
-                ],
-                notes="Base rates apply to <=272K input tokens; above that the "
-                "whole request bills at 2x input/cached and 1.5x output.",
-            ),
-        ),
-        _info(
-            PROVIDER_OPENAI,
-            "gpt-6-luna",
-            _tok(
-                "0.10",
-                "0.50",
-                "0.01",
-                _SRC_OPENAI,
-                effective=_EFFECTIVE_SEP,
-                write_5m_r=_FREE_WRITES,
-                write_1h_r=_FREE_WRITES,
-                tiers=[
-                    AIPricingTier(
-                        label="context>272k",
-                        token_rates=AITokenRates(
-                            input_per_1m=Decimal("0.20"),
-                            output_per_1m=Decimal("0.75"),
-                            cached_input_per_1m=Decimal("0.02"),
-                            cache_write_5m_per_1m=Decimal(_FREE_WRITES),
-                            cache_write_1h_per_1m=Decimal(_FREE_WRITES),
-                        ),
-                    )
-                ],
-                notes="Base rates apply to <=272K input tokens; above that the "
-                "whole request bills at 2x input/cached and 1.5x output.",
-            ),
-        ),
-        _info(
-            PROVIDER_OPENAI,
-            "gpt-5.6-sol",
-            _tok(
-                "4.00",
-                "20.00",
-                "0.40",
-                _SRC_OPENAI,
-                effective=_EFFECTIVE_SEP,
-                write_5m_r=_FREE_WRITES,
-                write_1h_r=_FREE_WRITES,
-                tiers=[
-                    AIPricingTier(
-                        label="context>272k",
-                        token_rates=AITokenRates(
-                            input_per_1m=Decimal("8.00"),
-                            output_per_1m=Decimal("30.00"),
-                            cached_input_per_1m=Decimal("0.80"),
-                            cache_write_5m_per_1m=Decimal(_FREE_WRITES),
-                            cache_write_1h_per_1m=Decimal(_FREE_WRITES),
-                        ),
-                    )
-                ],
-                notes="Base rates apply to <=272K input tokens; above that the "
-                "whole request bills at 2x input/cached and 1.5x output.",
-            ),
-        ),
-        _info(
-            PROVIDER_OPENAI,
-            "gpt-5.6-terra",
-            _tok(
-                "2.00",
-                "12.00",
-                "0.20",
-                _SRC_OPENAI,
-                effective=_EFFECTIVE_SEP,
-                write_5m_r=_FREE_WRITES,
-                write_1h_r=_FREE_WRITES,
-                tiers=[
-                    AIPricingTier(
-                        label="context>272k",
-                        token_rates=AITokenRates(
-                            input_per_1m=Decimal("4.00"),
-                            output_per_1m=Decimal("18.00"),
-                            cached_input_per_1m=Decimal("0.40"),
-                            cache_write_5m_per_1m=Decimal(_FREE_WRITES),
-                            cache_write_1h_per_1m=Decimal(_FREE_WRITES),
-                        ),
-                    )
-                ],
-                notes="Base rates apply to <=272K input tokens; above that the "
-                "whole request bills at 2x input/cached and 1.5x output.",
-            ),
-        ),
+        _openai_text("gpt-6.3-astra", "8.00", "40.00", "0.40"),
+        _openai_text("gpt-6.2-astra", "8.00", "40.00", "0.40"),
+        _openai_text("gpt-6.2-sol", "2.00", "10.00", "0.10"),
+        _openai_text("gpt-6.1-sol", "2.00", "10.00", "0.10"),
+        _openai_text("gpt-6.1-terra", "1.00", "5.00", "0.05"),
+        _openai_text("gpt-6-astra", "10.00", "50.00", "1.00"),
+        _openai_text("gpt-6-sol", "2.00", "10.00", "0.20"),
+        _openai_text("gpt-6-luna", "0.10", "0.50", "0.01"),
+        _openai_text("gpt-5.6-sol", "5.00", "30.00", "0.50"),
+        _openai_text("gpt-5.6-terra", "2.00", "12.00", "0.20"),
+        _openai_text("gpt-5.6-luna", "0.20", "1.20", "0.02"),
+        _openai_text("gpt-5.5", "5.00", "30.00", "0.50", writes_billed=False),
+        _openai_text("gpt-5.4", "2.50", "15.00", "0.25", writes_billed=False),
+        *[
+            _info(
+                PROVIDER_OPENAI,
+                str_openai_model,
+                status=ModelLifecycleStatus.DEPRECATED,
+                sunset=date(2027, 4, 1),
+                replacement="gpt-6.2-sol",
+            )
+            for str_openai_model in ("gpt-5.1", "gpt-5.3-codex")
+        ],
         # The Decisions API (classification) bills input only, at its own
         # rate; keyed apart from the model's chat rates.
         _info(
@@ -420,57 +302,6 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
                 notes="Decisions API: no cache-read, cache-write, or output charges.",
-            ),
-        ),
-        _info(
-            PROVIDER_OPENAI,
-            "gpt-5.6-luna",
-            _tok(
-                "0.20",
-                "1.20",
-                "0.02",
-                _SRC_OPENAI,
-                effective=_EFFECTIVE_SEP,
-                write_5m_r=_FREE_WRITES,
-                write_1h_r=_FREE_WRITES,
-                tiers=[
-                    AIPricingTier(
-                        label="context>272k",
-                        token_rates=AITokenRates(
-                            input_per_1m=Decimal("0.40"),
-                            output_per_1m=Decimal("1.80"),
-                            cached_input_per_1m=Decimal("0.04"),
-                            cache_write_5m_per_1m=Decimal(_FREE_WRITES),
-                            cache_write_1h_per_1m=Decimal(_FREE_WRITES),
-                        ),
-                    )
-                ],
-                notes="Base rates apply to <=272K input tokens; above that the "
-                "whole request bills at 2x input/cached and 1.5x output.",
-            ),
-        ),
-        _info(
-            PROVIDER_OPENAI,
-            "gpt-5.5",
-            _tok(
-                "5.00",
-                "30.00",
-                "0.50",
-                _SRC_OPENAI,
-                write_5m_r=_FREE_WRITES,
-                write_1h_r=_FREE_WRITES,
-            ),
-        ),
-        _info(
-            PROVIDER_OPENAI,
-            "gpt-5.4",
-            _tok(
-                "2.50",
-                "15.00",
-                "0.25",
-                _SRC_OPENAI,
-                write_5m_r=_FREE_WRITES,
-                write_1h_r=_FREE_WRITES,
             ),
         ),
         _info(
@@ -525,7 +356,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             ),
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 7, 23),
-            replacement="gpt-5.6-sol",
+            replacement="gpt-6.2-sol",
         ),
         _info(
             PROVIDER_OPENAI,
@@ -540,7 +371,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             ),
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 12, 11),
-            replacement="gpt-6.1-sol",
+            replacement="gpt-6.2-sol",
         ),
         _info(
             PROVIDER_OPENAI,
@@ -891,6 +722,25 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 "$10.00 out / $0.10 cached) runs through 2026-11-30. Implicit "
                 "caching only.",
             ),
+            status=ModelLifecycleStatus.DEPRECATED,
+            sunset=date(2026, 12, 15),
+            replacement="gemini-4-carbon",
+        ),
+        _info(
+            PROVIDER_GOOGLE,
+            "gemini-4-neon",
+            _tok(
+                "3.00",
+                "15.00",
+                "0.15",
+                _SRC_GOOGLE,
+                effective=_EFFECTIVE_DEC,
+                write_5m_r=_FREE_WRITES,
+                write_1h_r=_FREE_WRITES,
+                notes="Paid tier only. Cache reads bill at 0.05x base input. "
+                "Implicit caching only; Google bills cache writes on Gemini 4 "
+                "at 1.25x input from 2027-01-12.",
+            ),
         ),
         _info(
             PROVIDER_GOOGLE,
@@ -958,12 +808,13 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             "gemini-3.5-flash",
             _tok(
                 "1.50",
-                "9.00",
+                "7.50",
                 "0.15",
                 _SRC_GOOGLE,
-                effective=_EFFECTIVE_AUG,
+                effective=_EFFECTIVE_DEC,
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
+                notes="Google answers with gemini-3.6-flash and bills its rates.",
             ),
             status=ModelLifecycleStatus.DEPRECATED,
             replacement="gemini-3.6-flash",
@@ -1029,25 +880,15 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             PROVIDER_GOOGLE,
             "gemini-2.5-pro",
             _tok(
-                "1.25",
-                "10.00",
-                "0.13",
+                "1.50",
+                "7.50",
+                "0.15",
                 _SRC_GOOGLE,
+                effective=_EFFECTIVE_DEC,
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
-                tiers=[
-                    AIPricingTier(
-                        label="context>200k",
-                        token_rates=AITokenRates(
-                            input_per_1m=Decimal("2.50"),
-                            output_per_1m=Decimal("15.00"),
-                            cached_input_per_1m=Decimal("0.25"),
-                            cache_write_5m_per_1m=Decimal(_FREE_WRITES),
-                            cache_write_1h_per_1m=Decimal(_FREE_WRITES),
-                        ),
-                    )
-                ],
-                notes="Base rates apply to <=200K input tokens.",
+                notes="Google answers with gemini-3.8-flash since 2026-12-01 "
+                "and bills its rates; accounts new to the model get a 404.",
             ),
             status=ModelLifecycleStatus.DEPRECATED,
             sunset=date(2026, 12, 1),
@@ -1063,7 +904,9 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 _SRC_GOOGLE,
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
-                notes="Audio input priced higher ($1.00/1M).",
+                effective=_EFFECTIVE_DEC,
+                notes="Google answers with gemini-3.5-flash-lite since "
+                "2026-12-01 and bills its rates.",
             ),
             status=ModelLifecycleStatus.DEPRECATED,
             sunset=date(2026, 12, 1),
@@ -1097,7 +940,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             ),
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 6, 1),
-            replacement="gemini-2.5-flash",
+            replacement="gemini-3.6-flash",
         ),
         _info(
             PROVIDER_GOOGLE,
@@ -1113,7 +956,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             ),
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 6, 1),
-            replacement="gemini-2.5-flash",
+            replacement="gemini-3.6-flash",
         ),
         _info(
             PROVIDER_GOOGLE,
@@ -1129,7 +972,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             ),
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 6, 1),
-            replacement="gemini-2.5-flash-lite",
+            replacement="gemini-3.5-flash-lite",
         ),
         _info(
             PROVIDER_GOOGLE,
@@ -1145,20 +988,20 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             ),
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 6, 1),
-            replacement="gemini-2.5-flash-lite",
+            replacement="gemini-3.5-flash-lite",
         ),
         # ── Google completions (retired: hard 404) ──────────────────────────
         _info(
             PROVIDER_GOOGLE,
             "gemini-1.5-pro-002",
             status=ModelLifecycleStatus.RETIRED,
-            replacement="gemini-2.5-pro",
+            replacement="gemini-3.8-flash",
         ),
         _info(
             PROVIDER_GOOGLE,
             "gemini-1.5-flash-002",
             status=ModelLifecycleStatus.RETIRED,
-            replacement="gemini-2.5-flash",
+            replacement="gemini-3.6-flash",
         ),
         # ── Google embeddings ───────────────────────────────────────────────
         _info(
@@ -1213,21 +1056,21 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             ),
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 8, 17),
-            replacement="gemini-nano-banana-2.1",
+            replacement="gemini-nano-banana-3",
         ),
         _info(
             PROVIDER_GOOGLE,
             "imagen-4.0-ultra-generate-001",
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 8, 17),
-            replacement="gemini-3-pro-image",
+            replacement="gemini-nano-banana-3",
         ),
         _info(
             PROVIDER_GOOGLE,
             "imagen-4.0-fast-generate-001",
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 8, 17),
-            replacement="gemini-3.1-flash-lite-image",
+            replacement="gemini-nano-banana-3",
         ),
         _info(
             PROVIDER_GOOGLE,
@@ -1241,43 +1084,72 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             "gemini-3.1-flash-image-preview",
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 6, 25),
-            replacement="gemini-nano-banana-2.1",
+            replacement="gemini-nano-banana-3",
         ),
         _info(
             PROVIDER_GOOGLE,
             "gemini-2.5-flash-image",
             status=ModelLifecycleStatus.DEPRECATED,
-            sunset=date(2026, 10, 2),
-            replacement="gemini-nano-banana-2.1",
+            sunset=date(2027, 3, 15),
+            replacement="gemini-3.1-flash-lite-image",
         ),
         _info(
             PROVIDER_GOOGLE,
             "gemini-3.1-flash-image",
             status=ModelLifecycleStatus.DEPRECATED,
-            replacement="gemini-nano-banana-2.1",
+            replacement="gemini-nano-banana-3",
         ),
-        # ── Google video (Veo 2.0 and 3.0 retired 2026-06-30 and hard 404,
-        # probed 2026-09-25) ─────────────────────────────────────────────────
+        _info(
+            PROVIDER_GOOGLE,
+            "gemini-omni-1.2-flash",
+            _tok(
+                "1.50",
+                "12.00",
+                None,
+                _SRC_GOOGLE,
+                effective=_EFFECTIVE_DEC,
+                write_5m_r=_FREE_WRITES,
+                write_1h_r=_FREE_WRITES,
+                notes="Video model: the output rate is for video tokens; text "
+                "and thinking output bills at $9.00/1M.",
+            ),
+        ),
+        # ── Google video (Veo 2.0 and 3.0 retired 2026-06-30, the Veo 3.1
+        # previews 2026-10-22; all hard 404, probed 2026-12-14) ─────────────
+        *[
+            _info(
+                PROVIDER_GOOGLE,
+                str_veo_model,
+                status=ModelLifecycleStatus.RETIRED,
+                sunset=date(2026, 10, 22),
+                replacement="gemini-omni-1.2-flash",
+            )
+            for str_veo_model in (
+                "veo-3.1-generate-preview",
+                "veo-3.1-fast-generate-preview",
+                "veo-3.1-lite-generate-preview",
+            )
+        ],
         _info(
             PROVIDER_GOOGLE,
             "veo-3.0-generate-001",
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 6, 30),
-            replacement="veo-3.1-generate-preview",
+            replacement="gemini-omni-1.2-flash",
         ),
         _info(
             PROVIDER_GOOGLE,
             "veo-3.0-fast-generate-001",
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 6, 30),
-            replacement="veo-3.1-fast-generate-preview",
+            replacement="gemini-omni-1.2-flash",
         ),
         _info(
             PROVIDER_GOOGLE,
             "veo-2.0-generate-001",
             status=ModelLifecycleStatus.RETIRED,
             sunset=date(2026, 6, 30),
-            replacement="veo-3.1-generate-preview",
+            replacement="gemini-omni-1.2-flash",
         ),
         # ── OpenAI text-to-speech (OpenAI's notice of 2026-10-01; the voice
         # engine calls the replacement over the Realtime API) ──────────────
@@ -1314,7 +1186,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             PROVIDER_GOOGLE,
             "gemini-3.1-flash-tts-preview",
             status=ModelLifecycleStatus.DEPRECATED,
-            sunset=date(2027, 2, 28),
+            sunset=date(2026, 12, 18),
             replacement="gemini-3.8-flash-tts",
         ),
         # ── Bedrock completions (the engine reports cacheWriteInputTokens for
@@ -1533,6 +1405,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             ("4.00", "0.40", "16.00"),
             ("5.00", "0.50"),
             status=ModelLifecycleStatus.DEPRECATED,
+            sunset=date(2027, 1, 20),
             replacement="gpt-realtime-2.1",
         ),
         _info(
@@ -1769,6 +1642,25 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             sunset=date(2026, 11, 30),
             replacement="claude-sonnet-5-5",
         ),
+        *[
+            _info(
+                PROVIDER_ANTHROPIC,
+                str_opus_model,
+                _tok(
+                    "5.00",
+                    "25.00",
+                    "0.50",
+                    _SRC_ANTHROPIC,
+                    effective=_EFFECTIVE_DEC,
+                    write_5m_r="6.25",
+                    write_1h_r="10.00",
+                ),
+                status=ModelLifecycleStatus.DEPRECATED,
+                sunset=date(2027, 1, 22),
+                replacement="claude-opus-5-5",
+            )
+            for str_opus_model in ("claude-opus-4-5", "claude-opus-4-5-20251101")
+        ],
         # ── Anthropic completions (retired: hard 404) ───────────────────────
         # Rates are retained on entries that were priced while active so
         # historical cost enrichment can still price calls made before the
@@ -1833,6 +1725,9 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 notes="Bedrock lists no prompt caching for this model, so no cache write "
                 "rate applies.",
             ),
+            status=ModelLifecycleStatus.DEPRECATED,
+            sunset=date(2027, 3, 30),
+            replacement="deepseek.v3.2",
         ),
         _info(
             PROVIDER_BEDROCK,
@@ -1887,6 +1782,31 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 "rate applies.",
             ),
         ),
+        # GLM 5.3 and 5.4 are served through inference profiles only. AWS
+        # limits them to eligible accounts, so these entries come from the
+        # model cards and the price list, with no live call behind them. The
+        # cache rates apply to Bedrock's Responses and Chat Completions APIs;
+        # Converse does not cache for them.
+        *[
+            _info(
+                PROVIDER_BEDROCK,
+                str_glm_model,
+                _tok(
+                    tuple_rates[0],
+                    tuple_rates[1],
+                    tuple_rates[2],
+                    _SRC_BEDROCK_PRICING_API,
+                    effective=_EFFECTIVE_DEC,
+                    write_5m_r=tuple_rates[3],
+                ),
+            )
+            for str_glm_model, tuple_rates in (
+                ("us.zai.glm-5.4", ("1.54", "4.84", "0.286", "1.925")),
+                ("global.zai.glm-5.4", ("1.40", "4.40", "0.26", "1.75")),
+                ("us.zai.glm-5.3", ("1.848", "5.808", "0.3432", "2.31")),
+                ("global.zai.glm-5.3", ("1.68", "5.28", "0.312", "2.10")),
+            )
+        ],
         _info(
             PROVIDER_BEDROCK,
             "zai.glm-5",

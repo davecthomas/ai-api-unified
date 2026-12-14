@@ -59,7 +59,7 @@ class TestRegistryAdditions:
             ("gpt-6-astra", "10.00"),
             ("gpt-6-sol", "2.00"),
             ("gpt-6-luna", "0.10"),
-            ("gpt-5.6-sol", "4.00"),
+            ("gpt-5.6-sol", "5.00"),
             ("gpt-5.6-terra", "2.00"),
             ("gpt-5.6-luna", "0.20"),
         ):
