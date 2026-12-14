@@ -117,7 +117,10 @@ class AICompletionsCapabilitiesOpenAI(AICompletionsCapabilitiesBase):
 
     # Context window sizes (max tokens each model can handle)
     DICT_OPENAI_CONTEXT_WINDOWS: ClassVar[dict[str, int]] = {
-        # --- GPT-6 family (API, Sep-Oct 2026; 922K max input of the 1.05M) ---
+        # --- GPT-6 family (API, Sep-Dec 2026; 922K max input of the 1.05M) ---
+        "gpt-6.3-astra": 1_050_000,
+        "gpt-6.2-astra": 1_050_000,
+        "gpt-6.2-sol": 1_050_000,
         "gpt-6.1-sol": 1_050_000,
         "gpt-6.1-terra": 1_050_000,
         "gpt-6-astra": 1_050_000,
@@ -146,6 +149,20 @@ class AICompletionsCapabilitiesOpenAI(AICompletionsCapabilitiesBase):
     }
 
     _OPENAI_FAMILY_PROPERTIES: ClassVar[dict[str, dict[str, Any]]] = {
+        # Reasoning models; cutoffs from each model's page. The first prefix
+        # that matches wins, so these come before the family.
+        "gpt-6.3": {
+            "reasoning": True,
+            "knowledge_cutoff_date": date(2026, 5, 18),
+        },
+        "gpt-6.2-astra": {
+            "reasoning": True,
+            "knowledge_cutoff_date": date(2026, 5, 18),
+        },
+        "gpt-6.2": {
+            "reasoning": True,
+            "knowledge_cutoff_date": date(2026, 6, 1),
+        },
         # Reasoning models; the gpt-6-astra model page states an
         # April 30, 2026 cutoff for the family.
         "gpt-6": {
@@ -205,18 +222,10 @@ class AICompletionsCapabilitiesOpenAI(AICompletionsCapabilitiesBase):
 
         # 3) Family properties: map by prefix to avoid duplicating per-model conditionals
         # gpt-5.6 is checked before gpt-5 because it shares the prefix.
-        if normalized_name.startswith("gpt-6"):
-            capabilities.update(cls._OPENAI_FAMILY_PROPERTIES["gpt-6"])
-        elif normalized_name.startswith("gpt-5.6"):
-            capabilities.update(cls._OPENAI_FAMILY_PROPERTIES["gpt-5.6"])
-        elif normalized_name.startswith("gpt-5"):
-            capabilities.update(cls._OPENAI_FAMILY_PROPERTIES["gpt-5"])
-        elif normalized_name.startswith("gpt-4.1"):
-            capabilities.update(cls._OPENAI_FAMILY_PROPERTIES["gpt-4.1"])
-        elif normalized_name.startswith("o4"):
-            capabilities.update(cls._OPENAI_FAMILY_PROPERTIES["o4"])
-        elif normalized_name.startswith("gpt-4o"):
-            capabilities.update(cls._OPENAI_FAMILY_PROPERTIES["gpt-4o"])
+        for str_prefix, dict_family in cls._OPENAI_FAMILY_PROPERTIES.items():
+            if normalized_name.startswith(str_prefix):
+                capabilities.update(dict_family)
+                break
         # else: keep _DEFAULT_CAPABILITIES
 
         return cls(**capabilities)
@@ -394,13 +403,16 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
 
     @property
     def list_model_names(self) -> list[str]:
-        # Verified against the live models.list catalog on 2026-11-15.
+        # Verified against the live models.list catalog on 2026-12-14.
         return [
-            # --- GPT-6 family (Sep-Oct 2026) ---
-            "gpt-6-astra",  # flagship, most capable
-            "gpt-6.1-sol",  # coding and agent workhorse
+            # --- GPT-6 family (Sep-Dec 2026) ---
+            "gpt-6.3-astra",  # flagship, most capable
+            "gpt-6.2-astra",  # previous flagship
+            "gpt-6.2-sol",  # coding and agent workhorse
+            "gpt-6.1-sol",  # previous coding and agent workhorse
             "gpt-6.1-terra",  # mid tier
-            "gpt-6-sol",  # previous coding and agent workhorse
+            "gpt-6-astra",  # first GPT-6 flagship
+            "gpt-6-sol",  # first GPT-6 workhorse
             "gpt-6-luna",  # high-volume, lowest cost
             # --- GPT-5.6 family ---
             "gpt-5.6-sol",  # previous-generation flagship
@@ -601,6 +613,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             input_tokens=self._extract_openai_prompt_tokens(response),
             output_tokens=self._extract_openai_completion_tokens(response),
             cached_input_tokens=self._extract_openai_cached_tokens(response),
+            cache_write_30m_tokens=self._extract_openai_cache_write_tokens(response),
             total_tokens=self._extract_openai_total_tokens(response),
         )
 
@@ -727,6 +740,8 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             provider_completion_tokens=turn_result.usage.output_tokens,
             provider_reasoning_tokens=turn_result.usage.reasoning_tokens,
             provider_cached_input_tokens=turn_result.usage.cached_input_tokens,
+            provider_cache_write_30m_tokens=turn_result.usage.cache_write_30m_tokens,
+            provider_cache_write_12h_tokens=turn_result.usage.cache_write_12h_tokens,
             provider_total_tokens=turn_result.usage.total_tokens,
             dict_metadata={"tool_call_count": len(turn_result.tool_calls)},
         )
@@ -748,6 +763,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         dict_request_kwargs: dict[str, Any] = {
             "model": self.completions_model,
             "messages": [{"role": "system", "content": system_prompt}, *messages],
+            **self._storage_request_kwargs(),
             **self._build_prompt_cache_kwargs(prompt_cache),
         }
         if max_response_tokens is not None:
@@ -1395,6 +1411,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                 },
             },
         }
+        dict_request_kwargs.update(self._storage_request_kwargs())
         dict_request_kwargs.update(self._build_prompt_cache_kwargs(prompt_cache))
         dict_request_kwargs.update(self._thinking_request_kwargs())
         dict_request_kwargs.update(dict_merge_options)
@@ -1432,6 +1449,8 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             provider_completion_tokens=structured_result.usage.output_tokens,
             provider_reasoning_tokens=structured_result.usage.reasoning_tokens,
             provider_cached_input_tokens=structured_result.usage.cached_input_tokens,
+            provider_cache_write_30m_tokens=structured_result.usage.cache_write_30m_tokens,
+            provider_cache_write_12h_tokens=structured_result.usage.cache_write_12h_tokens,
             provider_total_tokens=structured_result.usage.total_tokens,
         )
 
@@ -1466,6 +1485,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                 {"role": "system", "content": str_system_prompt},
                 {"role": "user", "content": user_content},
             ],
+            **self._storage_request_kwargs(),
             **self._build_prompt_cache_kwargs(
                 self._resolve_prompt_cache_hint(other_params)
             ),
@@ -1503,6 +1523,9 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                 ),
                 provider_cached_input_tokens=self._extract_openai_cached_tokens(
                     response
+                ),
+                provider_cache_write_30m_tokens=(
+                    self._extract_openai_cache_write_tokens(response)
                 ),
                 provider_total_tokens=self._extract_openai_total_tokens(response),
             )
@@ -1650,6 +1673,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                         functions=functions,
                         function_call={"name": "strict_schema_response"},
                         **{self.MAX_TOKENS_REQUEST_FIELD: max_response_tokens},
+                        **self._storage_request_kwargs(),
                         **self._build_prompt_cache_kwargs(
                             self._resolve_prompt_cache_hint(other_params)
                         ),
@@ -1693,6 +1717,9 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                         ),
                         provider_cached_input_tokens=self._extract_openai_cached_tokens(
                             completion
+                        ),
+                        provider_cache_write_30m_tokens=(
+                            self._extract_openai_cache_write_tokens(completion)
                         ),
                         provider_total_tokens=self._extract_openai_total_tokens(
                             completion
@@ -1817,6 +1844,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                             {"role": "user", "content": user_content},
                         ],
                         **dict_token_kwargs,
+                        **self._storage_request_kwargs(),
                         **self._build_prompt_cache_kwargs(
                             self._resolve_prompt_cache_hint(other_params)
                         ),
@@ -1839,6 +1867,9 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                 int_provider_cached_tokens: int | None = (
                     self._extract_openai_cached_tokens(response)
                 )
+                int_provider_cache_writes: int | None = (
+                    self._extract_openai_cache_write_tokens(response)
+                )
                 bool_continued_response: bool = False
 
                 # An explicit caller budget disables the legacy auto-continue
@@ -1853,6 +1884,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                         messages=[
                             {"role": "system", "content": "Continue."},
                         ],
+                        **self._storage_request_kwargs(),
                     )
                     raw_output_text += response.choices[0].message.content or ""
                     int_provider_prompt_tokens = self._sum_optional_ints(
@@ -1871,6 +1903,10 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                         int_provider_cached_tokens,
                         self._extract_openai_cached_tokens(response),
                     )
+                    int_provider_cache_writes = self._sum_optional_ints(
+                        int_provider_cache_writes,
+                        self._extract_openai_cache_write_tokens(response),
+                    )
 
                 observed_result: AiApiObservedCompletionsResultModel[str] = (
                     AiApiObservedCompletionsResultModel(
@@ -1880,6 +1916,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                         provider_prompt_tokens=int_provider_prompt_tokens,
                         provider_completion_tokens=int_provider_completion_tokens,
                         provider_cached_input_tokens=int_provider_cached_tokens,
+                        provider_cache_write_30m_tokens=int_provider_cache_writes,
                         provider_total_tokens=int_provider_total_tokens,
                         dict_metadata={"continued_response": bool_continued_response},
                     )
@@ -1968,6 +2005,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                 ],
                 stream=True,
                 stream_options={"include_usage": True},
+                **self._storage_request_kwargs(),
                 **self._build_prompt_cache_kwargs(
                     self._resolve_prompt_cache_hint(other_params)
                 ),
@@ -2010,6 +2048,11 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                     ),
                     provider_cached_input_tokens=(
                         self._extract_openai_cached_tokens(usage_chunk)
+                        if usage_chunk is not None
+                        else None
+                    ),
+                    provider_cache_write_30m_tokens=(
+                        self._extract_openai_cache_write_tokens(usage_chunk)
                         if usage_chunk is not None
                         else None
                     ),
@@ -2106,6 +2149,8 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
     TUPLE_CHAT_NO_TOOLS_MODEL_PREFIXES: ClassVar[tuple[str, ...]] = (
         "gpt-6-astra",
         "gpt-6.1-",
+        "gpt-6.2-",
+        "gpt-6.3-",
     )
 
     # Models that accept prompt_cache_retention="24h"; see
@@ -2142,6 +2187,22 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         ).lower()
         # Normal return with the host check.
         return str_host == "api.openai.com" or str_host.endswith(".api.openai.com")
+
+    def _storage_request_kwargs(self) -> dict[str, Any]:
+        """
+        Asks OpenAI not to keep the request and its answer.
+
+        OpenAI stores Responses API calls for 30 days unless told otherwise,
+        and Chat Completions calls on newer accounts. The library replays
+        each turn in full and never reads a stored one back, so nothing needs
+        the copy. A caller's `store` in provider_options wins.
+
+        Returns:
+            Request kwargs to merge; empty when a base_url override points at
+            a server that may reject the field.
+        """
+        # Normal return with the storage opt-out for OpenAI's own API.
+        return {"store": False} if self._targets_openai_api() else {}
 
     # OpenAI rejects a longer prompt_cache_key with a 400.
     MAX_PROMPT_CACHE_KEY_CHARS: ClassVar[int] = 64
@@ -2249,6 +2310,29 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
         except AttributeError:
             # Early return because the SDK response did not expose usage metadata as expected.
             return None
+
+    @staticmethod
+    def _extract_openai_cache_write_tokens(completion: Any) -> int | None:
+        """
+        Returns how many prompt tokens one OpenAI response wrote to the cache.
+
+        Models from GPT-5.6 on bill these above the input rate and report them
+        in `usage.prompt_tokens_details.cache_write_tokens`, a subset of
+        `usage.prompt_tokens`. Chat Completions offers the 30-minute lifetime
+        only.
+
+        Args:
+            completion: OpenAI SDK response object or final stream chunk.
+
+        Returns:
+            The cache-write token count, or None when it was not reported.
+        """
+        details: Any = getattr(
+            getattr(completion, "usage", None), "prompt_tokens_details", None
+        )
+        value: Any = getattr(details, "cache_write_tokens", None)
+        # Normal return: earlier models and compatible servers report none.
+        return value if isinstance(value, int) else None
 
     @staticmethod
     def _sum_optional_ints(

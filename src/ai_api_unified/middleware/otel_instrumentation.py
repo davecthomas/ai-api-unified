@@ -438,15 +438,18 @@ class OtelInstrumentation:
         int_reasoning: int | None = None
         if summary is not None and str_operation not in FROZENSET_NO_USAGE_OPERATIONS:
             # Spec input counts include cache reads and cache writes. The
-            # provider prompt count already includes reads; writes are apart.
+            # provider prompt count already includes reads and OpenAI's
+            # writes (30 minutes, 12 hours); the other writes are apart.
+            int_writes_apart: int = (summary.provider_cache_write_5m_tokens or 0) + (
+                summary.provider_cache_write_1h_tokens or 0
+            )
             int_cache_write = _positive(
-                (summary.provider_cache_write_5m_tokens or 0)
-                + (summary.provider_cache_write_1h_tokens or 0)
+                int_writes_apart
+                + (summary.provider_cache_write_30m_tokens or 0)
+                + (summary.provider_cache_write_12h_tokens or 0)
             )
             if summary.provider_prompt_tokens is not None:
-                int_input = _positive(
-                    summary.provider_prompt_tokens + (int_cache_write or 0)
-                )
+                int_input = _positive(summary.provider_prompt_tokens + int_writes_apart)
             int_output = _positive(summary.provider_completion_tokens)
             int_cache_read = _positive(summary.provider_cached_input_tokens)
             int_reasoning = _positive(summary.provider_reasoning_tokens)

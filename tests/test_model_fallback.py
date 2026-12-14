@@ -608,6 +608,8 @@ class TestFailover:
             cached_input_tokens=0,
             cache_write_5m_tokens=0,
             cache_write_1h_tokens=0,
+            cache_write_30m_tokens=0,
+            cache_write_12h_tokens=0,
         )
 
     def test_org_info_is_delegated_to_the_primary(self) -> None:

@@ -47,9 +47,12 @@ class AITokenRates(BaseModel):
     Cache writes are billed at a premium over base input and are priced per
     cache lifetime, so the two supported TTLs carry separate rates. A rate of
     zero records that the provider charges nothing to populate a cache (OpenAI
-    writes are free; Google's explicit caching bills storage per hour rather
+    before GPT-5.6; Google's explicit caching bills storage per hour rather
     than a per-token write). None is reserved for a write that is charged but
     not yet rated, which bills at the base input rate.
+
+    The 5-minute and 1-hour rates are Anthropic's and Bedrock's lifetimes; the
+    30-minute and 12-hour rates are OpenAI's, from GPT-5.6 on.
     """
 
     input_per_1m: Decimal
@@ -57,6 +60,8 @@ class AITokenRates(BaseModel):
     cached_input_per_1m: Decimal | None = None
     cache_write_5m_per_1m: Decimal | None = None
     cache_write_1h_per_1m: Decimal | None = None
+    cache_write_30m_per_1m: Decimal | None = None
+    cache_write_12h_per_1m: Decimal | None = None
 
 
 class AIPricingTier(BaseModel):
@@ -96,6 +101,8 @@ class AIModelPricing(BaseModel):
         cached_input_tokens: int = 0,
         cache_write_5m_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
+        cache_write_30m_tokens: int = 0,
+        cache_write_12h_tokens: int = 0,
     ) -> Decimal:
         """
         Return the USD cost for measured token usage using the split rates.
@@ -104,9 +111,11 @@ class AIModelPricing(BaseModel):
         subset of input_tokens (so pass the non-cached remainder as
         input_tokens). Falls back to the input rate when no cached rate exists.
 
-        Cache-write tokens are billed at a premium over base input and are
-        reported separately by the provider, so they are NOT a subset of
-        input_tokens: pass them in addition. Each TTL bills at its own rate;
+        Cache-write tokens are billed at a premium over base input. Every
+        count here is billed once: pass writes in addition to input_tokens,
+        and leave them out of it. Anthropic and Bedrock report input that way;
+        OpenAI's input count includes its 30-minute and 12-hour writes, so
+        subtract those first. Each TTL bills at its own rate;
         a zero rate means writes are free on that provider, while an absent
         rate means the write is charged but unrated and falls back to the
         base input rate.
@@ -117,6 +126,8 @@ class AIModelPricing(BaseModel):
             cached_input_tokens: Input tokens billed at the cached-input rate.
             cache_write_5m_tokens: Tokens written to a 5-minute-TTL cache.
             cache_write_1h_tokens: Tokens written to a 1-hour-TTL cache.
+            cache_write_30m_tokens: Tokens written to a 30-minute-TTL cache.
+            cache_write_12h_tokens: Tokens written to a 12-hour-TTL cache.
 
         Returns:
             USD cost as a Decimal.
@@ -149,6 +160,8 @@ class AIModelPricing(BaseModel):
         for int_write_tokens, decimal_write_rate in (
             (cache_write_5m_tokens, rates.cache_write_5m_per_1m),
             (cache_write_1h_tokens, rates.cache_write_1h_per_1m),
+            (cache_write_30m_tokens, rates.cache_write_30m_per_1m),
+            (cache_write_12h_tokens, rates.cache_write_12h_per_1m),
         ):
             if not int_write_tokens:
                 continue

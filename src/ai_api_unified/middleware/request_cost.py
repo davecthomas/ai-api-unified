@@ -128,6 +128,10 @@ class AIRequestCostLineItem(BaseModel):
         cached_input_tokens: Cache-read subset of `input_tokens`.
         cache_write_5m_tokens: Tokens written to a 5-minute cache.
         cache_write_1h_tokens: Tokens written to a 1-hour cache.
+        cache_write_30m_tokens: Tokens OpenAI wrote to a 30-minute cache, a
+            subset of `input_tokens`.
+        cache_write_12h_tokens: Tokens OpenAI wrote to a 12-hour cache, a
+            subset of `input_tokens`.
         reasoning_tokens: Thinking tokens, a subset of `output_tokens`, when
             the provider reports them separately.
         usd_cost: Cost from registry pricing, or the cost a remote service
@@ -167,6 +171,8 @@ class AIRequestCostLineItem(BaseModel):
     cached_input_tokens: int | None = None
     cache_write_5m_tokens: int | None = None
     cache_write_1h_tokens: int | None = None
+    cache_write_30m_tokens: int | None = None
+    cache_write_12h_tokens: int | None = None
     reasoning_tokens: int | None = None
     usd_cost: Decimal | None = None
     pricing_source: str | None = None
@@ -456,9 +462,10 @@ def compute_call_cost(
     and the request line item share this math.
 
     Cached input tokens are a subset of `provider_prompt_tokens` billed at the
-    cached rate; the remainder bills at the full input rate. Cache writes are
-    reported separately by the provider and are not part of the prompt count,
-    so they are added rather than subtracted.
+    cached rate; the remainder bills at the full input rate. Anthropic and
+    Bedrock report cache writes apart from the prompt count, so those are
+    added. OpenAI's 30-minute and 12-hour writes are part of the prompt count,
+    so they leave the remainder and bill at their own rates.
 
     Args:
         pricing: Registry pricing for the call's model, with token rates.
@@ -484,7 +491,11 @@ def compute_call_cost(
         # Early return because there is no usage to cost.
         return None
     int_cached: int = call_result_summary.provider_cached_input_tokens or 0
-    int_non_cached_input: int = max((int_input_tokens or 0) - int_cached, 0)
+    int_write_30m: int = call_result_summary.provider_cache_write_30m_tokens or 0
+    int_write_12h: int = call_result_summary.provider_cache_write_12h_tokens or 0
+    int_non_cached_input: int = max(
+        (int_input_tokens or 0) - int_cached - int_write_30m - int_write_12h, 0
+    )
     # Normal return with the priced call.
     return pricing.compute_token_cost(
         input_tokens=int_non_cached_input,
@@ -492,6 +503,8 @@ def compute_call_cost(
         cached_input_tokens=int_cached,
         cache_write_5m_tokens=int_cache_write_5m_tokens or 0,
         cache_write_1h_tokens=int_cache_write_1h_tokens or 0,
+        cache_write_30m_tokens=int_write_30m,
+        cache_write_12h_tokens=int_write_12h,
     )
 
 
@@ -616,6 +629,8 @@ def build_line_item(
         cached_input_tokens=call_result_summary.provider_cached_input_tokens,
         cache_write_5m_tokens=call_result_summary.provider_cache_write_5m_tokens,
         cache_write_1h_tokens=call_result_summary.provider_cache_write_1h_tokens,
+        cache_write_30m_tokens=call_result_summary.provider_cache_write_30m_tokens,
+        cache_write_12h_tokens=call_result_summary.provider_cache_write_12h_tokens,
         reasoning_tokens=call_result_summary.provider_reasoning_tokens,
         usd_cost=usd_cost,
         pricing_source=str_pricing_source,
@@ -708,6 +723,8 @@ def summary_from_exception_usage(
             "total_tokens",
             "cache_write_5m_tokens",
             "cache_write_1h_tokens",
+            "cache_write_30m_tokens",
+            "cache_write_12h_tokens",
         )
     )
     if all(value is None for value in tuple_counts) and usd_reported is None:
@@ -722,6 +739,8 @@ def summary_from_exception_usage(
         provider_total_tokens=tuple_counts[3],
         provider_cache_write_5m_tokens=tuple_counts[4],
         provider_cache_write_1h_tokens=tuple_counts[5],
+        provider_cache_write_30m_tokens=tuple_counts[6],
+        provider_cache_write_12h_tokens=tuple_counts[7],
         provider_reported_usd_cost=usd_reported,
         provider_reported_cost_source=str_reported_source,
     )

@@ -398,6 +398,7 @@ DICT_REVIEWED_OPENAI_METHODS: dict[str, str] = {
     "_fallback_reason_by_code": "shared",
     "_is_worth_retrying": "shared",
     # False for any vendor base URL, which is the right answer there too.
+    "_storage_request_kwargs": "shared",
     "_targets_openai_api": "shared",
     # Only reached through _build_prompt_cache_kwargs, which returns early
     # for compatible vendors.
@@ -412,6 +413,7 @@ DICT_REVIEWED_OPENAI_METHODS: dict[str, str] = {
     "_build_user_message_content": "overridden",
     "_client_for_call": "shared",
     "_extend_messages_with_turn_provider": "shared",
+    "_extract_openai_cache_write_tokens": "shared",
     "_extract_openai_cached_tokens": "shared",
     "_extract_openai_completion_tokens": "shared",
     "_extract_openai_prompt_tokens": "shared",

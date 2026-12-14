@@ -185,6 +185,12 @@ class AiApiCallResultSummaryModel:
         provider_cache_write_1h_tokens: Optional provider-reported count of tokens
             written to a 1-hour-TTL prompt cache, billed at a higher premium than
             the 5-minute tier. Also not a subset of provider_prompt_tokens.
+        provider_cache_write_30m_tokens: Optional count of tokens OpenAI wrote to
+            a 30-minute-TTL prompt cache, billed at a premium over base input
+            from GPT-5.6 on. A subset of provider_prompt_tokens.
+        provider_cache_write_12h_tokens: Optional count of tokens OpenAI wrote to
+            a 12-hour-TTL prompt cache, at a higher premium. Also a subset of
+            provider_prompt_tokens.
         provider_total_tokens: Optional provider-reported total token count. This
             is the provider's own total (prompt + completion) and excludes
             cache-write tokens, which the provider counts separately. Cost
@@ -223,6 +229,8 @@ class AiApiCallResultSummaryModel:
     provider_reasoning_tokens: int | None = None
     provider_reported_usd_cost: Decimal | None = None
     provider_reported_cost_source: str | None = None
+    provider_cache_write_30m_tokens: int | None = None
+    provider_cache_write_12h_tokens: int | None = None
 
     def __post_init__(self) -> None:
         """

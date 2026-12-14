@@ -786,6 +786,11 @@ class AITokenUsage(BaseModel):
             billed above base input. Not a subset of input_tokens.
         cache_write_1h_tokens: Tokens written to a 1-hour-TTL prompt cache, at
             a higher premium than the 5-minute tier.
+        cache_write_30m_tokens: Tokens OpenAI wrote to a 30-minute-TTL prompt
+            cache, billed above base input from GPT-5.6 on. Unlike the two
+            fields above, a subset of input_tokens.
+        cache_write_12h_tokens: Tokens OpenAI wrote to a 12-hour-TTL prompt
+            cache, at a higher premium. Also a subset of input_tokens.
     """
 
     input_tokens: int | None = None
@@ -796,6 +801,8 @@ class AITokenUsage(BaseModel):
     reasoning_tokens: int | None = None
     cache_write_5m_tokens: int | None = None
     cache_write_1h_tokens: int | None = None
+    cache_write_30m_tokens: int | None = None
+    cache_write_12h_tokens: int | None = None
 
 
 class AITurnResult(BaseModel):
@@ -2135,6 +2142,10 @@ class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
         provider_cache_write_1h_tokens: Optional provider-reported count of tokens
             written to a 1-hour-TTL prompt cache, at a higher premium than the
             5-minute tier. Also not a subset of provider_prompt_tokens.
+        provider_cache_write_30m_tokens: Optional count of tokens OpenAI wrote
+            to a 30-minute-TTL prompt cache; a subset of provider_prompt_tokens.
+        provider_cache_write_12h_tokens: Optional count of tokens OpenAI wrote
+            to a 12-hour-TTL prompt cache; a subset of provider_prompt_tokens.
         provider_total_tokens: Optional provider-reported total token count.
         dict_metadata: Additional metadata derived from the provider path.
 
@@ -2157,6 +2168,8 @@ class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
     # Thinking (reasoning) tokens, a subset of provider_completion_tokens,
     # when the provider reports them separately.
     provider_reasoning_tokens: int | None = None
+    provider_cache_write_30m_tokens: int | None = None
+    provider_cache_write_12h_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -4847,6 +4860,8 @@ class AIBaseCompletions(AIBase):
             provider_cached_input_tokens=observed_result.provider_cached_input_tokens,
             provider_cache_write_5m_tokens=observed_result.provider_cache_write_5m_tokens,
             provider_cache_write_1h_tokens=observed_result.provider_cache_write_1h_tokens,
+            provider_cache_write_30m_tokens=observed_result.provider_cache_write_30m_tokens,
+            provider_cache_write_12h_tokens=observed_result.provider_cache_write_12h_tokens,
             provider_reasoning_tokens=observed_result.provider_reasoning_tokens,
             provider_total_tokens=observed_result.provider_total_tokens,
             finish_reason=observed_result.finish_reason,
@@ -4888,6 +4903,8 @@ class AIBaseCompletions(AIBase):
         cached_input_tokens: int = 0,
         cache_write_5m_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
+        cache_write_30m_tokens: int = 0,
+        cache_write_12h_tokens: int = 0,
     ) -> float:
         """
         Return the USD cost for measured token usage using split model rates.
@@ -4904,6 +4921,12 @@ class AIBaseCompletions(AIBase):
                 of input_tokens; pass them in addition.
             cache_write_1h_tokens: Tokens written to a 1-hour-TTL prompt cache,
                 billed at the model's 1-hour write rate.
+            cache_write_30m_tokens: Tokens OpenAI wrote to a 30-minute-TTL
+                prompt cache, billed at the model's 30-minute write rate.
+                OpenAI counts them in its input tokens; subtract them there.
+            cache_write_12h_tokens: Tokens OpenAI wrote to a 12-hour-TTL prompt
+                cache, billed at the model's 12-hour write rate. Subtract
+                these from input_tokens too.
 
         Returns:
             USD cost as a float; 0.0 when the model has no token pricing.
@@ -4920,6 +4943,8 @@ class AIBaseCompletions(AIBase):
                 cached_input_tokens=cached_input_tokens,
                 cache_write_5m_tokens=cache_write_5m_tokens,
                 cache_write_1h_tokens=cache_write_1h_tokens,
+                cache_write_30m_tokens=cache_write_30m_tokens,
+                cache_write_12h_tokens=cache_write_12h_tokens,
             )
         )
 
@@ -5325,6 +5350,8 @@ class AIBaseCompletions(AIBase):
                 reasoning_tokens=_total("reasoning_tokens"),
                 cache_write_5m_tokens=_total("cache_write_5m_tokens"),
                 cache_write_1h_tokens=_total("cache_write_1h_tokens"),
+                cache_write_30m_tokens=_total("cache_write_30m_tokens"),
+                cache_write_12h_tokens=_total("cache_write_12h_tokens"),
             )
         # Normal return with the fields every result envelope carries.
         return {
@@ -8302,6 +8329,8 @@ class AIBaseCompletions(AIBase):
                     provider_cached_input_tokens=observed_result.provider_cached_input_tokens,
                     provider_cache_write_5m_tokens=observed_result.provider_cache_write_5m_tokens,
                     provider_cache_write_1h_tokens=observed_result.provider_cache_write_1h_tokens,
+                    provider_cache_write_30m_tokens=observed_result.provider_cache_write_30m_tokens,
+                    provider_cache_write_12h_tokens=observed_result.provider_cache_write_12h_tokens,
                     provider_reasoning_tokens=observed_result.provider_reasoning_tokens,
                     provider_total_tokens=observed_result.provider_total_tokens,
                     dict_metadata={

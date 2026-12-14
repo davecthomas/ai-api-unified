@@ -555,6 +555,8 @@ class AiRouterCompletions(AIBaseCompletions):
         cached_input_tokens: int = 0,
         cache_write_5m_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
+        cache_write_30m_tokens: int = 0,
+        cache_write_12h_tokens: int = 0,
     ) -> float:
         # Normal return priced at the last route.
         return self._last_route_client.compute_completion_cost(
@@ -563,6 +565,8 @@ class AiRouterCompletions(AIBaseCompletions):
             cached_input_tokens=cached_input_tokens,
             cache_write_5m_tokens=cache_write_5m_tokens,
             cache_write_1h_tokens=cache_write_1h_tokens,
+            cache_write_30m_tokens=cache_write_30m_tokens,
+            cache_write_12h_tokens=cache_write_12h_tokens,
         )
 
     def count_tokens(

@@ -85,6 +85,11 @@ REGEX_GPT_VERSION: re.Pattern[str] = re.compile(r"^gpt-(\d+)(?:\.(\d+))?")
 INCLUDE_CODE_OUTPUTS: str = "code_interpreter_call.outputs"
 REGEX_DATA_URL: re.Pattern[str] = re.compile(r"^data:([^;,]+);base64,(.*)$", re.DOTALL)
 
+# Introduces a generated image that is replayed as content.
+STR_REPLAYED_IMAGE: str = "The image you generated in your last turn:"
+# The first version that appends `instructions` after the input.
+TUPLE_APPENDED_INSTRUCTIONS_VERSION: tuple[int, int] = (6, 2)
+
 STR_SHARED_LIMIT: str = (
     "Most built-in tool calls in the response. OpenAI takes one limit for "
     "every built-in tool in a call, so the lowest max_uses is the one sent."
@@ -92,6 +97,19 @@ STR_SHARED_LIMIT: str = (
 OPTION_SPEC_SHARED_MAX_USES: AIBuiltinToolOptionSpec = OPTION_SPEC_MAX_USES.model_copy(
     update={"description": STR_SHARED_LIMIT}
 )
+
+
+def appends_instructions(str_model: str) -> bool:
+    """
+    True for a model that reads the `instructions` field after the input, where
+    the prompt cache cannot reach it: GPT-6.2 and later.
+    """
+    match: re.Match[str] | None = REGEX_GPT_VERSION.match(str_model.strip().lower())
+    # Normal return comparing the model's version with the first such one.
+    return match is not None and (
+        (int(match.group(1)), int(match.group(2) or 0))
+        >= TUPLE_APPENDED_INSTRUCTIONS_VERSION
+    )
 
 
 class AIToolAdapterOpenAIResponses(AIToolAdapter):
@@ -465,6 +483,48 @@ class AIToolAdapterOpenAIResponses(AIToolAdapter):
         return None
 
     # ── Reading ──────────────────────────────────────────────────────────
+
+    @classmethod
+    def keep_unstored_images(cls, dict_request: dict[str, Any]) -> None:
+        """
+        Replays generated images as content when OpenAI is storing nothing.
+
+        OpenAI looks a replayed image_generation_call up by its id, so on a
+        request with `store` off it fails with a 404. The image goes back as
+        a user message holding the same bytes, which the model sees and can
+        edit. A call that made no image is left out. The request's `input` is
+        replaced, never the caller's list.
+
+        Args:
+            dict_request: The request, after provider_options merged.
+        """
+        list_items: Any = dict_request.get("input")
+        if dict_request.get("store") is not False or not isinstance(list_items, list):
+            # Early return: the ids still resolve, or the input is plain text.
+            return
+        list_kept: list[Any] = []
+        # Loop over the input items to swap each generated image.
+        for item in list_items:
+            if item_field(item, "type") != "image_generation_call":
+                list_kept.append(item)
+                continue
+            str_result: str = str(item_field(item, "result") or "")
+            if not str_result:
+                continue
+            str_format: str = str(item_field(item, "output_format") or "png")
+            list_kept.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": STR_REPLAYED_IMAGE},
+                        {
+                            "type": "input_image",
+                            "image_url": f"data:image/{str_format};base64,{str_result}",
+                        },
+                    ],
+                }
+            )
+        dict_request["input"] = list_kept
 
     @classmethod
     def _answered_shell_ids(cls, list_items: list[Any]) -> set[str]:
