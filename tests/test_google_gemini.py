@@ -428,7 +428,7 @@ class TestGoogleGeminiModules:
                     # Raised rather than silently swapping in a live model,
                     # and the error names the replacement.
                     with pytest.raises(
-                        AiProviderConfigurationError, match="gemini-2.5-flash"
+                        AiProviderConfigurationError, match="gemini-3.6-flash"
                     ):
                         GoogleGeminiCompletions(model="gemini-2.0-flash")
 

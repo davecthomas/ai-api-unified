@@ -315,7 +315,8 @@ class TestRegistry:
         flash = get_model_pricing("google", "gemini-3.5-flash")
         assert flash is not None
         assert flash.token_rates.input_per_1m == Decimal("1.50")
-        assert flash.token_rates.output_per_1m == Decimal("9.00")
+        # Gemini 3.6 Flash answers it, at 3.6 Flash rates.
+        assert flash.token_rates.output_per_1m == Decimal("7.50")
 
         # The pro preview carries a >200K pricing tier like gemini-2.5-pro.
         pro = get_model_pricing("google", "gemini-3.1-pro-preview")
@@ -436,4 +437,4 @@ class TestClientCostApi:
         assert info is not None
         # Retired 2026-08: delisted by models.list and 404 on generateContent.
         assert info.status is ModelLifecycleStatus.RETIRED
-        assert info.recommended_replacement == "gemini-2.5-flash"
+        assert info.recommended_replacement == "gemini-3.6-flash"

@@ -12,6 +12,7 @@ the engine applies the nearest level it supports and records both.
 
 from __future__ import annotations
 
+import functools
 import logging
 from contextvars import ContextVar
 from enum import Enum
@@ -543,8 +544,8 @@ def claude_thinking_request_fields(
 #
 # reasoning_effort values from the OpenAI reasoning guide (cached 2026-10):
 # none, minimal, low, medium, high, xhigh, max; the set each model accepts
-# is model-dependent. `none` is accepted on GPT-5.1 and later except
-# GPT-6 Astra and GPT-6.1 Sol; `minimal` is the GPT-5 family's floor; the
+# is model-dependent. `none` is accepted on GPT-5.1 and later except GPT-6
+# Astra, GPT-6.1 Sol, and the GPT-6.2 and 6.3 models; `minimal` is the GPT-5 family's floor; the
 # o-series takes low|medium|high.
 DICT_OPENAI_EFFORT: dict[AIThinkingLevel, str] = {
     AIThinkingLevel.OFF: "none",
@@ -554,7 +555,12 @@ DICT_OPENAI_EFFORT: dict[AIThinkingLevel, str] = {
     AIThinkingLevel.HIGH: "high",
     AIThinkingLevel.MAX: "xhigh",
 }
-TUPLE_OPENAI_NO_NONE_PREFIXES: tuple[str, ...] = ("gpt-6-astra", "gpt-6.1-sol")
+TUPLE_OPENAI_NO_NONE_PREFIXES: tuple[str, ...] = (
+    "gpt-6-astra",
+    "gpt-6.1-sol",
+    "gpt-6.2",
+    "gpt-6.3",
+)
 # The GPT-5 launch family (gpt-5, -mini, -nano, -pro, -codex, dated snapshots):
 # ids that are exactly gpt-5 or start with gpt-5- (gpt-5.1 and later are gpt-5.).
 TUPLE_OPENAI_GPT5_BASE_PREFIXES: tuple[str, ...] = ("gpt-5-",)
@@ -601,10 +607,11 @@ def openai_thinking_capabilities(model_name: str) -> AIThinkingCapabilities | No
 # --- Gemini ---
 #
 # Gemini 3.x and 4 take `thinking_config.thinking_level` (minimal|low|medium|
-# high on 3 Flash through 3.7 Flash; 3 Pro accepts low|high; 3.8 Flash and
-# Gemini 4 reject minimal and start at low) and cannot turn thinking off.
-# Gemini 4 Hydrogen also documents xhigh, which google-genai 2.10's
-# ThinkingLevel enum cannot send, so MAX is not offered. Gemini 2.5 takes `thinking_config.thinking_budget`; Flash and Flash
+# high on 3 Flash through 3.6 Flash; 3 Pro accepts low|high; 3.8 Flash, 3.7
+# Flash (which 3.8 answers), and Gemini 4 reject minimal and start at low) and
+# cannot turn thinking off. Gemini 4 Neon and Hydrogen also take xhigh, which
+# is MAX; older google-genai releases cannot send it, so MAX is offered only
+# when the installed one can. Gemini 2.5 takes `thinking_config.thinking_budget`; Flash and Flash
 # Lite accept 0 (off), Pro's floor is 128. Gemini 2.0 and 1.5 have no
 # thinking control.
 DICT_GEMINI_LEVEL: dict[AIThinkingLevel, str] = {
@@ -613,8 +620,15 @@ DICT_GEMINI_LEVEL: dict[AIThinkingLevel, str] = {
     AIThinkingLevel.MEDIUM: "MEDIUM",
     AIThinkingLevel.HIGH: "HIGH",
 }
+# The level above HIGH, on the models that take it.
+STR_GEMINI_MAX_LEVEL: str = "XHIGH"
+TUPLE_GEMINI_XHIGH_PREFIXES: tuple[str, ...] = ("gemini-4-neon", "gemini-4-hydrogen")
 # Models whose lowest thinking_level is low (minimal returns an error).
-TUPLE_GEMINI_NO_MINIMAL_PREFIXES: tuple[str, ...] = ("gemini-4", "gemini-3.8")
+TUPLE_GEMINI_NO_MINIMAL_PREFIXES: tuple[str, ...] = (
+    "gemini-4",
+    "gemini-3.8",
+    "gemini-3.7",
+)
 # Models that take thinking_level rather than thinking_budget.
 TUPLE_GEMINI_LEVEL_PREFIXES: tuple[str, ...] = ("gemini-3", "gemini-4")
 DICT_GEMINI_25_BUDGET: dict[AIThinkingLevel, int] = {
@@ -627,12 +641,38 @@ DICT_GEMINI_25_BUDGET: dict[AIThinkingLevel, int] = {
 INT_GEMINI_25_PRO_MAX_BUDGET: int = 32_768
 
 
+@functools.cache
+def gemini_sdk_sends_xhigh() -> bool:
+    """True when the installed google-genai knows the xhigh thinking level."""
+    try:
+        from google.genai.types import ThinkingLevel
+    except ImportError:
+        # Early return: without the SDK there is no Gemini engine either.
+        return False
+    # Normal return with whether the enum has the level.
+    return STR_GEMINI_MAX_LEVEL in ThinkingLevel.__members__
+
+
 def gemini_thinking_capabilities(model_name: str) -> AIThinkingCapabilities | None:
     """The standard levels a Gemini model honors, or None without a control."""
     str_name: str = model_name.strip().lower()
     if str_name.startswith(TUPLE_GEMINI_LEVEL_PREFIXES):
         if str_name.startswith(TUPLE_GEMINI_NO_MINIMAL_PREFIXES):
-            # Early return: 3.8 Flash and Gemini 4 start at low.
+            if (
+                str_name.startswith(TUPLE_GEMINI_XHIGH_PREFIXES)
+                and gemini_sdk_sends_xhigh()
+            ):
+                # Early return: Neon and Hydrogen go one level higher.
+                return AIThinkingCapabilities(
+                    levels=[
+                        AIThinkingLevel.LOW,
+                        AIThinkingLevel.MEDIUM,
+                        AIThinkingLevel.HIGH,
+                        AIThinkingLevel.MAX,
+                    ],
+                    notes="thinking_config.thinking_level LOW|MEDIUM|HIGH|XHIGH",
+                )
+            # Early return: 3.7 and 3.8 Flash and Gemini 4 start at low.
             return AIThinkingCapabilities(
                 levels=[
                     AIThinkingLevel.LOW,
@@ -647,7 +687,7 @@ def gemini_thinking_capabilities(model_name: str) -> AIThinkingCapabilities | No
                 levels=[AIThinkingLevel.LOW, AIThinkingLevel.HIGH],
                 notes="thinking_config.thinking_level LOW|HIGH",
             )
-        # Early return: 3 Flash through 3.7 Flash.
+        # Early return: 3 Flash through 3.6 Flash.
         return AIThinkingCapabilities(
             levels=list(DICT_GEMINI_LEVEL),
             notes="thinking_config.thinking_level MINIMAL|LOW|MEDIUM|HIGH",
@@ -669,6 +709,9 @@ def gemini_thinking_config(model_name: str, level: AIThinkingLevel) -> dict[str,
     """The `thinking_config` dict that applies one honored level on a Gemini model."""
     str_name: str = model_name.strip().lower()
     if str_name.startswith(TUPLE_GEMINI_LEVEL_PREFIXES):
+        if level is AIThinkingLevel.MAX:
+            # Early return with the level only Neon and Hydrogen offer.
+            return {"thinking_level": STR_GEMINI_MAX_LEVEL}
         # Normal return with the level name.
         return {"thinking_level": DICT_GEMINI_LEVEL[level]}
     int_budget: int = DICT_GEMINI_25_BUDGET[level]

@@ -47,9 +47,15 @@ class AITokenRates(BaseModel):
     Cache writes are billed at a premium over base input and are priced per
     cache lifetime, so the two supported TTLs carry separate rates. A rate of
     zero records that the provider charges nothing to populate a cache (OpenAI
-    writes are free; Google's explicit caching bills storage per hour rather
+    before GPT-5.6; Google's explicit caching bills storage per hour rather
     than a per-token write). None is reserved for a write that is charged but
     not yet rated, which bills at the base input rate.
+
+    The 5-minute and 1-hour rates are Anthropic's and Bedrock's lifetimes; the
+    30-minute and 12-hour rates are OpenAI's, from GPT-5.6 on.
+
+    reasoning_per_1m is set only where thinking has a price of its own; None
+    means it bills at the output rate, as on every text model.
     """
 
     input_per_1m: Decimal
@@ -57,12 +63,18 @@ class AITokenRates(BaseModel):
     cached_input_per_1m: Decimal | None = None
     cache_write_5m_per_1m: Decimal | None = None
     cache_write_1h_per_1m: Decimal | None = None
+    cache_write_30m_per_1m: Decimal | None = None
+    cache_write_12h_per_1m: Decimal | None = None
+    reasoning_per_1m: Decimal | None = None
 
 
 class AIPricingTier(BaseModel):
     """A conditional rate (context-length, quality, or resolution tier)."""
 
     label: str  # e.g. "context>200k", "quality:high", "1080p"
+    # The whole request bills at token_rates when its prompt is longer than
+    # this. None on a tier that does not depend on the prompt's length.
+    above_input_tokens: int | None = None
     token_rates: AITokenRates | None = None
     per_unit_usd: Decimal | None = None
 
@@ -88,6 +100,26 @@ class AIModelPricing(BaseModel):
     tiers: list[AIPricingTier] | None = None
     notes: str | None = None
 
+    def token_rates_for(self, int_prompt_tokens: int) -> AITokenRates | None:
+        """
+        The rates one request bills at, given the length of its whole prompt:
+        cache reads and writes included.
+        """
+        rates: AITokenRates | None = self.token_rates
+        int_highest: int = -1
+        # Loop over the tiers to find the highest one the prompt passes.
+        for tier in self.tiers or []:
+            int_above: int | None = tier.above_input_tokens
+            if (
+                int_above is not None
+                and tier.token_rates is not None
+                and int_highest < int_above < int_prompt_tokens
+            ):
+                int_highest = int_above
+                rates = tier.token_rates
+        # Normal return with the base rates or the tier's.
+        return rates
+
     def compute_token_cost(
         self,
         *,
@@ -96,17 +128,26 @@ class AIModelPricing(BaseModel):
         cached_input_tokens: int = 0,
         cache_write_5m_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
+        cache_write_30m_tokens: int = 0,
+        cache_write_12h_tokens: int = 0,
+        reasoning_tokens: int = 0,
     ) -> Decimal:
         """
-        Return the USD cost for measured token usage using the split rates.
+        Return the USD cost of one request's token usage, at the split rates.
+
+        Pass one request at a time: some models charge more for the whole
+        request when its prompt is long, and the counts here decide that. The
+        sum of several requests could pass a limit none of them did.
 
         Cached input tokens are billed at the cached rate and are treated as a
         subset of input_tokens (so pass the non-cached remainder as
         input_tokens). Falls back to the input rate when no cached rate exists.
 
-        Cache-write tokens are billed at a premium over base input and are
-        reported separately by the provider, so they are NOT a subset of
-        input_tokens: pass them in addition. Each TTL bills at its own rate;
+        Cache-write tokens are billed at a premium over base input. Every
+        count here is billed once: pass writes in addition to input_tokens,
+        and leave them out of it. Anthropic and Bedrock report input that way;
+        OpenAI's input count includes its 30-minute and 12-hour writes, so
+        subtract those first. Each TTL bills at its own rate;
         a zero rate means writes are free on that provider, while an absent
         rate means the write is charged but unrated and falls back to the
         base input rate.
@@ -117,6 +158,10 @@ class AIModelPricing(BaseModel):
             cached_input_tokens: Input tokens billed at the cached-input rate.
             cache_write_5m_tokens: Tokens written to a 5-minute-TTL cache.
             cache_write_1h_tokens: Tokens written to a 1-hour-TTL cache.
+            cache_write_30m_tokens: Tokens written to a 30-minute-TTL cache.
+            cache_write_12h_tokens: Tokens written to a 12-hour-TTL cache.
+            reasoning_tokens: The thinking share of output_tokens. It matters
+                only where the model prices thinking apart from output.
 
         Returns:
             USD cost as a Decimal.
@@ -124,15 +169,28 @@ class AIModelPricing(BaseModel):
         Raises:
             ValueError: When this pricing has no token_rates (wrong modality).
         """
-        if self.token_rates is None:
+        rates: AITokenRates | None = self.token_rates_for(
+            input_tokens
+            + cached_input_tokens
+            + cache_write_5m_tokens
+            + cache_write_1h_tokens
+            + cache_write_30m_tokens
+            + cache_write_12h_tokens
+        )
+        if rates is None:
             raise ValueError(
                 "compute_token_cost requires token_rates; this pricing uses "
                 f"unit={self.unit.value}."
             )
-        rates: AITokenRates = self.token_rates
         cost: Decimal = (
             Decimal(input_tokens) * rates.input_per_1m / TOKENS_PER_RATE_UNIT
         )
+        if rates.reasoning_per_1m is not None:
+            int_reasoning: int = min(reasoning_tokens, output_tokens)
+            output_tokens -= int_reasoning
+            cost += (
+                Decimal(int_reasoning) * rates.reasoning_per_1m / TOKENS_PER_RATE_UNIT
+            )
         if output_tokens and rates.output_per_1m is not None:
             cost += Decimal(output_tokens) * rates.output_per_1m / TOKENS_PER_RATE_UNIT
         if cached_input_tokens:
@@ -149,6 +207,8 @@ class AIModelPricing(BaseModel):
         for int_write_tokens, decimal_write_rate in (
             (cache_write_5m_tokens, rates.cache_write_5m_per_1m),
             (cache_write_1h_tokens, rates.cache_write_1h_per_1m),
+            (cache_write_30m_tokens, rates.cache_write_30m_per_1m),
+            (cache_write_12h_tokens, rates.cache_write_12h_per_1m),
         ):
             if not int_write_tokens:
                 continue

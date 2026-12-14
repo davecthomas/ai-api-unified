@@ -162,6 +162,25 @@ class AiApiCallContextModel:
 
 
 @dataclass(frozen=True)
+class AiApiProviderRequestUsage:
+    """
+    The tokens of one provider request, when a call made several.
+
+    Attributes:
+        provider_prompt_tokens: Prompt tokens, cached and written ones included.
+        provider_completion_tokens: Output tokens.
+        provider_cached_input_tokens: Prompt tokens read from a cache.
+        provider_cache_write_30m_tokens: Prompt tokens OpenAI wrote to a
+            30-minute cache.
+    """
+
+    provider_prompt_tokens: int | None = None
+    provider_completion_tokens: int | None = None
+    provider_cached_input_tokens: int | None = None
+    provider_cache_write_30m_tokens: int | None = None
+
+
+@dataclass(frozen=True)
 class AiApiCallResultSummaryModel:
     """
     Lightweight output metadata summary emitted by observability lifecycle middleware.
@@ -185,6 +204,12 @@ class AiApiCallResultSummaryModel:
         provider_cache_write_1h_tokens: Optional provider-reported count of tokens
             written to a 1-hour-TTL prompt cache, billed at a higher premium than
             the 5-minute tier. Also not a subset of provider_prompt_tokens.
+        provider_cache_write_30m_tokens: Optional count of tokens OpenAI wrote to
+            a 30-minute-TTL prompt cache, billed at a premium over base input
+            from GPT-5.6 on. A subset of provider_prompt_tokens.
+        provider_cache_write_12h_tokens: Optional count of tokens OpenAI wrote to
+            a 12-hour-TTL prompt cache, at a higher premium. Also a subset of
+            provider_prompt_tokens.
         provider_total_tokens: Optional provider-reported total token count. This
             is the provider's own total (prompt + completion) and excludes
             cache-write tokens, which the provider counts separately. Cost
@@ -199,6 +224,9 @@ class AiApiCallResultSummaryModel:
             the request line item use it in place of registry pricing.
         provider_reported_cost_source: Who reported that cost; it becomes the
             pricing_source on the cost event and the line item.
+        provider_request_usages: Each request's own tokens, when the call made
+            more than one and the counts above are their sum. Each is priced
+            alone, since a long prompt raises the rate of its own request only.
     """
 
     provider_elapsed_ms: float
@@ -223,6 +251,9 @@ class AiApiCallResultSummaryModel:
     provider_reasoning_tokens: int | None = None
     provider_reported_usd_cost: Decimal | None = None
     provider_reported_cost_source: str | None = None
+    provider_cache_write_30m_tokens: int | None = None
+    provider_cache_write_12h_tokens: int | None = None
+    provider_request_usages: tuple[AiApiProviderRequestUsage, ...] = ()
 
     def __post_init__(self) -> None:
         """
@@ -240,6 +271,18 @@ class AiApiCallResultSummaryModel:
         object.__setattr__(self, "dict_metadata", frozen_metadata)
         # Normal return after replacing metadata with an immutable mapping copy.
         return None
+
+    @property
+    def tokens_estimated(self) -> bool:
+        """
+        True when the library counted either side itself, so a cost computed
+        from the counts is an estimate.
+        """
+        # Normal return with whether either source label says so.
+        return TOKEN_COUNT_SOURCE_ESTIMATED in (
+            self.input_token_count_source,
+            self.output_token_count_source,
+        )
 
 
 def _normalize_observability_identifier(value: str | None) -> str | None:
@@ -693,6 +736,9 @@ def execute_observed_streaming_call(
     callable_build_call_context: Callable[[], AiApiCallContextModel],
     callable_open_stream: Callable[[], Iterator[str]],
     callable_build_result_summary: Callable[[float], AiApiCallResultSummaryModel],
+    callable_estimate_usage: (
+        Callable[[AiApiCallResultSummaryModel], AiApiCallResultSummaryModel] | None
+    ) = None,
 ) -> Iterator[str]:
     """
     Wraps one streaming provider call with shared observability lifecycle emission.
@@ -710,6 +756,9 @@ def execute_observed_streaming_call(
             returns an iterator of caller-facing chunks.
         callable_build_result_summary: Callable that summarizes accumulated provider output
             using elapsed milliseconds; caller-owned accumulators supply the output state.
+        callable_estimate_usage: Fills the token counts the provider had not
+            reported yet, when the caller stops reading early. Never used for
+            a stream that finished or failed.
 
     Yields:
         Caller-facing stream chunks unchanged from `callable_open_stream`.
@@ -764,6 +813,8 @@ def execute_observed_streaming_call(
             call_result_summary: AiApiCallResultSummaryModel = (
                 callable_build_result_summary(provider_elapsed_ms)
             )
+            if bool_interrupted and callable_estimate_usage is not None:
+                call_result_summary = callable_estimate_usage(call_result_summary)
         except Exception as exception:
             _LOGGER.warning(
                 OBSERVABILITY_CONTEXT_HOOK_FAILURE_LOG_MESSAGE,

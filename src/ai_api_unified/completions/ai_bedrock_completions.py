@@ -86,6 +86,7 @@ from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
 )
+from ..middleware.stream_usage_estimate import request_char_count
 from ..pricing.pricing_registry import (
     PROVIDER_BEDROCK,
     enforce_model_lifecycle,
@@ -180,6 +181,8 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         "qwen.qwen3-next",
         "qwen.qwen3-32b",
         "qwen.qwen3-235b",
+        "zai.glm-5.3",
+        "zai.glm-5.4",
         "amazon.ergo",
     )
     # Models that reject a forced toolChoice; they run tool use on auto only.
@@ -388,6 +391,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         "qwen.qwen3-235b-a22b-2507-v1:0": 256_000,
         "qwen.qwen3-coder-next": 256_000,
         "qwen.qwen3-32b-v1:0": 32_000,
+        "us.zai.glm-5.4": 1_000_000,
+        "global.zai.glm-5.4": 1_000_000,
+        "us.zai.glm-5.3": 1_000_000,
+        "global.zai.glm-5.3": 1_000_000,
         "zai.glm-5": 200_000,
         "zai.glm-4.7": 203_000,
         "zai.glm-4.7-flash": 203_000,
@@ -408,8 +415,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
 
     @property
     def list_model_names(self) -> list[str]:
-        # Verified against the Bedrock model cards on 2026-09-25; Amazon Ergo
-        # on 2026-12-09.
+        # Verified against the Bedrock model cards on 2026-12-14.
         return [
             "us.amazon.ergo-1.0",
             "global.amazon.ergo-1.0",
@@ -427,11 +433,16 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             # Open-weight models hosted by AWS (text only). Qwen3 235B is
             # served in us-east-2 and us-west-2, not us-east-1.
             "deepseek.v3.2",
-            "us.deepseek.r1-v1:0",
+            "us.deepseek.r1-v1:0",  # shuts down 2027-03-30
             "qwen.qwen3-next-80b-a3b",
             "qwen.qwen3-235b-a22b-2507-v1:0",
             "qwen.qwen3-coder-next",
             "qwen.qwen3-32b-v1:0",
+            # AWS limits GLM 5.3 and 5.4 to eligible accounts.
+            "us.zai.glm-5.4",
+            "global.zai.glm-5.4",
+            "us.zai.glm-5.3",
+            "global.zai.glm-5.3",
             "zai.glm-5",
             "zai.glm-4.7",
             "zai.glm-4.7-flash",
@@ -2496,6 +2507,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 tools=tools,
                 tool_choice=tool_choice,
                 max_response_tokens=max_response_tokens,
+            ),
+            callable_request_chars=lambda: request_char_count(
+                system_prompt, messages, tools
             ),
         )
 

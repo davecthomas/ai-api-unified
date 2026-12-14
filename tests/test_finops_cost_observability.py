@@ -98,7 +98,7 @@ class TestCostEmission:
         assert fields["currency"] == "USD"
         assert fields["pricing_confidence"] == "high"
         assert fields["pricing_source"].startswith("https://")
-        assert fields["pricing_effective_date"] == "2026-07-07"
+        assert fields["pricing_effective_date"] == "2026-12-14"
 
     def test_cached_input_tokens_priced_at_cached_rate(self, cost_capture) -> None:
         mw = LoggerBackedObservabilityMiddleware(
@@ -129,6 +129,27 @@ class TestCostEmission:
         assert fields["usd_cost"] == "0.0400"
         assert fields["cache_write_5m_tokens"] == 2000
         assert fields["cache_write_1h_tokens"] == 1000
+
+    def test_openai_cache_writes_are_a_prompt_subset(self, cost_capture) -> None:
+        """OpenAI counts a written token in the prompt; it is billed once."""
+        mw = LoggerBackedObservabilityMiddleware(
+            ObservabilitySettingsModel(emit_cost=True)
+        )
+        mw.after_call(
+            _context(model_name="gpt-6.2-sol"),
+            AiApiCallResultSummaryModel(
+                provider_elapsed_ms=10.0,
+                provider_prompt_tokens=10_000,
+                provider_completion_tokens=0,
+                provider_cache_write_30m_tokens=6_000,
+                provider_cache_write_12h_tokens=1_000,
+            ),
+        )
+        fields = _cost_fields(cost_capture)
+        # 3000*2.00/1M + 6000*2.50/1M + 1000*5.00/1M
+        assert Decimal(fields["usd_cost"]) == Decimal("0.026")
+        assert fields["cache_write_30m_tokens"] == 6_000
+        assert fields["cache_write_12h_tokens"] == 1_000
 
     def test_cache_writes_are_additive_not_a_prompt_subset(self, cost_capture) -> None:
         """A cache write adds cost rather than re-slicing the prompt count."""

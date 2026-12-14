@@ -140,6 +140,7 @@ class ChatTurnRebuilder(TurnStreamRebuilder):
         arguments: Any = dict_function.get("arguments")
         if isinstance(arguments, str):
             dict_call["function"]["arguments"] += arguments
+            self.count_received(arguments)
 
     def incomplete_tool_calls(self) -> list[tuple[str, str]]:
         # Normal return with the calls that were not written to the end.
@@ -198,6 +199,15 @@ class ResponsesTurnRebuilder(TurnStreamRebuilder):
         "response.reasoning_summary_text.delta",
         "response.reasoning_text.delta",
     )
+    # How the events end that carry what the model writes besides its answer:
+    # tool call arguments, tool input, code, a patch, a refusal.
+    TUPLE_UNSENT_DELTA_ENDINGS: tuple[str, ...] = (
+        "arguments.delta",
+        "input.delta",
+        "code.delta",
+        "diff.delta",
+        "refusal.delta",
+    )
     TUPLE_FINAL_EVENTS: tuple[str, ...] = ("response.completed", "response.incomplete")
     EVENT_FAILED: str = "response.failed"
     EVENT_ERROR: str = "error"
@@ -237,6 +247,9 @@ class ResponsesTurnRebuilder(TurnStreamRebuilder):
                     getattr(event, "content_index", None),
                 ),
             )
+        elif str_type.endswith(self.TUPLE_UNSENT_DELTA_ENDINGS):
+            # The last event carries these whole; they are only counted here.
+            self.count_received(getattr(event, "delta", None))
         elif str_type in self.TUPLE_FINAL_EVENTS:
             self.final_response = event.response
             self.stop_reason = str(

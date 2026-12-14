@@ -92,6 +92,8 @@ SET_STR_PROVIDER_USAGE_EVENT_KEYS: set[str] = {
     "provider_cached_input_tokens",
     "provider_cache_write_5m_tokens",
     "provider_cache_write_1h_tokens",
+    "provider_cache_write_30m_tokens",
+    "provider_cache_write_12h_tokens",
     "provider_reasoning_tokens",
     "provider_total_tokens",
 }
@@ -558,6 +560,12 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
             "cached_input_tokens": int_cached_input_tokens,
             "cache_write_5m_tokens": int_cache_write_5m_tokens,
             "cache_write_1h_tokens": int_cache_write_1h_tokens,
+            "cache_write_30m_tokens": (
+                call_result_summary.provider_cache_write_30m_tokens
+            ),
+            "cache_write_12h_tokens": (
+                call_result_summary.provider_cache_write_12h_tokens
+            ),
             "usd_cost": str(usd_cost),
             "currency": pricing.currency if pricing is not None else "USD",
             "pricing_effective_date": (
@@ -574,6 +582,10 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
                 exception.__class__.__name__ if exception is not None else None
             ),
         }
+        if reported is None and call_result_summary.tokens_estimated:
+            # Only where the library counted some tokens itself, so other
+            # events keep their shape.
+            dict_cost_fields["estimated"] = True
         if dict_builtin_uses:
             # Only on a call that ran a built-in tool, so other events keep
             # their shape. The fee is already inside usd_cost.
@@ -1025,6 +1037,14 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
         if call_result_summary.provider_cache_write_1h_tokens is not None:
             dict_event_fields["provider_cache_write_1h_tokens"] = (
                 call_result_summary.provider_cache_write_1h_tokens
+            )
+        if call_result_summary.provider_cache_write_30m_tokens is not None:
+            dict_event_fields["provider_cache_write_30m_tokens"] = (
+                call_result_summary.provider_cache_write_30m_tokens
+            )
+        if call_result_summary.provider_cache_write_12h_tokens is not None:
+            dict_event_fields["provider_cache_write_12h_tokens"] = (
+                call_result_summary.provider_cache_write_12h_tokens
             )
         if call_result_summary.provider_total_tokens is not None:
             dict_event_fields["provider_total_tokens"] = (

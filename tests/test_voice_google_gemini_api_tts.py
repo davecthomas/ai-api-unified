@@ -208,7 +208,7 @@ def test_a_retiring_model_selected_after_construction_is_checked_at_synthesis(
     [
         ("gemini-2.5-pro-tts", "2027-06-15"),
         ("gemini-2.5-flash-tts", "2027-06-15"),
-        ("gemini-3.1-flash-tts-preview", "2027-02-28"),
+        ("gemini-3.1-flash-tts-preview", "2026-12-18"),
     ],
 )
 def test_the_registry_records_googles_retirement_dates(

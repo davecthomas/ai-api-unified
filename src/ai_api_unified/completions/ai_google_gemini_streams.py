@@ -212,7 +212,6 @@ class GeminiStreamInterrupter(StreamInterrupter):
         # The newest response the stream opened; a resumed stream has more
         # than one.
         self.response: Any = None
-        self.bool_interrupted: bool = False
 
     def _extra_info(self, str_name: str) -> Any:
         """Reads from the open response's connection, when there is one."""
@@ -241,10 +240,6 @@ class GeminiStreamInterrupter(StreamInterrupter):
             if self.bool_interrupted:
                 raise GeminiStreamCancelled("The caller stopped reading this stream.")
             self.response = response
-
-    def _wake(self) -> None:
-        self.bool_interrupted = True
-        super()._wake()
 
     def close_response(self) -> None:
         """Releases the connection the stream still holds."""

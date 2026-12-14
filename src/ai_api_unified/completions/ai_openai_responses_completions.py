@@ -23,9 +23,12 @@ from typing import Any, ClassVar, Type
 from pydantic import ValidationError
 
 from .ai_conversation_stream import stream_conversation_turn
-from .ai_openai_responses_tools import AIToolAdapterOpenAIResponses
+from .ai_openai_responses_tools import (
+    AIToolAdapterOpenAIResponses,
+    appends_instructions,
+)
 from .ai_openai_streams import ResponsesTurnRebuilder
-from .ai_tool_adapter import AIToolRequest
+from .ai_tool_adapter import AIToolRequest, item_field
 from ..builtin_tools import (
     AIBuiltinToolReport,
     builtin_tools_for_call,
@@ -53,6 +56,7 @@ from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
 )
+from ..middleware.stream_usage_estimate import request_char_count
 from .ai_openai_completions import AiOpenAICompletions, apply_openai_temperature
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -121,6 +125,64 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             cached_tokens,
         )
 
+    @staticmethod
+    def _responses_cache_writes(response: Any) -> dict[str, int | None]:
+        """
+        Returns the input tokens one response wrote to the prompt cache, by
+        cache lifetime, as observed-result fields.
+
+        Models from GPT-5.6 on bill these above the input rate: 1.25 times it
+        for a 30-minute entry, 2.5 times for a 12-hour one. They are a subset
+        of `usage.input_tokens`. Both are None when nothing was reported.
+        """
+        details: Any = getattr(
+            getattr(response, "usage", None), "input_tokens_details", None
+        )
+        by_lifetime: Any = getattr(details, "cache_write_tokens_details", None)
+        value_30m: Any = item_field(by_lifetime, "ttl_30m_tokens")
+        value_12h: Any = item_field(by_lifetime, "ttl_12h_tokens")
+        if not isinstance(value_30m, int) and not isinstance(value_12h, int):
+            # No breakdown: the default lifetime is 30 minutes.
+            value_30m = getattr(details, "cache_write_tokens", None)
+        # Normal return with the count written at each lifetime.
+        return {
+            "provider_cache_write_30m_tokens": (
+                value_30m if isinstance(value_30m, int) else None
+            ),
+            "provider_cache_write_12h_tokens": (
+                value_12h if isinstance(value_12h, int) else None
+            ),
+        }
+
+    def _prompt_request_kwargs(
+        self, system_prompt: str, value_input: str | list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """
+        Places the system prompt where the model can cache it.
+
+        From GPT-6.2 on, OpenAI appends the `instructions` field after the
+        input, so it is never read from the prompt cache. Those models get the
+        system prompt as a developer message at the start of the input, which
+        OpenAI recommends in its place.
+
+        Args:
+            system_prompt: The call's system prompt.
+            value_input: The prompt text or the conversation's input items.
+
+        Returns:
+            The request's `input`, and its `instructions` on earlier models.
+        """
+        if not system_prompt or not appends_instructions(self.completions_model):
+            # Early return: the model puts `instructions` ahead of the input.
+            return {"instructions": system_prompt, "input": value_input}
+        list_items: list[dict[str, Any]] = (
+            [{"role": "user", "content": value_input}]
+            if isinstance(value_input, str)
+            else list(value_input)
+        )
+        # Normal return with the system prompt as the first input item.
+        return {"input": [{"role": "developer", "content": system_prompt}, *list_items]}
+
     def send_prompt(
         self,
         prompt: str,
@@ -176,8 +238,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             try:
                 response = call_client.responses.create(
                     model=self.completions_model,
-                    input=prompt,
-                    instructions=system_prompt,
+                    **self._prompt_request_kwargs(system_prompt, prompt),
+                    **self._storage_request_kwargs(),
                     **dict_token_kwargs,
                     **self._build_prompt_cache_kwargs(
                         self._resolve_prompt_cache_hint(other_params)
@@ -199,6 +261,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 provider_prompt_tokens=prompt_tokens,
                 provider_completion_tokens=completion_tokens,
                 provider_cached_input_tokens=cached_tokens,
+                **self._responses_cache_writes(response),
                 provider_total_tokens=total_tokens,
             )
 
@@ -276,8 +339,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         ):
             response = self.client.responses.create(
                 model=self.completions_model,
-                input=prompt,
-                instructions=system_prompt,
+                **self._prompt_request_kwargs(system_prompt, prompt),
+                **self._storage_request_kwargs(),
                 max_output_tokens=max_response_tokens,
                 text=text_format,
                 **self._build_prompt_cache_kwargs(
@@ -310,6 +373,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 provider_prompt_tokens=prompt_tokens,
                 provider_completion_tokens=completion_tokens,
                 provider_cached_input_tokens=cached_tokens,
+                **self._responses_cache_writes(response),
                 provider_total_tokens=total_tokens,
             )
 
@@ -374,8 +438,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         def _open_stream() -> Iterator[str]:
             stream = self.client.responses.create(
                 model=self.completions_model,
-                input=prompt,
-                instructions=system_prompt,
+                **self._prompt_request_kwargs(system_prompt, prompt),
+                **self._storage_request_kwargs(),
                 stream=True,
                 **self._build_prompt_cache_kwargs(
                     self._resolve_prompt_cache_hint(other_params)
@@ -417,6 +481,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                     provider_prompt_tokens=prompt_tokens,
                     provider_completion_tokens=completion_tokens,
                     provider_cached_input_tokens=cached_tokens,
+                    **self._responses_cache_writes(final_response),
                     provider_total_tokens=total_tokens,
                 )
             )
@@ -494,11 +559,14 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         Builds the provider-neutral usage model from one Responses result.
         """
         tuple_usage = self._extract_responses_usage(response)
+        dict_writes: dict[str, int | None] = self._responses_cache_writes(response)
         # Normal return with the provider-neutral token usage model.
         return AITokenUsage(
             input_tokens=tuple_usage[0],
             output_tokens=tuple_usage[1],
             cached_input_tokens=tuple_usage[3],
+            cache_write_30m_tokens=dict_writes["provider_cache_write_30m_tokens"],
+            cache_write_12h_tokens=dict_writes["provider_cache_write_12h_tokens"],
             total_tokens=tuple_usage[2],
         )
 
@@ -618,6 +686,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             provider_completion_tokens=turn_result.usage.output_tokens,
             provider_reasoning_tokens=turn_result.usage.reasoning_tokens,
             provider_cached_input_tokens=turn_result.usage.cached_input_tokens,
+            provider_cache_write_30m_tokens=turn_result.usage.cache_write_30m_tokens,
+            provider_cache_write_12h_tokens=turn_result.usage.cache_write_12h_tokens,
             provider_total_tokens=turn_result.usage.total_tokens,
             dict_metadata={
                 "tool_call_count": len(turn_result.tool_calls),
@@ -661,8 +731,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         """
         dict_request_kwargs: dict[str, Any] = {
             "model": self.completions_model,
-            "instructions": system_prompt,
-            "input": messages,
+            **self._prompt_request_kwargs(system_prompt, messages),
+            **self._storage_request_kwargs(),
             **self._build_prompt_cache_kwargs(prompt_cache),
         }
         if max_response_tokens is not None:
@@ -701,6 +771,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             )
         self._apply_reasoning_summary(dict_request_kwargs)
         apply_openai_temperature(self, dict_request_kwargs)
+        AIToolAdapterOpenAIResponses.keep_unstored_images(dict_request_kwargs)
         # Normal return with the Responses-shaped conversation request.
         return dict_request_kwargs
 
@@ -883,6 +954,9 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 tool_choice=tool_choice,
                 max_response_tokens=max_response_tokens,
             ),
+            callable_request_chars=lambda: request_char_count(
+                system_prompt, messages, tools
+            ),
             legacy_caller_id=self.user,
         )
 
@@ -1047,8 +1121,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             list_input.append({"role": "user", "content": str_redacted_prompt})
         dict_request_kwargs: dict[str, Any] = {
             "model": self.completions_model,
-            "instructions": str_system_prompt,
-            "input": list_input,
+            **self._prompt_request_kwargs(str_system_prompt, list_input),
+            **self._storage_request_kwargs(),
             "max_output_tokens": max_response_tokens,
             "text": {
                 "format": {
@@ -1063,6 +1137,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         dict_request_kwargs.update(self._thinking_request_kwargs())
         dict_request_kwargs.update(dict_merge_options)
         apply_openai_temperature(self, dict_request_kwargs)
+        AIToolAdapterOpenAIResponses.keep_unstored_images(dict_request_kwargs)
         # Normal return with the Responses-shaped structured request.
         return dict_request_kwargs
 
@@ -1100,6 +1175,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             provider_completion_tokens=structured_result.usage.output_tokens,
             provider_reasoning_tokens=structured_result.usage.reasoning_tokens,
             provider_cached_input_tokens=structured_result.usage.cached_input_tokens,
+            provider_cache_write_30m_tokens=structured_result.usage.cache_write_30m_tokens,
+            provider_cache_write_12h_tokens=structured_result.usage.cache_write_12h_tokens,
             provider_total_tokens=structured_result.usage.total_tokens,
         )
 
@@ -1262,8 +1339,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
         )
         dict_request_kwargs: dict[str, Any] = {
             "model": self.completions_model,
-            "input": str_redacted_prompt,
-            "instructions": str_system_prompt,
+            **self._prompt_request_kwargs(str_system_prompt, str_redacted_prompt),
+            **self._storage_request_kwargs(),
             **self._build_prompt_cache_kwargs(
                 self._resolve_prompt_cache_hint(other_params)
             ),
@@ -1297,6 +1374,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 provider_prompt_tokens=tuple_usage[0],
                 provider_completion_tokens=tuple_usage[1],
                 provider_cached_input_tokens=tuple_usage[3],
+                **self._responses_cache_writes(response),
                 provider_total_tokens=tuple_usage[2],
             )
 

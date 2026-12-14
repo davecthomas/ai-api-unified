@@ -71,6 +71,7 @@ from ai_api_unified.middleware.observability_runtime import (
     TOKEN_COUNT_SOURCE_NONE as _TOKEN_COUNT_SOURCE_NONE_RUNTIME,
     AiApiCallContextModel,
     AiApiCallResultSummaryModel,
+    AiApiProviderRequestUsage,
     OBSERVABILITY_DIRECTION_INPUT,
     ObservabilityMetadataValue,
     TOKEN_COUNT_SOURCE_NONE,
@@ -84,6 +85,10 @@ from ai_api_unified.middleware.observability_runtime import (
     resolve_originating_caller,
 )
 from ai_api_unified.middleware.guardrails import guard_input, guard_output
+from ai_api_unified.middleware.stream_usage_estimate import (
+    StreamCharCounts,
+    estimate_missing_usage,
+)
 from ai_api_unified.middleware.request_cost import (
     REQUEST_STATUS_OK,
     AIRequestCostLineItem,
@@ -782,6 +787,11 @@ class AITokenUsage(BaseModel):
             billed above base input. Not a subset of input_tokens.
         cache_write_1h_tokens: Tokens written to a 1-hour-TTL prompt cache, at
             a higher premium than the 5-minute tier.
+        cache_write_30m_tokens: Tokens OpenAI wrote to a 30-minute-TTL prompt
+            cache, billed above base input from GPT-5.6 on. Unlike the two
+            fields above, a subset of input_tokens.
+        cache_write_12h_tokens: Tokens OpenAI wrote to a 12-hour-TTL prompt
+            cache, at a higher premium. Also a subset of input_tokens.
     """
 
     input_tokens: int | None = None
@@ -792,6 +802,8 @@ class AITokenUsage(BaseModel):
     reasoning_tokens: int | None = None
     cache_write_5m_tokens: int | None = None
     cache_write_1h_tokens: int | None = None
+    cache_write_30m_tokens: int | None = None
+    cache_write_12h_tokens: int | None = None
 
 
 class AITurnResult(BaseModel):
@@ -2131,6 +2143,10 @@ class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
         provider_cache_write_1h_tokens: Optional provider-reported count of tokens
             written to a 1-hour-TTL prompt cache, at a higher premium than the
             5-minute tier. Also not a subset of provider_prompt_tokens.
+        provider_cache_write_30m_tokens: Optional count of tokens OpenAI wrote
+            to a 30-minute-TTL prompt cache; a subset of provider_prompt_tokens.
+        provider_cache_write_12h_tokens: Optional count of tokens OpenAI wrote
+            to a 12-hour-TTL prompt cache; a subset of provider_prompt_tokens.
         provider_total_tokens: Optional provider-reported total token count.
         dict_metadata: Additional metadata derived from the provider path.
 
@@ -2153,6 +2169,10 @@ class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
     # Thinking (reasoning) tokens, a subset of provider_completion_tokens,
     # when the provider reports them separately.
     provider_reasoning_tokens: int | None = None
+    provider_cache_write_30m_tokens: int | None = None
+    provider_cache_write_12h_tokens: int | None = None
+    # Each request's own tokens, when the call made more than one.
+    provider_request_usages: tuple[AiApiProviderRequestUsage, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2443,6 +2463,8 @@ class AiApiObservedVideosResultModel(Generic[VideosReturnType]):
     generated_video_count: int
     total_output_bytes: int = 0
     provider_input_tokens: int | None = None
+    provider_output_tokens: int | None = None
+    provider_reasoning_tokens: int | None = None
     provider_total_tokens: int | None = None
     dict_metadata: Mapping[str, ObservabilityMetadataValue] = field(
         default_factory=dict
@@ -3602,12 +3624,16 @@ class StreamInterrupter:
         self._get_extra_info: Callable[[str], Any] = get_extra_info
         self._lock: threading.Lock = threading.Lock()
         self._bool_closed: bool = False
+        # True once the caller left and the read was interrupted: the error
+        # the read then fails with is not the provider's.
+        self.bool_interrupted: bool = False
 
     def __call__(self) -> None:
         with self._lock:
             if self._bool_closed:
                 # Early return: the connection may belong to another request.
                 return
+            self.bool_interrupted = True
             self._wake()
 
     def _wake(self) -> None:
@@ -3620,6 +3646,20 @@ class StreamInterrupter:
         """Disarms the interrupter; call before closing the stream."""
         with self._lock:
             self._bool_closed = True
+
+
+def stream_caller_left() -> bool:
+    """
+    True when a cancelled async consumer interrupted the stream this thread
+    reads. The error that follows is the interrupt's doing, so the stream
+    counts as abandoned: it is metered as one, and nothing retries it or
+    falls back to another engine.
+    """
+    # Normal return with whether any registered interrupter fired.
+    return any(
+        getattr(close, "bool_interrupted", False) is True
+        for close in STREAM_CLOSERS.get() or []
+    )
 
 
 def stream_interrupter(sdk_stream: Any) -> StreamInterrupter | None:
@@ -4825,6 +4865,9 @@ class AIBaseCompletions(AIBase):
             provider_cached_input_tokens=observed_result.provider_cached_input_tokens,
             provider_cache_write_5m_tokens=observed_result.provider_cache_write_5m_tokens,
             provider_cache_write_1h_tokens=observed_result.provider_cache_write_1h_tokens,
+            provider_cache_write_30m_tokens=observed_result.provider_cache_write_30m_tokens,
+            provider_cache_write_12h_tokens=observed_result.provider_cache_write_12h_tokens,
+            provider_request_usages=observed_result.provider_request_usages,
             provider_reasoning_tokens=observed_result.provider_reasoning_tokens,
             provider_total_tokens=observed_result.provider_total_tokens,
             finish_reason=observed_result.finish_reason,
@@ -4866,12 +4909,16 @@ class AIBaseCompletions(AIBase):
         cached_input_tokens: int = 0,
         cache_write_5m_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
+        cache_write_30m_tokens: int = 0,
+        cache_write_12h_tokens: int = 0,
     ) -> float:
         """
-        Return the USD cost for measured token usage using split model rates.
+        Return the USD cost of one request's token usage, at split model rates.
 
         Uses `capabilities.pricing` (per-1M input/output/cached rates). This is
-        the accurate replacement for the blended `price_per_1k_tokens`.
+        the accurate replacement for the blended `price_per_1k_tokens`. Pass
+        one request at a time: some models charge more for a long prompt, and
+        the sum of several requests could look like one.
 
         Args:
             input_tokens: Non-cached input tokens billed at the input rate.
@@ -4882,6 +4929,12 @@ class AIBaseCompletions(AIBase):
                 of input_tokens; pass them in addition.
             cache_write_1h_tokens: Tokens written to a 1-hour-TTL prompt cache,
                 billed at the model's 1-hour write rate.
+            cache_write_30m_tokens: Tokens OpenAI wrote to a 30-minute-TTL
+                prompt cache, billed at the model's 30-minute write rate.
+                OpenAI counts them in its input tokens; subtract them there.
+            cache_write_12h_tokens: Tokens OpenAI wrote to a 12-hour-TTL prompt
+                cache, billed at the model's 12-hour write rate. Subtract
+                these from input_tokens too.
 
         Returns:
             USD cost as a float; 0.0 when the model has no token pricing.
@@ -4898,6 +4951,8 @@ class AIBaseCompletions(AIBase):
                 cached_input_tokens=cached_input_tokens,
                 cache_write_5m_tokens=cache_write_5m_tokens,
                 cache_write_1h_tokens=cache_write_1h_tokens,
+                cache_write_30m_tokens=cache_write_30m_tokens,
+                cache_write_12h_tokens=cache_write_12h_tokens,
             )
         )
 
@@ -5303,6 +5358,8 @@ class AIBaseCompletions(AIBase):
                 reasoning_tokens=_total("reasoning_tokens"),
                 cache_write_5m_tokens=_total("cache_write_5m_tokens"),
                 cache_write_1h_tokens=_total("cache_write_1h_tokens"),
+                cache_write_30m_tokens=_total("cache_write_30m_tokens"),
+                cache_write_12h_tokens=_total("cache_write_12h_tokens"),
             )
         # Normal return with the fields every result envelope carries.
         return {
@@ -8193,6 +8250,7 @@ class AIBaseCompletions(AIBase):
         callable_open_stream: Callable[[], Iterator[str]],
         callable_build_result_summary: Callable[[float], AiApiCallResultSummaryModel],
         legacy_caller_id: str | None = None,
+        callable_char_counts: Callable[[], StreamCharCounts] | None = None,
     ) -> Iterator[str]:
         """
         Wraps one streaming provider call with shared observability lifecycle helpers.
@@ -8204,10 +8262,33 @@ class AIBaseCompletions(AIBase):
             callable_build_result_summary: Callable that summarizes accumulated output
                 using elapsed milliseconds; caller-owned accumulators supply output state.
             legacy_caller_id: Optional explicit legacy caller hint supplied by existing config.
+            callable_char_counts: Counts the characters sent and received, for
+                the estimate recorded when the caller stops before the
+                provider reports tokens. Omitted for a prompt stream, whose
+                counts are already in its metadata.
 
         Returns:
             Iterator of caller-facing stream chunks with observability emission attached.
         """
+
+        def _estimate_usage(
+            summary: AiApiCallResultSummaryModel,
+        ) -> AiApiCallResultSummaryModel:
+            counts: StreamCharCounts
+            if callable_char_counts is not None:
+                counts = callable_char_counts()
+            else:
+                dict_input: dict[str, Any] = dict(dict_input_metadata or {})
+                counts = StreamCharCounts(
+                    int_request=int(dict_input.get("prompt_char_count") or 0)
+                    + int(dict_input.get("system_prompt_char_count") or 0),
+                    int_received=int(
+                        summary.dict_metadata.get("output_char_count") or 0
+                    ),
+                )
+            # Normal return with the counts the provider had not sent.
+            return estimate_missing_usage(summary, counts)
+
         # Normal return with the observability-wrapped streaming iterator.
         return self._stream_with_request_cost_scope(
             operation,
@@ -8221,6 +8302,7 @@ class AIBaseCompletions(AIBase):
                 ),
                 callable_open_stream=callable_open_stream,
                 callable_build_result_summary=callable_build_result_summary,
+                callable_estimate_usage=_estimate_usage,
             ),
         )
 
@@ -8255,6 +8337,8 @@ class AIBaseCompletions(AIBase):
                     provider_cached_input_tokens=observed_result.provider_cached_input_tokens,
                     provider_cache_write_5m_tokens=observed_result.provider_cache_write_5m_tokens,
                     provider_cache_write_1h_tokens=observed_result.provider_cache_write_1h_tokens,
+                    provider_cache_write_30m_tokens=observed_result.provider_cache_write_30m_tokens,
+                    provider_cache_write_12h_tokens=observed_result.provider_cache_write_12h_tokens,
                     provider_reasoning_tokens=observed_result.provider_reasoning_tokens,
                     provider_total_tokens=observed_result.provider_total_tokens,
                     dict_metadata={
@@ -8563,10 +8647,15 @@ class AIBaseVideos(AIBase):
             provider_elapsed_ms=provider_elapsed_ms,
             input_token_count=input_token_count,
             input_token_count_source=input_token_count_source,
-            output_token_count=None,
-            output_token_count_source=TOKEN_COUNT_SOURCE_NONE,
+            output_token_count=observed_result.provider_output_tokens,
+            output_token_count_source=(
+                TOKEN_COUNT_SOURCE_PROVIDER
+                if observed_result.provider_output_tokens is not None
+                else TOKEN_COUNT_SOURCE_NONE
+            ),
             provider_prompt_tokens=observed_result.provider_input_tokens,
-            provider_completion_tokens=None,
+            provider_completion_tokens=observed_result.provider_output_tokens,
+            provider_reasoning_tokens=observed_result.provider_reasoning_tokens,
             provider_total_tokens=observed_result.provider_total_tokens,
             finish_reason=None,
             dict_metadata={

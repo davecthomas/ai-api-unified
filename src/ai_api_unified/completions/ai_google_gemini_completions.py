@@ -106,6 +106,7 @@ from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
 )
+from ..middleware.stream_usage_estimate import request_char_count
 from ..pricing.pricing_registry import PROVIDER_GOOGLE, enforce_model_lifecycle
 from ..util.env_settings import EnvSettings
 from ..util.sdk_http import TUPLE_HTTP_TIMEOUT_ERRORS, TUPLE_HTTP_TRANSPORT_ERRORS
@@ -152,11 +153,13 @@ LIST_MODELS_FAILURE_TTL_SECONDS: float = 60.0
 UNLISTED_MODEL_CONTEXT_TOKENS: int = 128_000
 
 GEMINI_MODEL_SPECS: dict[str, dict[str, Any]] = {
-    # Gemini 4 (GA Oct-Nov 2026): Carbon is the top reasoning tier, Argon the
-    # efficient reasoning tier, Hydrogen the Flash-equivalent. One 1,048,576
-    # token window is shared by input and output (models.list 2026-11-15).
+    # Gemini 4 (GA Oct-Nov 2026): Carbon is the top reasoning tier, Neon the
+    # faster reasoning tier, Hydrogen the Flash-equivalent. One 1,048,576
+    # token window is shared by input and output (models.list 2026-12-14).
     "gemini-4-carbon": {"max_context_tokens": 1_048_576, "status": "Latest Stable"},
-    "gemini-4-argon": {"max_context_tokens": 1_048_576, "status": "Latest Stable"},
+    "gemini-4-neon": {"max_context_tokens": 1_048_576, "status": "Latest Stable"},
+    # Requests for Argon route to Carbon from 2026-12-15.
+    "gemini-4-argon": {"max_context_tokens": 1_048_576, "status": "Deprecated"},
     "gemini-4-hydrogen": {
         "max_context_tokens": 1_048_576,
         "status": "Latest Stable",
@@ -179,7 +182,8 @@ GEMINI_MODEL_SPECS: dict[str, dict[str, Any]] = {
     # Latest pro tier is preview-only on the Gemini API as of 2026-08.
     "gemini-3.1-pro-preview": {"max_context_tokens": 1_048_576, "status": "Preview"},
     # Previous stable generation
-    # 2.5 Pro and 2.5 Flash shut down 2026-12-01.
+    # Since 2026-12-01, 3.8 Flash answers for 2.5 Pro and 3.5 Flash-Lite for
+    # 2.5 Flash.
     "gemini-2.5-pro": {"max_context_tokens": 1_048_576, "status": "Deprecated"},
     "gemini-2.5-flash": {"max_context_tokens": 1_048_576, "status": "Deprecated"},
     "gemini-2.5-flash-lite": {
@@ -1869,6 +1873,9 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 tools=tools,
                 tool_choice=tool_choice,
                 max_response_tokens=max_response_tokens,
+            ),
+            callable_request_chars=lambda: request_char_count(
+                system_prompt, messages, tools
             ),
         )
 

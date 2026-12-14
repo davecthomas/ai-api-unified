@@ -156,6 +156,24 @@ class TestInferenceSpan:
         assert "gen_ai.conversation.id" not in attributes
         assert "caller-1" not in repr(attributes)
 
+    def test_openai_cache_writes_are_already_in_the_input(
+        self, telemetry: _Telemetry
+    ) -> None:
+        execute_observed_call(
+            observability_middleware=telemetry.middleware(),
+            callable_build_call_context=lambda: _context(),
+            callable_execute=lambda: "answer",
+            callable_build_result_summary=lambda *_: AiApiCallResultSummaryModel(
+                provider_elapsed_ms=5.0,
+                provider_prompt_tokens=1000,
+                provider_cache_write_30m_tokens=300,
+                provider_cache_write_12h_tokens=200,
+            ),
+        )
+        (span,) = telemetry.finished()
+        assert span.attributes["gen_ai.usage.input_tokens"] == 1000
+        assert span.attributes["gen_ai.usage.cache_write.input_tokens"] == 500
+
     def test_metrics_carry_duration_and_tokens(self, telemetry: _Telemetry) -> None:
         _call(telemetry.middleware(), lambda: "answer")
         dict_points = telemetry.metrics()

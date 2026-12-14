@@ -652,6 +652,8 @@ class AiFallbackCompletions(AIBaseCompletions):
         cached_input_tokens: int = 0,
         cache_write_5m_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
+        cache_write_30m_tokens: int = 0,
+        cache_write_12h_tokens: int = 0,
     ) -> float:
         """
         Cost at the rates of the candidate that served the most recent call.
@@ -666,6 +668,8 @@ class AiFallbackCompletions(AIBaseCompletions):
             cached_input_tokens=cached_input_tokens,
             cache_write_5m_tokens=cache_write_5m_tokens,
             cache_write_1h_tokens=cache_write_1h_tokens,
+            cache_write_30m_tokens=cache_write_30m_tokens,
+            cache_write_12h_tokens=cache_write_12h_tokens,
         )
 
     # ── Chain mechanics ─────────────────────────────────────────────────────

@@ -50,7 +50,7 @@
 
   "embeddings": {"engine": "google-gemini", "model": "gemini-embedding-001", "dimensions": 0},
   "images":     {"engine": "google-gemini", "model": "gemini-nano-banana-2.1"},
-  "videos":     {"engine": "google-gemini", "model": "veo-3.1-lite-generate-preview", "output_dir": "./videos"},
+  "videos":     {"engine": "google-gemini", "model": "gemini-omni-1.2-flash", "output_dir": "./videos"},
   "voice":      {"engine": "google", "model": "gemini-3.8-flash-tts", "language": "en-US"},
   "speech_to_speech": {"engine": "nova-sonic", "model": "amazon.nova-2-5-sonic"},
 

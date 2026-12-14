@@ -28,6 +28,7 @@ import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -128,6 +129,10 @@ class AIRequestCostLineItem(BaseModel):
         cached_input_tokens: Cache-read subset of `input_tokens`.
         cache_write_5m_tokens: Tokens written to a 5-minute cache.
         cache_write_1h_tokens: Tokens written to a 1-hour cache.
+        cache_write_30m_tokens: Tokens OpenAI wrote to a 30-minute cache, a
+            subset of `input_tokens`.
+        cache_write_12h_tokens: Tokens OpenAI wrote to a 12-hour cache, a
+            subset of `input_tokens`.
         reasoning_tokens: Thinking tokens, a subset of `output_tokens`, when
             the provider reports them separately.
         usd_cost: Cost from registry pricing, or the cost a remote service
@@ -138,6 +143,9 @@ class AIRequestCostLineItem(BaseModel):
             the service that reported it.
         pricing_effective_date: Date those rates took effect; None for a
             reported cost.
+        estimated: True when the library counted some of the tokens itself:
+            the caller stopped a stream before the provider reported them,
+            or a classifier returned none. `usd_cost` is then an estimate.
         outcome: `ok` or `error`.
         error_type: Exception class name when the call failed.
         fallback_reason: The failure's `AiFallbackReason` value, if any.
@@ -164,10 +172,13 @@ class AIRequestCostLineItem(BaseModel):
     cached_input_tokens: int | None = None
     cache_write_5m_tokens: int | None = None
     cache_write_1h_tokens: int | None = None
+    cache_write_30m_tokens: int | None = None
+    cache_write_12h_tokens: int | None = None
     reasoning_tokens: int | None = None
     usd_cost: Decimal | None = None
     pricing_source: str | None = None
     pricing_effective_date: date | None = None
+    estimated: bool = False
     outcome: str = LINE_ITEM_OUTCOME_OK
     error_type: str | None = None
     fallback_reason: str | None = None
@@ -212,6 +223,8 @@ class AIRequestCostLineItem(BaseModel):
                 self.output_tokens,
                 self.cache_write_5m_tokens,
                 self.cache_write_1h_tokens,
+                self.cache_write_30m_tokens,
+                self.cache_write_12h_tokens,
             )
         )
 
@@ -238,6 +251,10 @@ class AIRequestCostLineItem(BaseModel):
             ),
             "served": self.served,
         }
+        if self.estimated:
+            # Only on a call whose tokens the library estimated, as on the
+            # cost event.
+            dict_fields["estimated"] = True
         if self.builtin_tool_uses:
             # Only on a call that ran a built-in tool, as on the cost event.
             dict_fields["builtin_tool_uses"] = dict(self.builtin_tool_uses)
@@ -279,6 +296,8 @@ class AIRequestCostReport(BaseModel):
         unpriced_calls: Billed calls on a model with no registry pricing,
             or that ran a built-in tool with no price on record, so
             `total_usd` understates the request by their cost.
+        estimated_calls: Billed calls whose tokens the library estimated, so
+            `total_usd` is approximate by their cost.
         calls: Every line item, in call order.
         cache_hit: True when the response cache answered and no provider
             was called; the totals are then zero.
@@ -307,6 +326,7 @@ class AIRequestCostReport(BaseModel):
     billed_calls: int = 0
     failed_calls: int = 0
     unpriced_calls: int = 0
+    estimated_calls: int = 0
     calls: list[AIRequestCostLineItem] = Field(default_factory=list)
     cache_hit: bool = False
     usd_saved: Decimal | None = None
@@ -393,6 +413,7 @@ class AIRequestCostReport(BaseModel):
             "billed_calls": self.billed_calls,
             "failed_calls": self.failed_calls,
             "unpriced_calls": self.unpriced_calls,
+            "estimated_calls": self.estimated_calls,
             "calls": [item.to_event_fields() for item in self.calls],
             "cache_hit": self.cache_hit,
             "usd_saved": str(self.usd_saved) if self.usd_saved is not None else None,
@@ -444,9 +465,10 @@ def compute_call_cost(
     and the request line item share this math.
 
     Cached input tokens are a subset of `provider_prompt_tokens` billed at the
-    cached rate; the remainder bills at the full input rate. Cache writes are
-    reported separately by the provider and are not part of the prompt count,
-    so they are added rather than subtracted.
+    cached rate; the remainder bills at the full input rate. Anthropic and
+    Bedrock report cache writes apart from the prompt count, so those are
+    added. OpenAI's 30-minute and 12-hour writes are part of the prompt count,
+    so they leave the remainder and bill at their own rates.
 
     Args:
         pricing: Registry pricing for the call's model, with token rates.
@@ -455,6 +477,26 @@ def compute_call_cost(
     Returns:
         USD cost, or None when the provider reported no usage at all.
     """
+    if call_result_summary.provider_request_usages:
+        # Early return with the sum of the requests, each at its own rate.
+        list_costs: list[Decimal | None] = [
+            compute_call_cost(
+                pricing,
+                replace(
+                    call_result_summary,
+                    provider_prompt_tokens=usage.provider_prompt_tokens,
+                    provider_completion_tokens=usage.provider_completion_tokens,
+                    provider_cached_input_tokens=usage.provider_cached_input_tokens,
+                    provider_cache_write_30m_tokens=(
+                        usage.provider_cache_write_30m_tokens
+                    ),
+                    provider_request_usages=(),
+                ),
+            )
+            for usage in call_result_summary.provider_request_usages
+        ]
+        list_known: list[Decimal] = [cost for cost in list_costs if cost is not None]
+        return sum(list_known, Decimal("0")) if list_known else None
     int_input_tokens: int | None = call_result_summary.provider_prompt_tokens
     int_output_tokens: int | None = call_result_summary.provider_completion_tokens
     int_cache_write_5m_tokens: int | None = (
@@ -468,11 +510,17 @@ def compute_call_cost(
         and int_output_tokens is None
         and int_cache_write_5m_tokens is None
         and int_cache_write_1h_tokens is None
+        and call_result_summary.provider_cache_write_30m_tokens is None
+        and call_result_summary.provider_cache_write_12h_tokens is None
     ):
         # Early return because there is no usage to cost.
         return None
     int_cached: int = call_result_summary.provider_cached_input_tokens or 0
-    int_non_cached_input: int = max((int_input_tokens or 0) - int_cached, 0)
+    int_write_30m: int = call_result_summary.provider_cache_write_30m_tokens or 0
+    int_write_12h: int = call_result_summary.provider_cache_write_12h_tokens or 0
+    int_non_cached_input: int = max(
+        (int_input_tokens or 0) - int_cached - int_write_30m - int_write_12h, 0
+    )
     # Normal return with the priced call.
     return pricing.compute_token_cost(
         input_tokens=int_non_cached_input,
@@ -480,6 +528,9 @@ def compute_call_cost(
         cached_input_tokens=int_cached,
         cache_write_5m_tokens=int_cache_write_5m_tokens or 0,
         cache_write_1h_tokens=int_cache_write_1h_tokens or 0,
+        cache_write_30m_tokens=int_write_30m,
+        cache_write_12h_tokens=int_write_12h,
+        reasoning_tokens=call_result_summary.provider_reasoning_tokens or 0,
     )
 
 
@@ -604,10 +655,13 @@ def build_line_item(
         cached_input_tokens=call_result_summary.provider_cached_input_tokens,
         cache_write_5m_tokens=call_result_summary.provider_cache_write_5m_tokens,
         cache_write_1h_tokens=call_result_summary.provider_cache_write_1h_tokens,
+        cache_write_30m_tokens=call_result_summary.provider_cache_write_30m_tokens,
+        cache_write_12h_tokens=call_result_summary.provider_cache_write_12h_tokens,
         reasoning_tokens=call_result_summary.provider_reasoning_tokens,
         usd_cost=usd_cost,
         pricing_source=str_pricing_source,
         pricing_effective_date=pricing_effective_date,
+        estimated=reported is None and call_result_summary.tokens_estimated,
         outcome=str_outcome,
         error_type=str_error_type,
         fallback_reason=str_fallback_reason,
@@ -695,6 +749,8 @@ def summary_from_exception_usage(
             "total_tokens",
             "cache_write_5m_tokens",
             "cache_write_1h_tokens",
+            "cache_write_30m_tokens",
+            "cache_write_12h_tokens",
         )
     )
     if all(value is None for value in tuple_counts) and usd_reported is None:
@@ -709,6 +765,8 @@ def summary_from_exception_usage(
         provider_total_tokens=tuple_counts[3],
         provider_cache_write_5m_tokens=tuple_counts[4],
         provider_cache_write_1h_tokens=tuple_counts[5],
+        provider_cache_write_30m_tokens=tuple_counts[6],
+        provider_cache_write_12h_tokens=tuple_counts[7],
         provider_reported_usd_cost=usd_reported,
         provider_reported_cost_source=str_reported_source,
     )
@@ -867,6 +925,7 @@ class RequestCostScope:
                 1 for item in self._items if item.outcome == LINE_ITEM_OUTCOME_ERROR
             ),
             unpriced_calls=sum(1 for item in self._items if item.unpriced),
+            estimated_calls=sum(1 for item in self._items if item.estimated),
             calls=list(self._items),
         )
 

@@ -31,6 +31,7 @@ from pydantic import ValidationError
 from ..ai_anthropic_base import AIAnthropicBase
 from ..ai_base import (
     register_stream_closer,
+    stream_caller_left,
     stream_interrupter,
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
@@ -87,6 +88,7 @@ from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
 )
+from ..middleware.stream_usage_estimate import StreamCharCounts, request_char_count
 from ..pricing.pricing_registry import (
     PROVIDER_ANTHROPIC,
     enforce_model_lifecycle,
@@ -2051,6 +2053,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     if event_out is not None:
                         yield event_out
             except Exception as exception:
+                if stream_caller_left():
+                    # Not a failure: the read was interrupted because the
+                    # caller left. Ends the way a closed stream does.
+                    raise GeneratorExit from exception
                 self._raise_request_error(exception)
                 raise
             finally:
@@ -2066,6 +2072,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     except Exception:
                         pass
             if not accumulator.bool_message_stop:
+                if stream_caller_left():
+                    # An interrupted read can also look like the end.
+                    raise GeneratorExit
                 # The connection ended early: without message_stop the turn
                 # (its stop reason, its last blocks) cannot be trusted.
                 raise AiProviderRequestError(
@@ -2100,6 +2109,12 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     callable_open_stream=_open_stream,
                     callable_build_result_summary=_build_summary,
                     legacy_caller_id=self.user,
+                    callable_char_counts=lambda: StreamCharCounts(
+                        int_request=request_char_count(
+                            system_prompt, dict_state["request"]["messages"], tools
+                        ),
+                        int_received=dict_state["accumulator"].int_received_chars,
+                    ),
                 )
                 accumulator: _MessageStreamAccumulator = dict_state["accumulator"]
                 # A tool call cut off mid-input is refused after metering, so
@@ -3181,6 +3196,8 @@ class _MessageStreamAccumulator:
         self.container: Any = None
         self.output_tokens: int | None = None
         self.int_chunk_count: int = 0
+        # Characters the model wrote: text, thinking, and tool call input.
+        self.int_received_chars: int = 0
         self.bool_completed: bool = False
         # True once the provider's terminal event (message_stop) arrived.
         self.bool_message_stop: bool = False
@@ -3254,6 +3271,7 @@ class _MessageStreamAccumulator:
             if str_delta_type == "text_delta":
                 str_text: str = getattr(delta, "text", "") or ""
                 dict_block["text"] = (dict_block.get("text") or "") + str_text
+                self.int_received_chars += len(str_text)
                 if str_text:
                     self.int_chunk_count += 1
                     # Early return with the text piece.
@@ -3263,6 +3281,7 @@ class _MessageStreamAccumulator:
                 dict_block["thinking"] = (
                     dict_block.get("thinking") or ""
                 ) + str_thought
+                self.int_received_chars += len(str_thought)
                 if str_thought:
                     # Early return with the thinking piece.
                     return AIConversationStreamEvent(thinking=str_thought)
@@ -3271,9 +3290,9 @@ class _MessageStreamAccumulator:
                     getattr(delta, "signature", "") or ""
                 )
             elif str_delta_type == "input_json_delta":
-                self.dict_partial_json.setdefault(int_at, []).append(
-                    getattr(delta, "partial_json", "") or ""
-                )
+                str_piece: str = getattr(delta, "partial_json", "") or ""
+                self.dict_partial_json.setdefault(int_at, []).append(str_piece)
+                self.int_received_chars += len(str_piece)
             elif str_delta_type == "citations_delta":
                 # A page the text cites (built-in web tools); kept on the
                 # block so the turn replays and reports its sources.
