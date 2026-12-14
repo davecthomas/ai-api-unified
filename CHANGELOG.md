@@ -17,6 +17,11 @@ version lives in `pyproject.toml` (see the README release section).
   input rate (2.5x for a 12-hour entry), and the library priced them as plain
   input. The counts are in the new `cache_write_30m_tokens` and
   `cache_write_12h_tokens` fields.
+- Long prompts now cost what the provider charges. Claude Haiku 5.5 charges 5x
+  above 100K prompt tokens, Gemini 3.1 Pro charges 2x input and 1.5x output
+  above 200K, and OpenAI from GPT-5.4 on does the same above 272K. The library
+  had those prices and always used the base ones. `compute_completion_cost`
+  follows the same rule, so pass it one request at a time and not a sum.
 - Claude 5.x and Nova 2 Lite on Bedrock had no price, so their calls had no
   cost. Nova 1 cache reads and writes are priced too.
 - The Google video engine works again. Google shut down every model it offered

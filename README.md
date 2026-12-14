@@ -1755,6 +1755,11 @@ OpenAI is the exception on writes: it counts them in the prompt, so take them
 out of `input_tokens` too and pass them as `cache_write_30m_tokens` or
 `cache_write_12h_tokens`.
 
+Pass one request at a time. Some models charge more for the whole request when
+its prompt is long (Claude Haiku 5.5 above 100K tokens, Gemini 3.1 Pro above
+200K, OpenAI from GPT-5.4 on above 272K), and a sum of several requests could
+pass that limit when none of them did.
+
 Note the difference from the cost event, where `input_tokens` *includes* the
 cached subset because that is what providers report. This API takes the split
 already applied.

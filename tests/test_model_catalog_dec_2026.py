@@ -33,6 +33,7 @@ from ai_api_unified.thinking import (
 )
 
 pytest.importorskip("openai")
+pytest.importorskip("boto3")
 pytest.importorskip("google.genai")
 
 from ai_api_unified.completions.ai_bedrock_completions import AiBedrockCompletions
@@ -105,6 +106,47 @@ class TestPrices:
         answering = get_model_pricing("google", str_answering)
         assert old is not None and answering is not None
         assert old.token_rates == answering.token_rates
+
+
+class TestLongPromptPrices:
+    """Some models bill the whole request at more once its prompt is long."""
+
+    @staticmethod
+    def _cost(str_provider: str, str_model: str, **counts: int) -> Decimal:
+        pricing = get_model_pricing(str_provider, str_model)
+        assert pricing is not None
+        return pricing.compute_token_cost(**{"input_tokens": 0, **counts})
+
+    def test_every_context_tier_has_its_limit(self) -> None:
+        for info in DICT_MODEL_INFO.values():
+            for tier in (info.pricing.tiers if info.pricing else None) or []:
+                assert tier.label.startswith("context>") is (
+                    tier.above_input_tokens is not None
+                ), info.model
+
+    def test_haiku_5_5(self) -> None:
+        for str_provider, str_model, str_cost in (
+            ("anthropic", "claude-haiku-5-5", "0.125"),
+            ("bedrock", "us.anthropic.claude-haiku-5-5", "0.1375"),
+        ):
+            assert self._cost(
+                str_provider, str_model, input_tokens=200_000, output_tokens=10_000
+            ) == Decimal(str_cost)
+
+    def test_the_limit_itself_is_still_the_base_rate(self) -> None:
+        at_limit = self._cost("openai", "gpt-6.2-sol", input_tokens=272_000)
+        over = self._cost("openai", "gpt-6.2-sol", input_tokens=272_001)
+        assert at_limit == Decimal("0.544")
+        assert over == 2 * Decimal(272_001) * Decimal("2.00") / 1_000_000
+
+    def test_cached_and_written_tokens_count_toward_the_limit(self) -> None:
+        # 60K read at $0.05 and 60K written at $0.625, each 5x its base rate.
+        assert self._cost(
+            "anthropic",
+            "claude-haiku-5-5",
+            cached_input_tokens=60_000,
+            cache_write_5m_tokens=60_000,
+        ) == Decimal("0.0405")
 
 
 class TestLifecycle:

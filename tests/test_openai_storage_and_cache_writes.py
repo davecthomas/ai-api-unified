@@ -311,7 +311,7 @@ class TestCacheWriteCost:
             get_model_pricing("openai", str_model),
             AiApiCallResultSummaryModel(
                 provider_elapsed_ms=1.0,
-                provider_prompt_tokens=1_000_000,
+                provider_prompt_tokens=100_000,
                 provider_completion_tokens=0,
                 **counts,
             ),
@@ -321,12 +321,12 @@ class TestCacheWriteCost:
 
     def test_a_written_token_is_billed_once_at_the_write_rate(self) -> None:
         decimal_plain: Decimal = self._cost("gpt-6-luna")
-        assert decimal_plain == Decimal("0.10")
+        assert decimal_plain == Decimal("0.01")
         assert self._cost(
-            "gpt-6-luna", provider_cache_write_30m_tokens=1_000_000
+            "gpt-6-luna", provider_cache_write_30m_tokens=100_000
         ) == decimal_plain * Decimal("1.25")
         assert self._cost(
-            "gpt-6-luna", provider_cache_write_12h_tokens=1_000_000
+            "gpt-6-luna", provider_cache_write_12h_tokens=100_000
         ) == decimal_plain * Decimal("2.5")
 
     @pytest.mark.parametrize(

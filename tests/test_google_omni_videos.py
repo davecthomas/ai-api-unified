@@ -26,6 +26,7 @@ from ai_api_unified import request_cost_scope
 from ai_api_unified.ai_base import (
     AIBaseVideoProperties,
     AIMediaReference,
+    AIVideoGenerationJob,
     AIVideoGenerationStatus,
 )
 from ai_api_unified.ai_provider_exceptions import (
@@ -205,8 +206,8 @@ class TestLifecycle:
             result = engine.generate_video("A boat.", properties)
             engine.download_video_result(result.job)
         assert scope.report is not None
-        # 17 in at $1.50/1M, 5793 video and 364 thinking out at $12.00/1M.
-        assert scope.report.total_usd == Decimal("0.0739095")
+        # 17 in at $1.50/1M, 5793 of video at $12.00, 364 of thinking at $9.00.
+        assert scope.report.total_usd == Decimal("0.0728175")
         assert scope.report.billed_calls == 1
 
     @pytest.mark.parametrize("str_status", ["failed", "cancelled", "incomplete"])
@@ -225,6 +226,36 @@ class TestLifecycle:
         engine.client.interactions.get.return_value = _interaction("completed")
         with pytest.raises(ValueError, match="no generated videos"):
             engine.download_video_result("v1_abc")
+
+
+class TestAJobFromAnotherModel:
+    """A client reads a job where its own model keeps it."""
+
+    def test_a_veo_job_on_an_omni_client(self) -> None:
+        engine = _engine(STR_OMNI)
+        engine.client.operations.get.return_value = types.GenerateVideosOperation(
+            name="models/veo/operations/op", done=False
+        )
+        saved = AIVideoGenerationJob(
+            job_id="google-gemini:models/veo/operations/op",
+            provider_job_id="models/veo/operations/op",
+            status=AIVideoGenerationStatus.RUNNING,
+            provider_engine="google-gemini",
+            provider_model_name=STR_VEO,
+        )
+        for job in (saved, saved.provider_job_id):
+            engine.get_video_generation_job(job)
+        assert engine.client.operations.get.call_count == 2
+        engine.client.interactions.get.assert_not_called()
+        assert engine.get_video_generation_job(saved).provider_model_name == STR_VEO
+
+    def test_an_omni_job_on_a_veo_client(self) -> None:
+        submitted = _engine(STR_OMNI).submit_video_generation("A boat.")
+        engine = _engine(STR_VEO)
+        engine.client.interactions.get.return_value = _interaction()
+        job = engine.get_video_generation_job(submitted)
+        assert job.provider_model_name == STR_OMNI
+        engine.client.operations.get.assert_not_called()
 
 
 class _InteractionsError(Exception):

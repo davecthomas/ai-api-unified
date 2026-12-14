@@ -106,6 +106,7 @@ def _tok(
     effective: date = _EFFECTIVE,
     write_5m_r: str | None = None,
     write_1h_r: str | None = None,
+    reasoning_r: str | None = None,
 ) -> AIModelPricing:
     """Build a token-unit AIModelPricing from string decimals (per 1M tokens)."""
     return AIModelPricing(
@@ -123,6 +124,7 @@ def _tok(
             cache_write_1h_per_1m=(
                 Decimal(write_1h_r) if write_1h_r is not None else None
             ),
+            reasoning_per_1m=Decimal(reasoning_r) if reasoning_r is not None else None,
         ),
         tiers=tiers,
         notes=notes,
@@ -190,7 +192,13 @@ def _openai_text(
             effective_date=_EFFECTIVE_DEC,
             source=_SRC_OPENAI,
             token_rates=_rates("1", "1"),
-            tiers=[AIPricingTier(label="context>272k", token_rates=_rates("2", "1.5"))],
+            tiers=[
+                AIPricingTier(
+                    label="context>272k",
+                    above_input_tokens=272_000,
+                    token_rates=_rates("2", "1.5"),
+                )
+            ],
             notes="Base rates apply to <=272K input tokens; above that the "
             "whole request bills at 2x input/cached and 1.5x output.",
         ),
@@ -863,6 +871,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 tiers=[
                     AIPricingTier(
                         label="context>200k",
+                        above_input_tokens=200_000,
                         token_rates=AITokenRates(
                             input_per_1m=Decimal("4.00"),
                             output_per_1m=Decimal("18.00"),
@@ -1110,9 +1119,8 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 effective=_EFFECTIVE_DEC,
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
-                notes="Video model: the output rate is for video tokens. "
-                "Google bills thinking at $9.00/1M; the library prices it at "
-                "the video rate, about 2% over on a short video.",
+                reasoning_r="9.00",
+                notes="Video model: the output rate is for video tokens.",
             ),
         ),
         # ── Google video (Veo 2.0 and 3.0 retired 2026-06-30, the Veo 3.1
@@ -1313,6 +1321,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 tiers=[
                     AIPricingTier(
                         label="context>100k",
+                        above_input_tokens=100_000,
                         token_rates=AITokenRates(
                             input_per_1m=Decimal("0.55"),
                             output_per_1m=Decimal("2.75"),
@@ -1486,6 +1495,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 tiers=[
                     AIPricingTier(
                         label="context>100k",
+                        above_input_tokens=100_000,
                         token_rates=AITokenRates(
                             input_per_1m=Decimal("0.50"),
                             output_per_1m=Decimal("2.50"),

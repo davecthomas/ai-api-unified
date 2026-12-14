@@ -215,6 +215,8 @@ class OmniUsage:
 
     int_input_tokens: int | None = None
     int_output_tokens: int | None = None
+    # The share of the output that was thinking, which has its own price.
+    int_thinking_tokens: int | None = None
     int_total_tokens: int | None = None
 
 
@@ -236,6 +238,7 @@ def _omni_usage(interaction: Any) -> OmniUsage:
             if int_video is None and int_thinking is None
             else (int_video or 0) + (int_thinking or 0)
         ),
+        int_thinking_tokens=int_thinking,
         int_total_tokens=_count("total_tokens"),
     )
 

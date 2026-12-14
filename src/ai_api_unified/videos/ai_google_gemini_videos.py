@@ -339,7 +339,14 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
             operation_reference = job.strip()
         if operation_reference == "":
             raise ValueError("job must be a non-empty string.")
-        if is_omni_model(self.video_model_name):
+        # The model that made the job decides where it is kept, and this client
+        # may be set to another one. A Veo operation's name has a path.
+        str_job_model: str = (
+            job.provider_model_name
+            if isinstance(job, AIVideoGenerationJob) and job.provider_model_name
+            else self.video_model_name
+        )
+        if is_omni_model(str_job_model) and "/" not in operation_reference:
             # Early return with the interaction, as an operation.
             return omni_operation(
                 self._retry_with_exponential_backoff(
@@ -404,7 +411,11 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
             completed_at_utc=completed_at_utc,
             error_message=error_message,
             provider_engine=self._resolve_observability_provider_engine(),
-            provider_model_name=self.video_model_name,
+            provider_model_name=(
+                previous_job.provider_model_name
+                if previous_job is not None and previous_job.provider_model_name
+                else self.video_model_name
+            ),
             provider_metadata=provider_metadata,
         )
 
@@ -754,6 +765,7 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
                 total_output_bytes=total_output_bytes,
                 provider_input_tokens=usage.int_input_tokens,
                 provider_output_tokens=usage.int_output_tokens,
+                provider_reasoning_tokens=usage.int_thinking_tokens,
                 provider_total_tokens=usage.int_total_tokens,
                 dict_metadata={"download_outputs": download_outputs},
             )

@@ -2461,6 +2461,7 @@ class AiApiObservedVideosResultModel(Generic[VideosReturnType]):
     total_output_bytes: int = 0
     provider_input_tokens: int | None = None
     provider_output_tokens: int | None = None
+    provider_reasoning_tokens: int | None = None
     provider_total_tokens: int | None = None
     dict_metadata: Mapping[str, ObservabilityMetadataValue] = field(
         default_factory=dict
@@ -4908,10 +4909,12 @@ class AIBaseCompletions(AIBase):
         cache_write_12h_tokens: int = 0,
     ) -> float:
         """
-        Return the USD cost for measured token usage using split model rates.
+        Return the USD cost of one request's token usage, at split model rates.
 
         Uses `capabilities.pricing` (per-1M input/output/cached rates). This is
-        the accurate replacement for the blended `price_per_1k_tokens`.
+        the accurate replacement for the blended `price_per_1k_tokens`. Pass
+        one request at a time: some models charge more for a long prompt, and
+        the sum of several requests could look like one.
 
         Args:
             input_tokens: Non-cached input tokens billed at the input rate.
@@ -8648,6 +8651,7 @@ class AIBaseVideos(AIBase):
             ),
             provider_prompt_tokens=observed_result.provider_input_tokens,
             provider_completion_tokens=observed_result.provider_output_tokens,
+            provider_reasoning_tokens=observed_result.provider_reasoning_tokens,
             provider_total_tokens=observed_result.provider_total_tokens,
             finish_reason=None,
             dict_metadata={
