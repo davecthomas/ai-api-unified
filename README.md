@@ -91,7 +91,7 @@ models is a configuration change: set the capability's engine and model in
 marks a deprecated model that still works until the date shown. Bedrock
 models run on AWS under your AWS account; AWS serves Qwen3 235B only in
 us-east-2 and us-west-2. The list matches each provider's live model list as
-of 2026-12-14 (Bedrock: the AWS model cards), and each model carries pricing
+of 2026-12-14 (Bedrock: the AWS model cards), and each model has a price
 in the [cost registry](#model-pricing).
 
 Some completions models can search the web, run code, or use other tools
@@ -2008,7 +2008,7 @@ print(result.artifacts[0].file_path)
 sound. `AIGoogleGeminiVideoProperties` adds images: `image` for the first
 frame, `last_frame_image` for the last one, and up to six `reference_images`.
 The model has no seed or negative prompt, so the engine raises `ValueError` for
-a setting it lacks before anything is billed. Google stores the prompt and the
+a setting it lacks before Google bills anything. Google stores the prompt and the
 video while the job runs and for its retention period after that.
 
 Google took the Veo models off the Gemini API on 2026-10-22. They still run on
