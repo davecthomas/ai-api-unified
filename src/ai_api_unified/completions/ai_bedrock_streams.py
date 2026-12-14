@@ -170,7 +170,9 @@ class ConverseTurnRebuilder(TurnStreamRebuilder):
             block.str_text += dict_delta["text"]
             yield from self.text_event(dict_delta["text"])
         elif "toolUse" in dict_delta:
-            block.str_input += dict_delta["toolUse"].get("input") or ""
+            str_piece: str = dict_delta["toolUse"].get("input") or ""
+            block.str_input += str_piece
+            self.count_received(str_piece)
         elif "toolResult" in dict_delta:
             block.add_result(dict_delta["toolResult"])
         elif "reasoningContent" in dict_delta:

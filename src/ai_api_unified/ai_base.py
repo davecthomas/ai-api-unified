@@ -84,6 +84,10 @@ from ai_api_unified.middleware.observability_runtime import (
     resolve_originating_caller,
 )
 from ai_api_unified.middleware.guardrails import guard_input, guard_output
+from ai_api_unified.middleware.stream_usage_estimate import (
+    StreamCharCounts,
+    estimate_missing_usage,
+)
 from ai_api_unified.middleware.request_cost import (
     REQUEST_STATUS_OK,
     AIRequestCostLineItem,
@@ -3602,12 +3606,16 @@ class StreamInterrupter:
         self._get_extra_info: Callable[[str], Any] = get_extra_info
         self._lock: threading.Lock = threading.Lock()
         self._bool_closed: bool = False
+        # True once the caller left and the read was interrupted: the error
+        # the read then fails with is not the provider's.
+        self.bool_interrupted: bool = False
 
     def __call__(self) -> None:
         with self._lock:
             if self._bool_closed:
                 # Early return: the connection may belong to another request.
                 return
+            self.bool_interrupted = True
             self._wake()
 
     def _wake(self) -> None:
@@ -3620,6 +3628,20 @@ class StreamInterrupter:
         """Disarms the interrupter; call before closing the stream."""
         with self._lock:
             self._bool_closed = True
+
+
+def stream_caller_left() -> bool:
+    """
+    True when a cancelled async consumer interrupted the stream this thread
+    reads. The error that follows is the interrupt's doing, so the stream
+    counts as abandoned: it is metered as one, and nothing retries it or
+    falls back to another engine.
+    """
+    # Normal return with whether any registered interrupter fired.
+    return any(
+        getattr(close, "bool_interrupted", False) is True
+        for close in STREAM_CLOSERS.get() or []
+    )
 
 
 def stream_interrupter(sdk_stream: Any) -> StreamInterrupter | None:
@@ -8193,6 +8215,7 @@ class AIBaseCompletions(AIBase):
         callable_open_stream: Callable[[], Iterator[str]],
         callable_build_result_summary: Callable[[float], AiApiCallResultSummaryModel],
         legacy_caller_id: str | None = None,
+        callable_char_counts: Callable[[], StreamCharCounts] | None = None,
     ) -> Iterator[str]:
         """
         Wraps one streaming provider call with shared observability lifecycle helpers.
@@ -8204,10 +8227,33 @@ class AIBaseCompletions(AIBase):
             callable_build_result_summary: Callable that summarizes accumulated output
                 using elapsed milliseconds; caller-owned accumulators supply output state.
             legacy_caller_id: Optional explicit legacy caller hint supplied by existing config.
+            callable_char_counts: Counts the characters sent and received, for
+                the estimate recorded when the caller stops before the
+                provider reports tokens. Omitted for a prompt stream, whose
+                counts are already in its metadata.
 
         Returns:
             Iterator of caller-facing stream chunks with observability emission attached.
         """
+
+        def _estimate_usage(
+            summary: AiApiCallResultSummaryModel,
+        ) -> AiApiCallResultSummaryModel:
+            counts: StreamCharCounts
+            if callable_char_counts is not None:
+                counts = callable_char_counts()
+            else:
+                dict_input: dict[str, Any] = dict(dict_input_metadata or {})
+                counts = StreamCharCounts(
+                    int_request=int(dict_input.get("prompt_char_count") or 0)
+                    + int(dict_input.get("system_prompt_char_count") or 0),
+                    int_received=int(
+                        summary.dict_metadata.get("output_char_count") or 0
+                    ),
+                )
+            # Normal return with the counts the provider had not sent.
+            return estimate_missing_usage(summary, counts)
+
         # Normal return with the observability-wrapped streaming iterator.
         return self._stream_with_request_cost_scope(
             operation,
@@ -8221,6 +8267,7 @@ class AIBaseCompletions(AIBase):
                 ),
                 callable_open_stream=callable_open_stream,
                 callable_build_result_summary=callable_build_result_summary,
+                callable_estimate_usage=_estimate_usage,
             ),
         )
 

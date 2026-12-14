@@ -574,6 +574,10 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
                 exception.__class__.__name__ if exception is not None else None
             ),
         }
+        if reported is None and call_result_summary.tokens_estimated:
+            # Only where the library counted some tokens itself, so other
+            # events keep their shape.
+            dict_cost_fields["estimated"] = True
         if dict_builtin_uses:
             # Only on a call that ran a built-in tool, so other events keep
             # their shape. The fee is already inside usd_cost.

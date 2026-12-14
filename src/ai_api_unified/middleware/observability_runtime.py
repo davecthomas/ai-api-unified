@@ -241,6 +241,18 @@ class AiApiCallResultSummaryModel:
         # Normal return after replacing metadata with an immutable mapping copy.
         return None
 
+    @property
+    def tokens_estimated(self) -> bool:
+        """
+        True when the library counted either side itself, so a cost computed
+        from the counts is an estimate.
+        """
+        # Normal return with whether either source label says so.
+        return TOKEN_COUNT_SOURCE_ESTIMATED in (
+            self.input_token_count_source,
+            self.output_token_count_source,
+        )
+
 
 def _normalize_observability_identifier(value: str | None) -> str | None:
     """
@@ -693,6 +705,9 @@ def execute_observed_streaming_call(
     callable_build_call_context: Callable[[], AiApiCallContextModel],
     callable_open_stream: Callable[[], Iterator[str]],
     callable_build_result_summary: Callable[[float], AiApiCallResultSummaryModel],
+    callable_estimate_usage: (
+        Callable[[AiApiCallResultSummaryModel], AiApiCallResultSummaryModel] | None
+    ) = None,
 ) -> Iterator[str]:
     """
     Wraps one streaming provider call with shared observability lifecycle emission.
@@ -710,6 +725,9 @@ def execute_observed_streaming_call(
             returns an iterator of caller-facing chunks.
         callable_build_result_summary: Callable that summarizes accumulated provider output
             using elapsed milliseconds; caller-owned accumulators supply the output state.
+        callable_estimate_usage: Fills the token counts the provider had not
+            reported yet, when the caller stops reading early. Never used for
+            a stream that finished or failed.
 
     Yields:
         Caller-facing stream chunks unchanged from `callable_open_stream`.
@@ -764,6 +782,8 @@ def execute_observed_streaming_call(
             call_result_summary: AiApiCallResultSummaryModel = (
                 callable_build_result_summary(provider_elapsed_ms)
             )
+            if bool_interrupted and callable_estimate_usage is not None:
+                call_result_summary = callable_estimate_usage(call_result_summary)
         except Exception as exception:
             _LOGGER.warning(
                 OBSERVABILITY_CONTEXT_HOOK_FAILURE_LOG_MESSAGE,

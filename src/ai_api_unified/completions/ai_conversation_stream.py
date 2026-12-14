@@ -28,12 +28,14 @@ from ..ai_base import (
     AITokenUsage,
     AITurnResult,
     StreamInterrupter,
+    stream_caller_left,
 )
 from ..ai_provider_exceptions import AiProviderRequestError
 from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
 )
+from ..middleware.stream_usage_estimate import StreamCharCounts
 
 OPERATION_CONVERSATION_STREAMING: str = "send_conversation_streaming"
 # Separates two blocks of thinking, as the turn builders join them.
@@ -77,6 +79,8 @@ class TurnStreamRebuilder(ABC):
         self.str_terminal: str = str_terminal
         # Text pieces sent to the caller.
         self.int_chunk_count: int = 0
+        # Characters the model wrote: text, thinking, and tool call input.
+        self.int_received_chars: int = 0
         # Why the model stopped, as the provider spells it.
         self.stop_reason: str | None = None
         # True once the provider said the turn is over.
@@ -137,10 +141,16 @@ class TurnStreamRebuilder(ABC):
         # Normal return: engines whose provider reports it override this.
         return False
 
+    def count_received(self, value: Any) -> None:
+        """Adds a piece the caller is not sent, such as tool call input."""
+        if isinstance(value, str):
+            self.int_received_chars += len(value)
+
     def text_event(self, str_text: Any) -> Iterator[AIConversationStreamEvent]:
         """Yields one text piece, unless it is empty."""
         if isinstance(str_text, str) and str_text:
             self.int_chunk_count += 1
+            self.count_received(str_text)
             yield AIConversationStreamEvent(text=str_text)
 
     def thinking_event(
@@ -158,6 +168,7 @@ class TurnStreamRebuilder(ABC):
         if not isinstance(str_thinking, str) or not str_thinking:
             # Early return: nothing to send.
             return
+        self.count_received(str_thinking)
         bool_new_block: bool = (
             self._thinking_key is not None and key != self._thinking_key
         )
@@ -245,6 +256,7 @@ def stream_conversation_turn(
     ],
     callable_raise_error: Callable[[Exception], None],
     dict_input_metadata: dict[str, ObservabilityMetadataValue],
+    callable_request_chars: Callable[[], int],
     legacy_caller_id: str | None = None,
 ) -> Iterator[AIConversationStreamEvent]:
     """
@@ -262,6 +274,8 @@ def stream_conversation_turn(
         callable_raise_error: Raises a transport error as its typed error,
             and returns for any other.
         dict_input_metadata: The call's request metadata, for logs.
+        callable_request_chars: Counts the characters of text the request
+            sent, for the estimate recorded when the caller leaves early.
         legacy_caller_id: The engine's configured caller, if it has one.
 
     Yields:
@@ -289,6 +303,8 @@ def stream_conversation_turn(
         try:
             opened: OpenTurnStream = callable_open()
         except Exception as exception:
+            if stream_caller_left():
+                raise GeneratorExit from exception
             callable_raise_error(exception)
             raise
         interrupt: StreamInterrupter | None = opened.interrupter
@@ -304,6 +320,10 @@ def stream_conversation_turn(
                     # connection may carry another request.
                     interrupt.mark_closed()
         except Exception as exception:
+            if stream_caller_left():
+                # Not a failure: the read was interrupted because the caller
+                # left. Ends the way a closed stream does.
+                raise GeneratorExit from exception
             try:
                 callable_raise_error(exception)
                 raise
@@ -323,6 +343,9 @@ def stream_conversation_turn(
                 except Exception:
                     pass
         if not rebuilder.bool_ended:
+            if stream_caller_left():
+                # An interrupted read can also look like the end of the body.
+                raise GeneratorExit
             rebuilder.raise_ended_early(_known_usage())
         rebuilder.bool_completed = True
 
@@ -342,6 +365,10 @@ def stream_conversation_turn(
             callable_open_stream=_open_stream,
             callable_build_result_summary=_build_summary,
             legacy_caller_id=legacy_caller_id,
+            callable_char_counts=lambda: StreamCharCounts(
+                int_request=callable_request_chars(),
+                int_received=rebuilder.int_received_chars,
+            ),
         )
         # Refused after metering, so the tokens are still counted.
         rebuilder.raise_if_incomplete()

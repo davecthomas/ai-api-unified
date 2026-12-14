@@ -86,6 +86,7 @@ from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
 )
+from ..middleware.stream_usage_estimate import request_char_count
 from ..pricing.pricing_registry import (
     PROVIDER_BEDROCK,
     enforce_model_lifecycle,
@@ -2496,6 +2497,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 tools=tools,
                 tool_choice=tool_choice,
                 max_response_tokens=max_response_tokens,
+            ),
+            callable_request_chars=lambda: request_char_count(
+                system_prompt, messages, tools
             ),
         )
 

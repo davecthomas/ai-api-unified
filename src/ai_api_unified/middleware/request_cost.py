@@ -138,6 +138,9 @@ class AIRequestCostLineItem(BaseModel):
             the service that reported it.
         pricing_effective_date: Date those rates took effect; None for a
             reported cost.
+        estimated: True when the library counted some of the tokens itself:
+            the caller stopped a stream before the provider reported them,
+            or a classifier returned none. `usd_cost` is then an estimate.
         outcome: `ok` or `error`.
         error_type: Exception class name when the call failed.
         fallback_reason: The failure's `AiFallbackReason` value, if any.
@@ -168,6 +171,7 @@ class AIRequestCostLineItem(BaseModel):
     usd_cost: Decimal | None = None
     pricing_source: str | None = None
     pricing_effective_date: date | None = None
+    estimated: bool = False
     outcome: str = LINE_ITEM_OUTCOME_OK
     error_type: str | None = None
     fallback_reason: str | None = None
@@ -238,6 +242,10 @@ class AIRequestCostLineItem(BaseModel):
             ),
             "served": self.served,
         }
+        if self.estimated:
+            # Only on a call whose tokens the library estimated, as on the
+            # cost event.
+            dict_fields["estimated"] = True
         if self.builtin_tool_uses:
             # Only on a call that ran a built-in tool, as on the cost event.
             dict_fields["builtin_tool_uses"] = dict(self.builtin_tool_uses)
@@ -279,6 +287,8 @@ class AIRequestCostReport(BaseModel):
         unpriced_calls: Billed calls on a model with no registry pricing,
             or that ran a built-in tool with no price on record, so
             `total_usd` understates the request by their cost.
+        estimated_calls: Billed calls whose tokens the library estimated, so
+            `total_usd` is approximate by their cost.
         calls: Every line item, in call order.
         cache_hit: True when the response cache answered and no provider
             was called; the totals are then zero.
@@ -307,6 +317,7 @@ class AIRequestCostReport(BaseModel):
     billed_calls: int = 0
     failed_calls: int = 0
     unpriced_calls: int = 0
+    estimated_calls: int = 0
     calls: list[AIRequestCostLineItem] = Field(default_factory=list)
     cache_hit: bool = False
     usd_saved: Decimal | None = None
@@ -393,6 +404,7 @@ class AIRequestCostReport(BaseModel):
             "billed_calls": self.billed_calls,
             "failed_calls": self.failed_calls,
             "unpriced_calls": self.unpriced_calls,
+            "estimated_calls": self.estimated_calls,
             "calls": [item.to_event_fields() for item in self.calls],
             "cache_hit": self.cache_hit,
             "usd_saved": str(self.usd_saved) if self.usd_saved is not None else None,
@@ -608,6 +620,7 @@ def build_line_item(
         usd_cost=usd_cost,
         pricing_source=str_pricing_source,
         pricing_effective_date=pricing_effective_date,
+        estimated=reported is None and call_result_summary.tokens_estimated,
         outcome=str_outcome,
         error_type=str_error_type,
         fallback_reason=str_fallback_reason,
@@ -867,6 +880,7 @@ class RequestCostScope:
                 1 for item in self._items if item.outcome == LINE_ITEM_OUTCOME_ERROR
             ),
             unpriced_calls=sum(1 for item in self._items if item.unpriced),
+            estimated_calls=sum(1 for item in self._items if item.estimated),
             calls=list(self._items),
         )
 

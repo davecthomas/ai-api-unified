@@ -106,6 +106,7 @@ from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
 )
+from ..middleware.stream_usage_estimate import request_char_count
 from ..pricing.pricing_registry import PROVIDER_GOOGLE, enforce_model_lifecycle
 from ..util.env_settings import EnvSettings
 from ..util.sdk_http import TUPLE_HTTP_TIMEOUT_ERRORS, TUPLE_HTTP_TRANSPORT_ERRORS
@@ -1869,6 +1870,9 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 tools=tools,
                 tool_choice=tool_choice,
                 max_response_tokens=max_response_tokens,
+            ),
+            callable_request_chars=lambda: request_char_count(
+                system_prompt, messages, tools
             ),
         )
 

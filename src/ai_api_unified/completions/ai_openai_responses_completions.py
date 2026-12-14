@@ -53,6 +53,7 @@ from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
 )
+from ..middleware.stream_usage_estimate import request_char_count
 from .ai_openai_completions import AiOpenAICompletions, apply_openai_temperature
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -882,6 +883,9 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 tools=tools,
                 tool_choice=tool_choice,
                 max_response_tokens=max_response_tokens,
+            ),
+            callable_request_chars=lambda: request_char_count(
+                system_prompt, messages, tools
             ),
             legacy_caller_id=self.user,
         )

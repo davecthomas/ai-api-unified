@@ -86,6 +86,8 @@ FROZENSET_DEFAULT_STRUCTURED_FIELDS: frozenset[str] = frozenset(
         "classifier_usd",
         "currency",
         "elapsed_ms",
+        "estimated",
+        "estimated_calls",
         "failed_calls",
         "pricing_confidence",
         "pricing_effective_date",

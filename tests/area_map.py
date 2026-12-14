@@ -187,6 +187,14 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "engine_gemini",
         "engine_bedrock",
     ),
+    "test_stream_usage_estimate.py": (
+        "completions",
+        "engine_anthropic",
+        "engine_openai",
+        "engine_gemini",
+        "engine_bedrock",
+        "middleware",
+    ),
     "test_streaming_review_fixes.py": (
         "completions",
         "engine_anthropic",
