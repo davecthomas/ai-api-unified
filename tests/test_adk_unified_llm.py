@@ -1,0 +1,673 @@
+# test_adk_unified_llm.py
+"""
+Mocked tests for ai_api_unified.adk.UnifiedLlm, the Google ADK model class.
+
+The end-to-end tests run a real ADK Runner over a real Claude engine whose
+async Anthropic client is a Mock, and keep the session in ADK's SQLite
+store. A second Runner with a new UnifiedLlm and a new engine continues the
+conversation, the way a request reaching another server would. The other
+tests drive UnifiedLlm with a scripted completions client.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from typing import Any
+from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
+
+pytest.importorskip("google.adk")
+anthropic = pytest.importorskip("anthropic")
+
+from google.adk.agents import LlmAgent  # noqa: E402
+from google.adk.models.llm_request import LlmRequest  # noqa: E402
+from google.adk.runners import Runner  # noqa: E402
+from google.adk.sessions.sqlite_session_service import (  # noqa: E402
+    SqliteSessionService,
+)
+from google.genai import types  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
+
+from ai_api_unified.adk import UnifiedLlm  # noqa: E402
+from ai_api_unified.adk.adk_request import (  # noqa: E402
+    REPLAY_SIGNATURE_PREFIX,
+    call_input,
+)
+from ai_api_unified.ai_base import (  # noqa: E402
+    AI_TOOL_CHOICE_ANY,
+    AIBaseCompletions,
+    AIConversationStreamEvent,
+    AIFinishReason,
+    AIStructuredOutputResult,
+    AITokenUsage,
+    AIToolCall,
+    AITurnResult,
+)
+from ai_api_unified.ai_provider_exceptions import (  # noqa: E402
+    AiFallbackReason,
+    AiProviderRequestError,
+)
+from ai_api_unified.completions.ai_anthropic_completions import (  # noqa: E402
+    AiAnthropicCompletions,
+)
+from ai_api_unified.conversation_replay import (  # noqa: E402
+    AIConversationReplayError,
+    decode_turn_messages,
+    encode_turn_messages,
+)
+
+APP_NAME: str = "adk_test"
+USER_ID: str = "user-1"
+
+
+# ── Claude engine with a mocked transport ──────────────────────────────────
+
+
+def _claude(responses: list[Any]) -> AiAnthropicCompletions:
+    """A real Claude engine whose async client returns the given responses."""
+    with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
+        client = AiAnthropicCompletions(model="claude-opus-4-8")
+    async_client = Mock()
+    async_client.messages.create = AsyncMock(side_effect=responses)
+    async_client.with_options.return_value = async_client
+    client._async_client = async_client
+    client.client = Mock()
+    return client
+
+
+def _usage(input_tokens: int = 10, output_tokens: int = 5) -> Mock:
+    return Mock(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_input_tokens=None,
+    )
+
+
+def _text_block(text: str) -> Mock:
+    return Mock(spec=["type", "text"], type="text", text=text)
+
+
+def _thinking_block(thinking: str, signature: str) -> Mock:
+    return Mock(
+        spec=["type", "thinking", "signature"],
+        type="thinking",
+        thinking=thinking,
+        signature=signature,
+    )
+
+
+def _tool_use_block(block_id: str, name: str, tool_input: dict[str, Any]) -> Mock:
+    block = Mock(spec=["type", "id", "name", "input"], type="tool_use", id=block_id)
+    block.name = name
+    block.input = tool_input
+    return block
+
+
+def _response(blocks: list[Any], stop_reason: str = "end_turn") -> Mock:
+    return Mock(content=blocks, stop_reason=stop_reason, usage=_usage())
+
+
+def get_weather(city: str) -> dict[str, Any]:
+    """Get the current weather for a city."""
+    return {"city": city, "temp_f": 65}
+
+
+async def _run_turn(runner: Runner, session_id: str, text: str) -> list[Any]:
+    """Sends one user message through ADK and returns the events."""
+    list_events: list[Any] = []
+    async for event in runner.run_async(
+        user_id=USER_ID,
+        session_id=session_id,
+        new_message=types.Content(role="user", parts=[types.Part(text=text)]),
+    ):
+        list_events.append(event)
+    return list_events
+
+
+def _runner(db_path: str, client: AIBaseCompletions) -> Runner:
+    """A Runner on its own UnifiedLlm and its own session store object."""
+    agent = LlmAgent(
+        name="weather_helper",
+        model=UnifiedLlm(client=client),
+        instruction="You report the weather.",
+        tools=[get_weather],
+    )
+    return Runner(
+        app_name=APP_NAME,
+        agent=agent,
+        session_service=SqliteSessionService(db_path=db_path),
+    )
+
+
+class TestAdkRunnerEndToEnd:
+    def test_tool_conversation_continues_on_a_new_instance(self, tmp_path):
+        """The ADR's failing case: a tool call, then a message to a new model."""
+        db_path: str = str(tmp_path / "sessions.db")
+        first_claude = _claude(
+            [
+                _response(
+                    [
+                        _thinking_block("Need the weather tool.", "sig-abc"),
+                        _text_block("Checking."),
+                        _tool_use_block("toolu_1", "get_weather", {"city": "SF"}),
+                    ],
+                    stop_reason="tool_use",
+                ),
+                _response([_text_block("It is 65F in SF.")]),
+            ]
+        )
+        second_claude = _claude([_response([_text_block("Tomorrow looks similar.")])])
+
+        async def _scenario() -> list[Any]:
+            first_runner: Runner = _runner(db_path, first_claude)
+            session = await first_runner.session_service.create_session(
+                app_name=APP_NAME, user_id=USER_ID
+            )
+            first_events = await _run_turn(
+                first_runner, session.id, "What's the weather in SF?"
+            )
+            second_runner: Runner = _runner(db_path, second_claude)
+            second_events = await _run_turn(second_runner, session.id, "And tomorrow?")
+            return [first_events, second_events]
+
+        first_events, second_events = asyncio.run(_scenario())
+
+        assert first_events[-1].content.parts[-1].text == "It is 65F in SF."
+        assert second_events[-1].content.parts[-1].text == "Tomorrow looks similar."
+
+        # The tool result went back as a Claude tool_result on the same engine.
+        second_call = first_claude._async_client.messages.create.call_args_list[1]
+        list_first_messages: list[dict[str, Any]] = second_call.kwargs["messages"]
+        assert list_first_messages[-1]["content"][0]["type"] == "tool_result"
+        assert list_first_messages[-1]["content"][0]["tool_use_id"] == "toolu_1"
+
+        # The new engine got the whole turn back from the stored session:
+        # the thinking block with its signature, the tool call, its result.
+        third_call = second_claude._async_client.messages.create.call_args_list[0]
+        list_messages: list[dict[str, Any]] = third_call.kwargs["messages"]
+        assert list_messages[0] == {
+            "role": "user",
+            "content": "What's the weather in SF?",
+        }
+        list_turn_blocks: list[dict[str, Any]] = list_messages[1]["content"]
+        assert list_turn_blocks[0]["type"] == "thinking"
+        assert list_turn_blocks[0]["signature"] == "sig-abc"
+        assert list_turn_blocks[2]["type"] == "tool_use"
+        assert list_turn_blocks[2]["id"] == "toolu_1"
+        dict_result_block: dict[str, Any] = list_messages[2]["content"][0]
+        assert dict_result_block["type"] == "tool_result"
+        assert dict_result_block["tool_use_id"] == "toolu_1"
+        assert json.loads(dict_result_block["content"]) == {
+            "city": "SF",
+            "temp_f": 65,
+        }
+        assert list_messages[-1]["content"] == "And tomorrow?"
+        assert third_call.kwargs["system"].startswith("You report the weather.")
+
+
+# ── Scripted completions client ────────────────────────────────────────────
+
+
+class _ScriptedCompletions(AIBaseCompletions):
+    """Returns scripted turns and records each call's arguments."""
+
+    def __init__(
+        self,
+        turns: list[AITurnResult] | None = None,
+        stream_events: list[AIConversationStreamEvent] | None = None,
+        structured: AIStructuredOutputResult | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        super().__init__(model="scripted-model")
+        self.list_turns: list[AITurnResult] = list(turns or [])
+        self.list_stream_events: list[AIConversationStreamEvent] = list(
+            stream_events or []
+        )
+        self.structured: AIStructuredOutputResult | None = structured
+        self.error: Exception | None = error
+        self.list_calls: list[dict[str, Any]] = []
+
+    @property
+    def list_model_names(self) -> list[str]:
+        return ["scripted-model"]
+
+    @property
+    def max_context_tokens(self) -> int:
+        return 100_000
+
+    def send_prompt(self, prompt: str, **kwargs: Any) -> str:
+        return ""
+
+    def strict_schema_prompt(self, prompt, response_model, *args, **kwargs):
+        raise NotImplementedError
+
+    async def asend_conversation(self, system_prompt, messages, **kwargs):
+        self.list_calls.append(
+            {"system_prompt": system_prompt, "messages": messages, **kwargs}
+        )
+        if self.error is not None:
+            raise self.error
+        return self.list_turns.pop(0)
+
+    async def asend_conversation_streaming(self, system_prompt, messages, **kwargs):
+        self.list_calls.append(
+            {"system_prompt": system_prompt, "messages": messages, **kwargs}
+        )
+        for event in self.list_stream_events:
+            yield event
+
+    async def asend_structured_output(self, prompt=None, **kwargs):
+        self.list_calls.append(kwargs)
+        return self.structured
+
+    def extend_messages_with_turn(self, messages, turn):
+        messages.append({"role": "assistant", "content": turn.raw_content})
+        return messages
+
+    def build_tool_result_message(self, *, tool_call_id, result, is_error=False):
+        return {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": tool_call_id,
+                    "content": json.dumps(result),
+                    "is_error": is_error,
+                }
+            ],
+        }
+
+
+def _turn(**kwargs: Any) -> AITurnResult:
+    dict_fields: dict[str, Any] = {
+        "finish_reason": AIFinishReason.COMPLETE,
+        "raw_content": [{"type": "text", "text": kwargs.get("text") or ""}],
+        "provider_engine": "claude",
+        "model_name": "claude-opus-4-8",
+    }
+    dict_fields.update(kwargs)
+    return AITurnResult(**dict_fields)
+
+
+def _request(contents: list[types.Content], **config: Any) -> LlmRequest:
+    return LlmRequest(
+        model="ai-api-unified",
+        contents=contents,
+        config=types.GenerateContentConfig(**config),
+    )
+
+
+def _user(text: str) -> types.Content:
+    return types.Content(role="user", parts=[types.Part(text=text)])
+
+
+async def _collect(llm: UnifiedLlm, request: LlmRequest, stream: bool = False):
+    return [
+        response
+        async for response in llm.generate_content_async(request, stream=stream)
+    ]
+
+
+class TestResponses:
+    def test_turn_maps_text_tool_calls_usage_and_metadata(self):
+        turn: AITurnResult = _turn(
+            text="Checking.",
+            thinking_text="I should call the tool.",
+            tool_calls=[AIToolCall(id="toolu_9", name="lookup", input={"q": "x"})],
+            finish_reason=AIFinishReason.TOOL_USE,
+            usage=AITokenUsage(
+                input_tokens=100,
+                output_tokens=40,
+                reasoning_tokens=15,
+                cached_input_tokens=20,
+                total_tokens=140,
+            ),
+            route_tier="hard",
+        )
+        client = _ScriptedCompletions(turns=[turn])
+        list_responses = asyncio.run(
+            _collect(UnifiedLlm(client=client), _request([_user("hi")]))
+        )
+
+        assert len(list_responses) == 1
+        response = list_responses[0]
+        list_parts = response.content.parts
+        assert list_parts[0].thought is True
+        assert list_parts[0].text == "I should call the tool."
+        assert list_parts[1].text == "Checking."
+        assert list_parts[2].function_call.id == "toolu_9"
+        assert list_parts[2].function_call.args == {"q": "x"}
+        # The replay token rides on the first part ADK always keeps.
+        assert list_parts[0].thought_signature is None
+        assert list_parts[1].thought_signature.startswith(REPLAY_SIGNATURE_PREFIX)
+        assert response.finish_reason == types.FinishReason.STOP
+        assert response.usage_metadata.prompt_token_count == 100
+        assert response.usage_metadata.candidates_token_count == 25
+        assert response.usage_metadata.thoughts_token_count == 15
+        assert response.usage_metadata.cached_content_token_count == 20
+        assert response.usage_metadata.total_token_count == 140
+        assert response.model_version == "claude-opus-4-8"
+        assert response.custom_metadata["ai_api_unified"] == {
+            "provider_engine": "claude",
+            "model_name": "claude-opus-4-8",
+            "route_tier": "hard",
+        }
+
+    def test_streaming_yields_pieces_then_the_whole_turn(self):
+        client = _ScriptedCompletions(
+            stream_events=[
+                AIConversationStreamEvent(thinking="Hmm."),
+                AIConversationStreamEvent(text="Hello"),
+                AIConversationStreamEvent(text=" there."),
+                AIConversationStreamEvent(turn=_turn(text="Hello there.")),
+            ]
+        )
+        list_responses = asyncio.run(
+            _collect(UnifiedLlm(client=client), _request([_user("hi")]), stream=True)
+        )
+
+        assert [response.partial for response in list_responses] == [
+            True,
+            True,
+            True,
+            False,
+        ]
+        assert list_responses[0].content.parts[0].thought is True
+        assert list_responses[1].content.parts[0].text == "Hello"
+        assert list_responses[3].content.parts[0].text == "Hello there."
+
+    def test_pinned_model_answers_in_one_response_when_streaming(self):
+        """The library refuses a model pin on a streamed turn."""
+        client = _ScriptedCompletions(turns=[_turn(text="Pinned answer.")])
+        llm = UnifiedLlm(client=client, model="ai-api-unified/claude:claude-haiku-4-5")
+        list_responses = asyncio.run(
+            _collect(llm, _request([_user("hi")]), stream=True)
+        )
+
+        assert [response.partial for response in list_responses] == [False]
+        assert list_responses[0].content.parts[0].text == "Pinned answer."
+        assert client.list_calls[0]["provider_options"] == {
+            "model": "claude:claude-haiku-4-5"
+        }
+
+    def test_output_schema_without_tools_uses_structured_output(self):
+        class Answer(BaseModel):
+            city: str
+            temp_f: int
+
+        result = AIStructuredOutputResult(
+            data={"city": "SF", "temp_f": 65},
+            finish_reason=AIFinishReason.COMPLETE,
+            raw_text='{"city":"SF","temp_f":65}',
+        )
+        client = _ScriptedCompletions(structured=result)
+        request: LlmRequest = _request(
+            [_user("weather?")], response_schema=Answer, temperature=0.2
+        )
+        list_responses = asyncio.run(_collect(UnifiedLlm(client=client), request))
+
+        dict_call: dict[str, Any] = client.list_calls[0]
+        assert dict_call["response_schema"]["properties"]["temp_f"]["type"] == (
+            "integer"
+        )
+        assert dict_call["messages"] == [{"role": "user", "content": "weather?"}]
+        assert dict_call["temperature"] == 0.2
+        assert json.loads(list_responses[0].content.parts[0].text) == {
+            "city": "SF",
+            "temp_f": 65,
+        }
+
+    def test_provider_errors_reach_adk_unchanged(self):
+        error = AiProviderRequestError(
+            "every model failed",
+            provider_engine="claude",
+            fallback_reason=AiFallbackReason.UNAVAILABLE,
+        )
+        client = _ScriptedCompletions(error=error)
+        with pytest.raises(AiProviderRequestError) as info:
+            asyncio.run(_collect(UnifiedLlm(client=client), _request([_user("hi")])))
+        assert info.value.fallback_reason is AiFallbackReason.UNAVAILABLE
+
+
+class TestRequests:
+    def test_settings_map_to_call_arguments(self):
+        client = _ScriptedCompletions(turns=[_turn(text="ok")])
+        request: LlmRequest = _request(
+            [_user("hi")],
+            system_instruction="Be brief.",
+            temperature=0.3,
+            max_output_tokens=512,
+            http_options=types.HttpOptions(timeout=30_000),
+            thinking_config=types.ThinkingConfig(
+                thinking_level=types.ThinkingLevel.HIGH, include_thoughts=True
+            ),
+            tools=[
+                types.Tool(
+                    function_declarations=[
+                        types.FunctionDeclaration(
+                            name="lookup",
+                            description="Look a thing up.",
+                            parameters=types.Schema(
+                                type=types.Type.OBJECT,
+                                properties={"q": types.Schema(type=types.Type.STRING)},
+                                required=["q"],
+                            ),
+                        ),
+                        types.FunctionDeclaration(
+                            name="save",
+                            parameters_json_schema={
+                                "type": "object",
+                                "properties": {"note": {"type": "string"}},
+                            },
+                        ),
+                    ]
+                ),
+                types.Tool(google_search=types.GoogleSearch()),
+            ],
+            tool_config=types.ToolConfig(
+                function_calling_config=types.FunctionCallingConfig(
+                    mode=types.FunctionCallingConfigMode.ANY
+                )
+            ),
+        )
+        llm = UnifiedLlm(
+            client=client,
+            model="ai-api-unified/claude:claude-sonnet-4-5",
+            provider_options={"retry_policy": "none"},
+        )
+        asyncio.run(_collect(llm, request))
+
+        dict_call: dict[str, Any] = client.list_calls[0]
+        assert dict_call["system_prompt"] == "Be brief."
+        assert dict_call["temperature"] == 0.3
+        assert dict_call["max_response_tokens"] == 512
+        assert dict_call["request_timeout_seconds"] == 30.0
+        assert dict_call["provider_options"] == {
+            "retry_policy": "none",
+            "thinking_level": "high",
+            "include_thinking": True,
+            "model": "claude:claude-sonnet-4-5",
+        }
+        assert [tool.name for tool in dict_call["tools"]] == ["lookup", "save"]
+        assert dict_call["tools"][0].input_schema == {
+            "type": "object",
+            "properties": {"q": {"type": "string"}},
+            "required": ["q"],
+        }
+        assert dict_call["tools"][1].input_schema["properties"] == {
+            "note": {"type": "string"}
+        }
+        assert dict_call["tool_choice"] == AI_TOOL_CHOICE_ANY
+        assert dict_call["builtin_tools"] == ["web_search"]
+
+    def test_history_from_before_the_switch_becomes_text(self):
+        """A turn another model class wrote has no token; it is sent as text."""
+        contents: list[types.Content] = [
+            _user("Weather in SF?"),
+            types.Content(
+                role="model",
+                parts=[
+                    types.Part(
+                        function_call=types.FunctionCall(
+                            id="call_old", name="get_weather", args={"city": "SF"}
+                        )
+                    )
+                ],
+            ),
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part(
+                        function_response=types.FunctionResponse(
+                            id="call_old",
+                            name="get_weather",
+                            response={"temp_f": 65},
+                        )
+                    )
+                ],
+            ),
+            types.Content(role="model", parts=[types.Part(text="It is 65F.")]),
+            _user("And tomorrow?"),
+        ]
+        client = _ScriptedCompletions()
+        list_messages = call_input(client, contents, None).messages
+
+        assert list_messages == [
+            {"role": "user", "content": "Weather in SF?"},
+            {
+                "role": "assistant",
+                "content": '[Called tool get_weather with arguments {"city": "SF"}]',
+            },
+            {"role": "user", "content": '[Tool get_weather returned {"temp_f": 65}]'},
+            {"role": "assistant", "content": "It is 65F."},
+            {"role": "user", "content": "And tomorrow?"},
+        ]
+
+    def test_tool_error_is_sent_as_a_failed_result(self):
+        token: str = encode_turn_messages(
+            [{"role": "assistant", "content": [{"type": "tool_use", "id": "t1"}]}]
+        )
+        contents: list[types.Content] = [
+            _user("go"),
+            types.Content(
+                role="model",
+                parts=[
+                    types.Part(
+                        function_call=types.FunctionCall(id="t1", name="x", args={}),
+                        thought_signature=REPLAY_SIGNATURE_PREFIX + token.encode(),
+                    )
+                ],
+            ),
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part(
+                        function_response=types.FunctionResponse(
+                            id="t1", name="x", response={"error": "boom"}
+                        )
+                    )
+                ],
+            ),
+        ]
+        list_messages = call_input(_ScriptedCompletions(), contents, None).messages
+
+        assert list_messages[1] == {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t1"}],
+        }
+        assert list_messages[2]["content"][0]["is_error"] is True
+
+    def test_parallel_tool_results_merge_into_one_message(self):
+        token: str = encode_turn_messages([{"role": "assistant", "content": []}])
+        contents: list[types.Content] = [
+            _user("go"),
+            types.Content(
+                role="model",
+                parts=[
+                    types.Part(
+                        function_call=types.FunctionCall(id="a", name="x", args={}),
+                        thought_signature=REPLAY_SIGNATURE_PREFIX + token.encode(),
+                    ),
+                    types.Part(
+                        function_call=types.FunctionCall(id="b", name="x", args={})
+                    ),
+                ],
+            ),
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part(
+                        function_response=types.FunctionResponse(
+                            id=str_id, name="x", response={"ok": True}
+                        )
+                    )
+                    for str_id in ("a", "b")
+                ],
+            ),
+        ]
+        list_messages = call_input(_ScriptedCompletions(), contents, None).messages
+
+        assert len(list_messages) == 3
+        assert [block["tool_use_id"] for block in list_messages[2]["content"]] == [
+            "a",
+            "b",
+        ]
+
+    def test_file_by_uri_is_refused(self):
+        contents: list[types.Content] = [
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part(
+                        file_data=types.FileData(
+                            file_uri="gs://bucket/a.pdf", mime_type="application/pdf"
+                        )
+                    )
+                ],
+            )
+        ]
+        with pytest.raises(ValueError, match="by URI"):
+            call_input(_ScriptedCompletions(), contents, None)
+
+    def test_unknown_tool_kind_is_refused(self):
+        config = types.GenerateContentConfig(
+            tools=[types.Tool(retrieval=types.Retrieval())]
+        )
+        with pytest.raises(ValueError, match="retrieval"):
+            call_input(_ScriptedCompletions(), [_user("hi")], config)
+
+
+class TestReplayToken:
+    def test_round_trip(self):
+        list_messages = [{"role": "assistant", "content": [{"type": "text"}]}]
+        assert decode_turn_messages(encode_turn_messages(list_messages)) == (
+            list_messages
+        )
+
+    def test_empty_turn_has_no_token(self):
+        assert encode_turn_messages([]) is None
+
+    @pytest.mark.parametrize("token", ["v9.abc", "nodot", "v2.!!!", "v2.e30="])
+    def test_bad_tokens_raise(self, token):
+        with pytest.raises(AIConversationReplayError):
+            decode_turn_messages(token)
+
+    def test_unreadable_token_falls_back_to_text(self):
+        contents: list[types.Content] = [
+            _user("hi"),
+            types.Content(
+                role="model",
+                parts=[
+                    types.Part(
+                        text="Hello.",
+                        thought_signature=REPLAY_SIGNATURE_PREFIX + b"v2.!!!",
+                    )
+                ],
+            ),
+            _user("again"),
+        ]
+        list_messages = call_input(_ScriptedCompletions(), contents, None).messages
+        assert list_messages[1] == {"role": "assistant", "content": "Hello."}

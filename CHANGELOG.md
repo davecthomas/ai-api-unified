@@ -4,6 +4,21 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.18.0
+
+### Added
+
+- `ai_api_unified.adk.UnifiedLlm`, a Google ADK model class. An ADK agent
+  calls models through ai-api-unified in the same process, with its routing,
+  fallback, cost reporting, and allow and deny lists. Tool calls, streaming,
+  thinking, output schemas, and model pins work. The class keeps nothing
+  between calls: each turn's history travels in the ADK session, so a new
+  instance on another server continues the conversation. Install the `adk`
+  extra (google-adk 2.10.0 or later).
+- `ai_api_unified.conversation_replay`: packs a conversation turn into one
+  string and unpacks it, for callers that store history in their own format.
+  It uses the same encoding as ai-api-unified-http's conversation tokens.
+
 ## 4.17.0
 
 ### Fixed

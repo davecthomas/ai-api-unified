@@ -8,8 +8,8 @@ ids. The first text or tool-call part also carries the turn's replay token in
 `Part.thought_signature`, prefixed so it is never mistaken for a Gemini
 signature. ADK stores the content with the session and sends it back on the
 next call, which is how a new UnifiedLlm on another server continues the
-conversation. A thought-only part would not do: ADK 1.x drops those from the
-history it sends.
+conversation. ADK keeps a part's signature in the history it sends to the
+model that wrote it.
 """
 
 from __future__ import annotations

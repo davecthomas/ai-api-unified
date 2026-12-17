@@ -1,4 +1,4 @@
-# ai-api-unified 4.17.0
+# ai-api-unified 4.18.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -222,6 +222,7 @@ poetry install --all-extras --with dev
 | `voyage`                         | Voyage AI embeddings (the `voyage` embeddings engine; `VOYAGE_API_KEY`) |
 | `bedrock_speech`                 | Nova Sonic speech-to-speech (`nova-sonic` engine): AWS's async Bedrock SDK, `aws-sdk-bedrock-runtime` over the CRT HTTP client. Python 3.12+ |
 | `openai_speech`                  | OpenAI Realtime speech-to-speech (`openai-realtime` engine): the OpenAI SDK and `websockets` |
+| `adk`                            | Google ADK model class (`ai_api_unified.adk.UnifiedLlm`): `google-adk` 2.10.0 or later; pair with the provider extras your agents use |
 | `video_frames`                   | Optional frame extraction helpers backed by ImageIO + Pillow           |
 | `azure_tts`                      | Azure Cognitive Services TTS (includes the `voice` audio deps)         |
 | `elevenlabs`                     | ElevenLabs TTS and STT (includes the `voice` audio deps)               |
@@ -918,6 +919,55 @@ Fable, Mythos, Gemini, and the OpenAI Responses API return it only when
 asked: pass `provider_options={"include_thinking": True}`. Older Claude
 models, Bedrock, and OpenAI-compatible servers return it whenever the model
 reasons. A Responses reasoning summary needs a verified OpenAI organization.
+
+### Google ADK agents (from 4.18.0)
+
+Google ADK talks to a model through a model class. `UnifiedLlm` is one. Give
+it to an agent, and every model call the agent makes goes through
+ai-api-unified.
+
+```python
+from google.adk.agents import LlmAgent
+from ai_api_unified.adk import UnifiedLlm
+
+agent = LlmAgent(
+    name="helper",
+    model=UnifiedLlm(),
+    instruction="You answer weather questions.",
+    tools=[get_weather],
+)
+```
+
+Install it with `pip install 'ai-api-unified[adk]'` and the provider extras
+your models need. It needs google-adk 2.10.0 or later.
+
+- `UnifiedLlm()` builds its client the way
+  `AIFactory.get_ai_completions_client()` does: from models.json and `.env`,
+  with the router and fallback chain. Pass `client=` to share one client
+  across agents. Pass `factory_options=` (the factory's arguments, such as
+  `config=`) to give one agent its own models.
+- `model="ai-api-unified/claude:claude-sonnet-4-5"` pins every call to one
+  model. A pinned agent answers in one piece when ADK asks for a stream.
+- `provider_options={"retry_policy": "none"}` turns off the provider SDK's
+  retries, for an agent whose runtime retries on its own.
+- Tool calls, streaming (`RunConfig(streaming_mode=StreamingMode.SSE)`),
+  `thinking_config`, temperature, the output token limit, the timeout, and
+  output schemas all reach the model. Gemini's Google Search, URL context,
+  code execution, and Maps tools become the library's built-in tools.
+- The class keeps nothing between calls. ADK stores each turn's provider
+  data in the session, on the turn's first text or tool-call part. A new
+  `UnifiedLlm` on another server reads it from there and continues the
+  conversation. Keep sessions in a store every server reads, such as ADK's
+  database or SQLite session service.
+- `UnifiedLlm` sends turns that another model class wrote as text, tool
+  calls and results included. That covers sessions that began before an
+  agent moved to `UnifiedLlm`.
+- When every model the client may use has failed, the call raises
+  `AiProviderRequestError`. Its `fallback_reason` says why.
+- `UnifiedLlm` refuses a file given by URI (`file_data`). Attach its bytes as
+  inline data.
+- PII redaction can't be used yet, because conversations refuse to run while
+  it is on.
 
 ### Built-in tools (from 4.15.0)
 

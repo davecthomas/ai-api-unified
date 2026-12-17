@@ -48,11 +48,15 @@ AREAS: tuple[str, ...] = (
     "videos",
     "voice",
     "speech_to_speech",
+    "adk",
 )
 
 # Test file basename -> areas it exercises. A file may carry several areas;
 # it runs when any of them is impacted.
 DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
+    # Google ADK model class (ai_api_unified.adk)
+    "test_adk_unified_llm.py": ("adk", "completions", "engine_anthropic"),
+    "test_adk_unified_llm_nonmock.py": ("adk",),
     # Core factory/registry/config surface
     "test_ai_api.py": ("core",),
     "test_env_settings_extra_keys.py": ("core",),
@@ -571,6 +575,8 @@ LIST_SOURCE_AREA_RULES: list[tuple[str, tuple[str, ...] | str]] = [
     ("src/ai_api_unified/videos/", ("videos",)),
     ("src/ai_api_unified/voice/", ("voice",)),
     ("src/ai_api_unified/speech_to_speech/", ("speech_to_speech",)),
+    ("src/ai_api_unified/adk/", ("adk",)),
+    ("src/ai_api_unified/conversation_replay.py", ("adk", "completions")),
     ("src/ai_api_unified/middleware/", ("middleware",)),
     ("src/ai_api_unified/pricing/", ("pricing", "middleware", "completions")),
     # Load-bearing shared modules: run everything.

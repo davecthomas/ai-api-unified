@@ -6000,4 +6000,4 @@ voyage = ["voyageai"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "df2da15e07a168f6f3462dafd7feea9a29f07e6c299294c868c34b8c95fc4756"
+content-hash = "dfcb872ecc82bf63666a51c22af5a48d3749ce7755918766d19051533bc24fbd"

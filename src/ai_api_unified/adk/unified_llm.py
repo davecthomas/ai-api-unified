@@ -31,6 +31,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from typing import Any, Final
 
+from google.adk.models import LlmCapabilities
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
@@ -46,11 +47,6 @@ from ..ai_base import (
 from ..ai_factory import AIFactory
 from .adk_request import AdkCallInput, call_input
 from .adk_response import partial_response, structured_response, turn_response
-
-try:
-    from google.adk.models import LlmCapabilities
-except ImportError:  # ADK 1.x reads no capabilities from a model.
-    LlmCapabilities = None
 
 # The model name ADK shows for this class, and the prefix of a pinned one:
 # "ai-api-unified/claude:claude-sonnet-4-5" pins every call to that model.
@@ -93,17 +89,13 @@ class UnifiedLlm(BaseLlm):
         return [rf"{MODEL_NAME}(/.+)?"]
 
     @property
-    def capabilities(self) -> Any:
+    def capabilities(self) -> LlmCapabilities:
         """
-        What ADK 2.x may ask of this model.
+        What ADK may ask of this model.
 
         A conversation with tools cannot also take a response schema, so
         ADK adds its own set_model_response tool when an agent has both.
-        ADK 1.x reads no capabilities and makes the same choice itself.
         """
-        if LlmCapabilities is None:
-            # Early return: ADK 1.x has no capabilities type.
-            return None
         # Normal return with the declared capabilities.
         return LlmCapabilities(output_schema_and_tools=False)
 
@@ -144,7 +136,9 @@ class UnifiedLlm(BaseLlm):
         Args:
             llm_request: ADK's request: the conversation, tools, and settings.
             stream: When True, yields partial responses as the model writes,
-                then one final response with the whole turn.
+                then one final response with the whole turn. A pinned model
+                answers in one response, since the library streams no pinned
+                call.
 
         Yields:
             ADK responses for the turn; the last one has partial=False.
@@ -193,7 +187,10 @@ class UnifiedLlm(BaseLlm):
         }
         if call.builtin_tools:
             dict_kwargs["builtin_tools"] = call.builtin_tools
-        if stream:
+        bool_pinned: bool = dict_options is not None and (
+            PROVIDER_OPTION_MODEL in dict_options
+        )
+        if stream and not bool_pinned:
             event: AIConversationStreamEvent
             async for event in client.asend_conversation_streaming(
                 call.system_prompt, call.messages, **dict_kwargs
