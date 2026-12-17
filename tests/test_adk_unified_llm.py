@@ -24,6 +24,7 @@ anthropic = pytest.importorskip("anthropic")
 
 from google.adk.agents import LlmAgent  # noqa: E402
 from google.adk.models.llm_request import LlmRequest  # noqa: E402
+from google.adk.models.registry import LLMRegistry  # noqa: E402
 from google.adk.runners import Runner  # noqa: E402
 from google.adk.sessions.sqlite_session_service import (  # noqa: E402
     SqliteSessionService,
@@ -501,7 +502,7 @@ class TestRequests:
             "note": {"type": "string"}
         }
         assert dict_call["tool_choice"] == AI_TOOL_CHOICE_ANY
-        assert dict_call["builtin_tools"] == ["web_search"]
+        assert [tool.kind for tool in dict_call["builtin_tools"]] == ["web_search"]
 
     def test_history_from_before_the_switch_becomes_text(self):
         """A turn another model class wrote has no token; it is sent as text."""
@@ -640,7 +641,184 @@ class TestRequests:
             call_input(_ScriptedCompletions(), [_user("hi")], config)
 
 
+def _function_tools(*names: str) -> types.Tool:
+    return types.Tool(
+        function_declarations=[types.FunctionDeclaration(name=name) for name in names]
+    )
+
+
+def _calling(mode: str, *names: str) -> types.ToolConfig:
+    return types.ToolConfig(
+        function_calling_config=types.FunctionCallingConfig(
+            mode=types.FunctionCallingConfigMode[mode],
+            allowed_function_names=list(names) or None,
+        )
+    )
+
+
+class TestToolLimits:
+    def test_mode_none_sends_no_function_tools(self):
+        config = types.GenerateContentConfig(
+            tools=[_function_tools("a", "b")], tool_config=_calling("NONE")
+        )
+        call = call_input(_ScriptedCompletions(), [_user("hi")], config)
+        assert call.tools == []
+        assert call.tool_choice is None
+
+    @pytest.mark.parametrize(
+        ("list_allowed", "list_sent", "str_choice"),
+        [
+            (["b", "c"], ["b", "c"], AI_TOOL_CHOICE_ANY),
+            (["c"], ["c"], "c"),
+            ([], ["a", "b", "c"], AI_TOOL_CHOICE_ANY),
+        ],
+    )
+    def test_mode_any_sends_only_allowed_tools(
+        self, list_allowed, list_sent, str_choice
+    ):
+        config = types.GenerateContentConfig(
+            tools=[_function_tools("a", "b", "c")],
+            tool_config=_calling("ANY", *list_allowed),
+        )
+        call = call_input(_ScriptedCompletions(), [_user("hi")], config)
+        assert [tool.name for tool in call.tools] == list_sent
+        assert call.tool_choice == str_choice
+
+    def test_mode_auto_sends_only_allowed_tools(self):
+        config = types.GenerateContentConfig(
+            tools=[_function_tools("a", "b")], tool_config=_calling("AUTO", "b")
+        )
+        call = call_input(_ScriptedCompletions(), [_user("hi")], config)
+        assert [tool.name for tool in call.tools] == ["b"]
+        assert call.tool_choice is None
+
+
+class TestBuiltinToolOptions:
+    def test_search_and_maps_options_are_passed_on(self):
+        config = types.GenerateContentConfig(
+            tools=[
+                types.Tool(
+                    google_search=types.GoogleSearch(
+                        time_range_filter=types.Interval(
+                            start_time="2026-01-01T00:00:00Z",
+                            end_time="2026-06-01T00:00:00Z",
+                        ),
+                        exclude_domains=["example.com"],
+                    )
+                ),
+                types.Tool(google_maps=types.GoogleMaps(enable_widget=True)),
+            ]
+        )
+        call = call_input(_ScriptedCompletions(), [_user("hi")], config)
+        dict_by_kind = {tool.kind: tool.options for tool in call.builtin_tools}
+        assert dict_by_kind["web_search"] == {
+            "exclude_domains": ["example.com"],
+            "time_range_filter": {
+                "start_time": "2026-01-01T00:00:00Z",
+                "end_time": "2026-06-01T00:00:00Z",
+            },
+        }
+        assert dict_by_kind["maps"] == {"enable_widget": True}
+
+    def test_unsupported_option_is_refused(self):
+        config = types.GenerateContentConfig(
+            tools=[
+                types.Tool(
+                    google_search_retrieval=types.GoogleSearchRetrieval(
+                        dynamic_retrieval_config=types.DynamicRetrievalConfig(
+                            dynamic_threshold=0.5
+                        )
+                    )
+                )
+            ]
+        )
+        with pytest.raises(ValueError, match="dynamic_retrieval_config"):
+            call_input(_ScriptedCompletions(), [_user("hi")], config)
+
+    def test_same_tool_twice_is_sent_once(self):
+        config = types.GenerateContentConfig(
+            tools=[
+                types.Tool(google_search=types.GoogleSearch()),
+                types.Tool(google_search_retrieval=types.GoogleSearchRetrieval()),
+            ]
+        )
+        call = call_input(_ScriptedCompletions(), [_user("hi")], config)
+        assert [tool.kind for tool in call.builtin_tools] == ["web_search"]
+
+    def test_output_schema_with_only_builtin_tools_is_refused(self):
+        client = _ScriptedCompletions()
+        request: LlmRequest = _request(
+            [_user("hi")],
+            tools=[types.Tool(google_search=types.GoogleSearch())],
+            response_json_schema={"type": "object", "properties": {}},
+        )
+        with pytest.raises(ValueError, match="built-in tools"):
+            asyncio.run(_collect(UnifiedLlm(client=client), request))
+        assert client.list_calls == []
+
+
+class TestThinkingSettings:
+    @pytest.mark.parametrize(
+        ("int_budget", "str_level"),
+        [
+            (0, "off"),
+            (512, "low"),
+            (1024, "low"),
+            (4096, "medium"),
+            (16_384, "high"),
+            (30_000, "max"),
+        ],
+    )
+    def test_budget_becomes_a_level(self, int_budget, str_level):
+        config = types.GenerateContentConfig(
+            thinking_config=types.ThinkingConfig(thinking_budget=int_budget)
+        )
+        call = call_input(_ScriptedCompletions(), [_user("hi")], config)
+        assert call.provider_options == {"thinking_level": str_level}
+
+    def test_dynamic_budget_keeps_the_client_level(self):
+        config = types.GenerateContentConfig(
+            thinking_config=types.ThinkingConfig(thinking_budget=-1)
+        )
+        call = call_input(_ScriptedCompletions(), [_user("hi")], config)
+        assert call.provider_options == {}
+
+    def test_include_thoughts_false_overrides_the_model_option(self):
+        client = _ScriptedCompletions(turns=[_turn(text="ok")])
+        request: LlmRequest = _request(
+            [_user("hi")],
+            thinking_config=types.ThinkingConfig(include_thoughts=False),
+        )
+        llm = UnifiedLlm(client=client, provider_options={"include_thinking": True})
+        asyncio.run(_collect(llm, request))
+        assert client.list_calls[0]["provider_options"] == {"include_thinking": False}
+
+
+class TestRegistry:
+    def test_model_strings_build_the_class(self):
+        assert LLMRegistry.resolve("ai-api-unified") is UnifiedLlm
+        agent = LlmAgent(name="pinned", model="ai-api-unified/claude:claude-sonnet-4-5")
+        llm = agent.canonical_model
+        assert isinstance(llm, UnifiedLlm)
+        assert llm.model == "ai-api-unified/claude:claude-sonnet-4-5"
+
+
 class TestReplayToken:
+    def test_bytes_survive_the_round_trip(self):
+        """Bedrock's encrypted reasoning is bytes, and must come back as is."""
+        list_messages = [
+            {
+                "role": "assistant",
+                "content": [
+                    {"reasoningContent": {"redactedContent": b"\x00\xffabcd"}},
+                    {"text": "Done."},
+                ],
+            }
+        ]
+        assert decode_turn_messages(encode_turn_messages(list_messages)) == (
+            list_messages
+        )
+
     def test_round_trip(self):
         list_messages = [{"role": "assistant", "content": [{"type": "text"}]}]
         assert decode_turn_messages(encode_turn_messages(list_messages)) == (

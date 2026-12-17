@@ -29,10 +29,12 @@ from ..ai_base import (
     AICompletionsPromptParamsBase,
     AITool,
 )
+from ..builtin_tools import AIBuiltinTool
 from ..completions.ai_fallback_completions import AiFallbackCompletions
 from ..completions.ai_router_completions import AiRouterCompletions
 from ..conversation_media import media_part
 from ..conversation_replay import AIConversationReplayError, decode_turn_messages
+from ..thinking import DICT_GEMINI_25_BUDGET, AIThinkingLevel
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -48,6 +50,14 @@ DICT_BUILTIN_TOOL_FIELDS: Final[dict[str, str]] = {
     "url_context": "web_fetch",
     "code_execution": "code_execution",
     "google_maps": "maps",
+}
+
+# The options of each Gemini provider-run tool that are passed on, under
+# Gemini's own names, in the built-in tool's `options`. An option not listed
+# is refused.
+DICT_BUILTIN_TOOL_OPTIONS: Final[dict[str, frozenset[str]]] = {
+    "google_search": frozenset({"time_range_filter", "exclude_domains"}),
+    "google_maps": frozenset({"enable_widget"}),
 }
 
 # The library's thinking level for each Gemini thinking level.
@@ -70,9 +80,9 @@ class AdkCallInput:
     Attributes:
         system_prompt: The agent's instructions.
         messages: History in the shapes the library takes.
-        tools: The agent's function tools.
+        tools: The function tools the request lets the model call.
         tool_choice: A tool the model must call, AI_TOOL_CHOICE_ANY, or None.
-        builtin_tools: Provider-run tools the agent asked for, by kind name.
+        builtin_tools: Provider-run tools the agent asked for.
         response_schema: The JSON Schema of the agent's output, or None.
         temperature: Sampling temperature, or None for the model default.
         max_response_tokens: Output budget, or None for the engine default.
@@ -84,7 +94,7 @@ class AdkCallInput:
     messages: list[dict[str, Any]]
     tools: list[AITool] = field(default_factory=list)
     tool_choice: str | None = None
-    builtin_tools: list[str] = field(default_factory=list)
+    builtin_tools: list[AIBuiltinTool] = field(default_factory=list)
     response_schema: dict[str, Any] | None = None
     temperature: float | None = None
     max_response_tokens: int | None = None
@@ -389,17 +399,44 @@ def _function_tool(declaration: types.FunctionDeclaration) -> AITool:
     )
 
 
+def _builtin_tool(str_field: str, object_config: Any) -> AIBuiltinTool:
+    """
+    One Gemini provider-run tool as the library's built-in tool, with the
+    options the library can send.
+
+    Raises:
+        ValueError: When the tool sets an option the library cannot send, so
+            a filter or a limit is never dropped without notice.
+    """
+    dict_options: dict[str, Any] = (
+        object_config.model_dump(mode="json", exclude_none=True)
+        if isinstance(object_config, BaseModel)
+        else {}
+    )
+    set_unsupported: set[str] = set(dict_options) - DICT_BUILTIN_TOOL_OPTIONS.get(
+        str_field, frozenset()
+    )
+    if set_unsupported:
+        raise ValueError(
+            f"UnifiedLlm cannot send the {str_field} option(s) "
+            f"{sorted(set_unsupported)}."
+        )
+    # Normal return with the configured built-in tool.
+    return AIBuiltinTool(kind=DICT_BUILTIN_TOOL_FIELDS[str_field], options=dict_options)
+
+
 def _tools(
     config: types.GenerateContentConfig,
-) -> tuple[list[AITool], list[str]]:
+) -> tuple[list[AITool], list[AIBuiltinTool]]:
     """
     The agent's function tools and the provider-run tools it asked for.
 
     Raises:
-        ValueError: When a tool is of a kind the library has no name for.
+        ValueError: When a tool is of a kind the library has no name for, or
+            sets an option the library cannot send.
     """
     list_tools: list[AITool] = []
-    list_builtin: list[str] = []
+    list_builtin: list[AIBuiltinTool] = []
     for tool in config.tools or []:
         if not isinstance(tool, types.Tool):
             raise ValueError(
@@ -417,26 +454,58 @@ def _tools(
                 f"UnifiedLlm has no equivalent for ADK tool kind(s) "
                 f"{sorted(set_other)}."
             )
-        for str_field, str_kind in DICT_BUILTIN_TOOL_FIELDS.items():
-            if getattr(tool, str_field, None) is not None and (
-                str_kind not in list_builtin
-            ):
-                list_builtin.append(str_kind)
+        for str_field in DICT_BUILTIN_TOOL_FIELDS:
+            object_config: Any = getattr(tool, str_field, None)
+            if object_config is None:
+                continue
+            builtin: AIBuiltinTool = _builtin_tool(str_field, object_config)
+            existing: AIBuiltinTool | None = next(
+                (item for item in list_builtin if item.kind == builtin.kind), None
+            )
+            if existing is None:
+                list_builtin.append(builtin)
+            elif existing != builtin:
+                raise ValueError(
+                    f"UnifiedLlm got the built-in tool {builtin.kind} twice "
+                    "with different options."
+                )
     # Normal return with function and built-in tools.
     return list_tools, list_builtin
 
 
-def _tool_choice(config: types.GenerateContentConfig) -> str | None:
-    """The tool the model must call, AI_TOOL_CHOICE_ANY, or None."""
+def _allowed_tools(
+    config: types.GenerateContentConfig, list_tools: list[AITool]
+) -> tuple[list[AITool], str | None]:
+    """
+    The function tools the request lets the model call, and the tool choice.
+
+    Mode NONE sends no function tools. `allowed_function_names` keeps only
+    the tools it names. Mode ANY requires a call: to the one tool left, or to
+    any of them.
+
+    Returns:
+        The tools to send and the tool choice (a tool name,
+        AI_TOOL_CHOICE_ANY, or None for the model's own choice).
+    """
     calling: types.FunctionCallingConfig | None = (
         config.tool_config.function_calling_config if config.tool_config else None
     )
-    if calling is None or calling.mode != types.FunctionCallingConfigMode.ANY:
-        # Early return: the model chooses.
-        return None
-    list_names: list[str] = list(calling.allowed_function_names or [])
-    # Normal return with the one allowed tool, or any tool.
-    return list_names[0] if len(list_names) == 1 else AI_TOOL_CHOICE_ANY
+    if calling is None:
+        # Early return: every tool, and the model chooses.
+        return list_tools, None
+    if calling.mode == types.FunctionCallingConfigMode.NONE:
+        # Early return: the model may call no function tool.
+        return [], None
+    if calling.allowed_function_names:
+        set_names: set[str] = set(calling.allowed_function_names)
+        list_tools = [tool for tool in list_tools if tool.name in set_names]
+    if calling.mode != types.FunctionCallingConfigMode.ANY or not list_tools:
+        # Early return: the model chooses among the tools left.
+        return list_tools, None
+    # Normal return with a required call: to the one tool, or to any of them.
+    return list_tools, (
+        list_tools[0].name if len(list_tools) == 1 else AI_TOOL_CHOICE_ANY
+    )
 
 
 def system_prompt_text(config: types.GenerateContentConfig) -> str:
@@ -466,6 +535,35 @@ def system_prompt_text(config: types.GenerateContentConfig) -> str:
     return str_prompt or AICompletionsPromptParamsBase.DEFAULT_SYSTEM_PROMPT
 
 
+def thinking_level_for_budget(int_budget: int) -> str | None:
+    """
+    The library's thinking level for a Gemini thinking budget.
+
+    The library sets thinking by level on every engine. A budget becomes
+    the lowest level whose Gemini 2.5 budget covers it (1024 tokens is low,
+    8192 medium, 16384 high, more is max). 0 turns thinking off, and -1
+    (the model decides) leaves the client's level in place.
+
+    Args:
+        int_budget: ADK's `thinking_budget`.
+
+    Returns:
+        The level name, or None to keep the client's level.
+    """
+    if int_budget < 0:
+        # Early return: the model decides, as the client's level does.
+        return None
+    if int_budget == 0:
+        # Early return: no thinking.
+        return AIThinkingLevel.OFF.value
+    for level, int_level_budget in DICT_GEMINI_25_BUDGET.items():
+        if level is not AIThinkingLevel.OFF and int_budget <= int_level_budget:
+            # Early return with the lowest level that covers the budget.
+            return level.value
+    # Normal return: more than every level's budget.
+    return AIThinkingLevel.MAX.value
+
+
 def _thinking_options(config: types.GenerateContentConfig) -> dict[str, Any]:
     """The library's thinking options for ADK's thinking config."""
     thinking: types.ThinkingConfig | None = config.thinking_config
@@ -475,14 +573,18 @@ def _thinking_options(config: types.GenerateContentConfig) -> dict[str, Any]:
         return dict_options
     level: Any = getattr(thinking, "thinking_level", None)
     str_level_name: str = str(getattr(level, "name", level or "")).upper()
+    str_level: str | None = None
     if str_level_name in DICT_THINKING_LEVELS:
-        dict_options[AIBaseCompletions.PROVIDER_OPTION_THINKING] = DICT_THINKING_LEVELS[
-            str_level_name
-        ]
-    elif thinking.thinking_budget == 0:
-        dict_options[AIBaseCompletions.PROVIDER_OPTION_THINKING] = "off"
-    if thinking.include_thoughts:
-        dict_options[AIBaseCompletions.PROVIDER_OPTION_INCLUDE_THINKING] = True
+        str_level = DICT_THINKING_LEVELS[str_level_name]
+    elif thinking.thinking_budget is not None:
+        str_level = thinking_level_for_budget(thinking.thinking_budget)
+    if str_level is not None:
+        dict_options[AIBaseCompletions.PROVIDER_OPTION_THINKING] = str_level
+    if thinking.include_thoughts is not None:
+        # An explicit False overrides a UnifiedLlm-wide include_thinking.
+        dict_options[AIBaseCompletions.PROVIDER_OPTION_INCLUDE_THINKING] = bool(
+            thinking.include_thoughts
+        )
     # Normal return with the mapped options.
     return dict_options
 
@@ -518,7 +620,8 @@ def call_input(
         ValueError: When the request uses something the library cannot send.
     """
     config = config or types.GenerateContentConfig()
-    list_tools, list_builtin = _tools(config)
+    list_declared, list_builtin = _tools(config)
+    list_tools, str_tool_choice = _allowed_tools(config, list_declared)
     float_timeout: float | None = None
     if config.http_options is not None and config.http_options.timeout:
         # ADK and google-genai give the timeout in milliseconds.
@@ -528,7 +631,7 @@ def call_input(
         system_prompt=system_prompt_text(config),
         messages=history_messages(client, contents),
         tools=list_tools,
-        tool_choice=_tool_choice(config) if list_tools else None,
+        tool_choice=str_tool_choice,
         builtin_tools=list_builtin,
         response_schema=_response_schema(config),
         temperature=config.temperature,

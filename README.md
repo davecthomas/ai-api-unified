@@ -948,12 +948,27 @@ your models need. It needs google-adk 2.10.0 or later.
   `config=`) to give one agent its own models.
 - `model="ai-api-unified/claude:claude-sonnet-4-5"` pins every call to one
   model. A pinned agent answers in one piece when ADK asks for a stream.
+- Importing `ai_api_unified.adk` registers the class with ADK, so an agent
+  can also name it as a string: `LlmAgent(model="ai-api-unified")`, or the
+  pinned form above.
 - `provider_options={"retry_policy": "none"}` turns off the provider SDK's
   retries, for an agent whose runtime retries on its own.
 - Tool calls, streaming (`RunConfig(streaming_mode=StreamingMode.SSE)`),
-  `thinking_config`, temperature, the output token limit, the timeout, and
-  output schemas all reach the model. Gemini's Google Search, URL context,
-  code execution, and Maps tools become the library's built-in tools.
+  temperature, the output token limit, the timeout, and output schemas all
+  reach the model.
+- `tool_config` limits the tools the model sees. Mode `NONE` sends no
+  function tools, and `allowed_function_names` sends only the tools it names.
+- `thinking_config` sets the library's thinking level. A `thinking_budget`
+  becomes the lowest level whose Gemini 2.5 budget covers it (1024 tokens is
+  low, 8192 medium, 16384 high, more is max), and 0 turns thinking off.
+  `include_thoughts=False` turns off thinking text even when `UnifiedLlm`'s
+  `provider_options` turn it on.
+- Gemini's Google Search, URL context, code execution, and Maps tools become
+  the library's built-in tools. Search passes on `time_range_filter` and
+  `exclude_domains`, and Maps passes on `enable_widget`, under Gemini's
+  names. `UnifiedLlm` refuses any other option. It also refuses an agent
+  with an output schema and only built-in tools, because structured output
+  takes no tools.
 - The class keeps nothing between calls. ADK stores each turn's provider
   data in the session, on the turn's first text or tool-call part. A new
   `UnifiedLlm` on another server reads it from there and continues the

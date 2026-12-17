@@ -162,6 +162,12 @@ class UnifiedLlm(BaseLlm):
             call.max_response_tokens or self.max_response_tokens
         )
         if call.response_schema is not None and not call.tools:
+            if call.builtin_tools:
+                raise ValueError(
+                    "UnifiedLlm cannot combine an output schema with built-in "
+                    "tools: structured output takes no tools. Drop the "
+                    "output_schema, or the built-in tools."
+                )
             dict_structured_kwargs: dict[str, Any] = {}
             if int_max_tokens is not None:
                 dict_structured_kwargs["max_response_tokens"] = int_max_tokens

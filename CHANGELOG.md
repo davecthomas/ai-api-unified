@@ -18,6 +18,7 @@ version lives in `pyproject.toml` (see the README release section).
 - `ai_api_unified.conversation_replay`: packs a conversation turn into one
   string and unpacks it, for callers that store history in their own format.
   It uses the same encoding as ai-api-unified-http's conversation tokens.
+  Bytes, such as Bedrock's encrypted reasoning, come back unchanged.
 
 ## 4.17.0
 
