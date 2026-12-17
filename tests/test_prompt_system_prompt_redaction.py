@@ -8,6 +8,7 @@ and leave the caller's parameters unchanged.
 """
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from ai_api_unified.ai_base import (
     AICompletionsPromptParamsBase,
     AIStructuredPrompt,
 )
+from ai_api_unified.builtin_tools import AIBuiltinToolKind, normalize_builtin_tools
 
 SYSTEM: str = "You assist Olivia with her account."
 REDACTED_SYSTEM: str = "You assist <PERSON> with her account."
@@ -189,3 +191,45 @@ def test_params_without_a_system_prompt_pass_through_as_given() -> None:
     params = AICompletionsPromptParamsBase()
     assert engine._redacted_prompt_params(params) is params
     assert isinstance(params, BaseModel)
+
+
+class _BuiltinToolEngine(_RecordingEngine):
+    """Accepts any built-in tool and records the one-turn stream it opens."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.list_messages: list[Any] = []
+
+    @property
+    def capabilities(self) -> AICompletionsCapabilitiesBase:
+        return AICompletionsCapabilitiesBase(
+            context_window_length=1000, supports_streaming=True, supports_tool_use=True
+        )
+
+    def _checked_builtin_tools(self, builtin_tools: Any, list_tools: Any) -> Any:
+        return normalize_builtin_tools(builtin_tools)
+
+    def _require_no_caller_run(self, tuple_tools: Any) -> None:
+        return None
+
+    def _send_conversation_streaming_provider(self, **kwargs: Any) -> Any:
+        self.list_system.append(kwargs["system_prompt"])
+        self.list_messages.append(kwargs["messages"])
+        yield SimpleNamespace(text="chunk", turn=None)
+
+
+def test_builtin_tools_stream_redacts_prompt_and_system_prompt_once() -> None:
+    engine = _BuiltinToolEngine()
+    engine.pii_middleware = _CountingPiiMiddleware("input_only")
+    params = AICompletionsPromptParamsBase(
+        system_prompt=SYSTEM, builtin_tools=[AIBuiltinToolKind.WEB_SEARCH]
+    )
+    chunks = list(
+        engine.send_prompt_streaming("Find Olivia's order.", other_params=params)
+    )
+    assert chunks == ["chunk"]
+    assert engine.list_system == [REDACTED_SYSTEM]
+    assert "Olivia" not in repr(engine.list_messages)
+    assert "<PERSON>" in repr(engine.list_messages)
+    # One redaction for the prompt and one for the system prompt.
+    assert engine.pii_middleware.int_calls == 2

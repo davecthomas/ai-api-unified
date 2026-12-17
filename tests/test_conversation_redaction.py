@@ -367,6 +367,96 @@ class TestCallerMessages:
         )
         assert list_out[0]["content"] == [dict_neutral, dict_claude_image]
 
+    def test_media_text_fields_are_redacted_and_bytes_kept(self):
+        dict_claude_pdf = {
+            "type": "document",
+            "source": {
+                "type": "base64",
+                "media_type": "application/pdf",
+                "data": SECRET,
+            },
+            "title": f"{SECRET} resume.pdf",
+            "context": f"Uploaded by {SECRET}",
+        }
+        dict_neutral_pdf = {
+            "type": "media",
+            "mime_type": "application/pdf",
+            "data": SECRET,
+            "filename": f"{SECRET}.pdf",
+        }
+        dict_openai_pdf = {
+            "type": "input_file",
+            "file_data": "data:application/pdf;base64,QUJD",
+            "filename": f"{SECRET}.pdf",
+        }
+        list_out = redact_caller_messages(
+            [
+                {
+                    "role": "user",
+                    "content": [dict_claude_pdf, dict_neutral_pdf, dict_openai_pdf],
+                }
+            ],
+            _redact,
+        )
+        claude_pdf, neutral_pdf, openai_pdf = list_out[0]["content"]
+        assert claude_pdf["title"] == f"{MASK} resume.pdf"
+        assert claude_pdf["context"] == f"Uploaded by {MASK}"
+        assert claude_pdf["source"] == dict_claude_pdf["source"]
+        assert neutral_pdf["filename"] == f"{MASK}.pdf"
+        assert neutral_pdf["data"] == SECRET
+        assert openai_pdf["filename"] == f"{MASK}.pdf"
+        assert openai_pdf["file_data"] == dict_openai_pdf["file_data"]
+
+    def test_chat_pdf_file_name_is_redacted(self):
+        dict_file = {
+            "type": "file",
+            "file": {
+                "file_data": "data:application/pdf;base64,QUJD",
+                "filename": f"{SECRET}.pdf",
+            },
+        }
+        list_out = redact_caller_messages(
+            [{"role": "user", "content": [dict_file]}], _redact
+        )
+        dict_out = list_out[0]["content"][0]["file"]
+        assert dict_out["filename"] == f"{MASK}.pdf"
+        assert dict_out["file_data"] == dict_file["file"]["file_data"]
+
+    def test_bedrock_pdf_name_is_redacted_into_allowed_characters(self):
+        dict_document = {
+            "document": {
+                "format": "pdf",
+                "name": f"{SECRET} resume",
+                "source": {"bytes": SECRET.encode("utf-8")},
+            }
+        }
+        list_out = redact_caller_messages(
+            [{"role": "user", "content": [dict_document]}], _redact
+        )
+        dict_out = list_out[0]["content"][0]["document"]
+        assert dict_out["name"] == "[PERSON] resume"
+        assert dict_out["source"] == dict_document["document"]["source"]
+
+    @pytest.mark.parametrize("str_role", ["system", "developer"])
+    def test_system_and_developer_messages_are_redacted(self, str_role):
+        list_out = redact_caller_messages(
+            [{"role": str_role, "content": f"You help {SECRET}."}], _redact
+        )
+        assert list_out[0]["content"] == f"You help {MASK}."
+
+    def test_speaker_name_is_redacted_into_allowed_characters(self):
+        list_out = redact_caller_messages(
+            [{"role": "user", "name": SECRET, "content": "hi"}], _redact
+        )
+        assert list_out[0]["name"] == "PERSON"
+
+    def test_tool_message_name_stays(self):
+        list_out = redact_caller_messages(
+            [{"role": "tool", "name": SECRET, "tool_call_id": "c1", "content": "x"}],
+            _redact,
+        )
+        assert list_out[0]["name"] == SECRET
+
     def test_unknown_fields_are_redacted(self):
         list_out = redact_caller_messages(
             [{"role": "user", "content": [{"type": "new_kind", "body": SECRET}]}],
@@ -386,6 +476,8 @@ class TestCallerMessages:
         assert is_caller_message({"role": "user", "content": "x"})
         assert is_caller_message({"role": "tool", "content": "x"})
         assert is_caller_message({"type": "function_call_output", "output": "x"})
+        assert is_caller_message({"role": "system", "content": "x"})
+        assert is_caller_message({"role": "developer", "content": "x"})
         assert not is_caller_message({"role": "assistant", "content": "x"})
         assert not is_caller_message({"role": "model", "parts": []})
         assert not is_caller_message({"type": "reasoning", "summary": []})

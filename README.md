@@ -4571,10 +4571,11 @@ Notes:
 
 - **Input** (`input_only` or `input_output`): the library redacts the
   system prompt and every message you supply before the call. That covers
-  user text, text files and their names, and tool results in each engine's
-  format. The model's own earlier turns go back unchanged: the model only
-  saw redacted text, and its provider checks the signatures on them. Images,
-  PDFs, and audio pass through unredacted.
+  user, system, and developer messages, a speaker's `name`, text files and
+  their names, and tool results in each engine's format. The model's own
+  earlier turns go back unchanged: the model only saw redacted text, and its
+  provider checks the signatures on them. Images, PDFs, and audio keep their
+  bytes, and the library redacts their titles and file names.
 - **Output** (`output_only` or `input_output`): the library redacts the
   turn's `text` and `thinking_text`. It leaves `raw_content` and
   `tool_calls` as the model wrote them, because `raw_content` goes back to

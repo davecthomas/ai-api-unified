@@ -24,6 +24,13 @@ version lives in `pyproject.toml` (see the README release section).
   `system_prompt` argument and `other_params.system_prompt`. They redacted
   only the prompt before, so a name in the system prompt reached the
   provider. The caller's parameters stay unchanged.
+- Conversation redaction covers three more fields under input redaction:
+  `system` and `developer` messages in the history, a user, system, or
+  developer message's `name` (the speaker; a tool's `name` stays), and the
+  title, context, and file name of a PDF, image, or audio part, whose bytes
+  stay as given. Redacted names keep to the characters each provider
+  accepts, such as `REDACTED_NAME` for an OpenAI speaker and
+  `[REDACTED NAME] resume` for a Bedrock document.
 - The `similarity_score` extra allows `numpy>=2.2.6,<3` instead of exactly
   2.2.6, which has no 3.14 wheel.
 - On Python 3.14 only, four dependencies start at a release with 3.14
