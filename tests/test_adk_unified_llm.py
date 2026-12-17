@@ -414,6 +414,26 @@ class TestResponses:
         assert list_responses[1].content.parts[0].text == "Hello"
         assert list_responses[3].content.parts[0].text == "Hello there."
 
+    @pytest.mark.parametrize(
+        ("str_direction", "bool_streams"),
+        [("input_output", False), ("output_only", False), ("input_only", True)],
+    )
+    def test_output_redaction_answers_in_one_response(
+        self, str_direction, bool_streams
+    ):
+        """A stream cannot be redacted, so output redaction turns it off."""
+        client = _ScriptedCompletions(
+            turns=[_turn(text="Whole answer.")],
+            stream_events=[AIConversationStreamEvent(turn=_turn(text="Streamed."))],
+        )
+        client.pii_middleware = Mock(bool_enabled=True, str_direction=str_direction)
+        list_responses = asyncio.run(
+            _collect(UnifiedLlm(client=client), _request([_user("hi")]), stream=True)
+        )
+        str_expected: str = "Streamed." if bool_streams else "Whole answer."
+        assert list_responses[-1].content.parts[0].text == str_expected
+        assert len(client.list_calls) == 1
+
     def test_pinned_model_answers_in_one_response_when_streaming(self):
         """The library refuses a model pin on a streamed turn."""
         client = _ScriptedCompletions(

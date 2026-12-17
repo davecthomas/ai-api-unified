@@ -40,6 +40,7 @@ from ai_api_unified.ai_base import (
 )
 from ai_api_unified.ai_provider_exceptions import (
     AiProviderCapabilityUnsupportedError,
+    AiProviderConfigurationError,
     AiProviderDependencyUnavailableError,
 )
 from ai_api_unified.completions.ai_fallback_completions import (
@@ -932,6 +933,16 @@ class TestConversations:
 
 
 class TestStreaming:
+    def test_conversation_stream_refused_under_output_redaction(self) -> None:
+        """The wrapper refuses before routing, as every engine would."""
+        wrapper = _chain(_FakeEngine("p"), _FakeEngine("f"))
+        wrapper.pii_middleware = Mock(bool_enabled=True, str_direction="input_output")
+        with pytest.raises(AiProviderConfigurationError, match="input_only"):
+            wrapper.send_conversation_streaming(
+                "sys", [{"role": "user", "content": "hi"}]
+            )
+        wrapper.builder.assert_not_called()
+
     def test_failure_before_first_chunk_fails_over(self) -> None:
         wrapper = _chain(_FakeEngine("p", fail=_err(R.UNAVAILABLE)), _FakeEngine("f"))
         assert list(wrapper.send_prompt_streaming("hi")) == ["f-1", "f-2"]

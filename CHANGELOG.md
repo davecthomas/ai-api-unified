@@ -4,17 +4,47 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
-## 4.19.0
+## 4.20.0
 
 ### Added
 
-- Optional `task_type` for the Gemini embeddings client
-  (`GoogleGeminiEmbeddings(task_type=...)` or the `EMBEDDING_TASK_TYPE`
-  setting). Gemini returns different vectors per task type, so a stored index
-  stays valid only when queries and documents use the task type that built it.
-  The value goes to the API as given, for example `SEMANTIC_SIMILARITY`. It
-  applies to single, batch, and multimodal requests. When it is not set, the
-  request has no `task_type`, as before.
+- Python 3.14 support. `requires-python` is now `>=3.11,<3.15`, and CI tests
+  3.11 through 3.14. Every extra installs on 3.14 from prebuilt wheels.
+- Optional `task_type` for the Gemini embeddings client: set
+  `embeddings.task_type` in `models.json` or pass
+  `GoogleGeminiEmbeddings(task_type=...)`. `gemini-embedding-001` returns
+  different vectors per task type, so a stored index stays valid only when
+  queries and documents use the task type that built it;
+  `gemini-embedding-2` accepts the field and returns the same vectors. The
+  value goes to the API as given, for example `SEMANTIC_SIMILARITY`, on
+  single, batch, and multimodal requests. When it is not set, requests have
+  no `task_type`, as before. The response cache keys on it.
+
+### Changed
+
+- The `similarity_score` extra allows `numpy>=2.2.6,<3` instead of exactly
+  2.2.6, which has no 3.14 wheel.
+- On Python 3.14 only, four dependencies start at a release with 3.14
+  wheels, so nothing compiles from source: numpy 2.3.2, Pillow 11.3.0,
+  PyYAML 6.0.3, and spaCy 3.8.16, excluding spaCy 3.8.20, which shipped no
+  3.14 wheels. Python 3.11 to 3.13 keep their old minimums.
+
+## 4.19.0
+
+### Changed
+
+- PII redaction now covers conversations. `send_conversation`,
+  `asend_conversation`, and `send_structured_output` with `messages` used to
+  raise `AiProviderConfigurationError` while redaction was on. Now the
+  system prompt and the caller's messages (user text, text files and their
+  names, and tool results, in every engine's format) are redacted before
+  the call, and the model's own turns go back unchanged. With output redaction, the turn's `text` and `thinking_text`
+  are redacted.
+- `send_conversation_streaming` runs under `input_only` redaction. It still
+  raises when redaction covers output, and so do the fallback and router
+  clients.
+- `ai_api_unified.adk.UnifiedLlm` answers in one response when redaction
+  covers output.
 
 ## 4.18.0
 

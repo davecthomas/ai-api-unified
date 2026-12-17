@@ -252,6 +252,12 @@ def _is_text_mime(str_mime: str) -> bool:
     return str_mime.startswith("text/") or str_mime in TUPLE_TEXT_LIKE_MIME_TYPES
 
 
+def is_text_mime(mime_type: Any) -> bool:
+    """True for a media type, as a caller wrote it, whose bytes are text."""
+    # Normal return with the check on the normalized type.
+    return _is_text_mime(_normalized_mime(mime_type))
+
+
 def _matches_signature(str_mime: str, data: bytes) -> bool:
     """True when the bytes start the way files of the type do."""
     if str_mime == "image/png":
@@ -405,6 +411,7 @@ __all__ = [
     "NeutralPart",
     "has_neutral_media",
     "is_neutral_content",
+    "is_text_mime",
     "joined_text",
     "media_part",
     "media_text",

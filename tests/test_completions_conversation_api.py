@@ -12,7 +12,6 @@ import json
 from typing import Any
 import logging
 import os
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -30,7 +29,6 @@ from ai_api_unified.ai_base import (  # noqa: E402
 )
 from ai_api_unified.ai_provider_exceptions import (  # noqa: E402
     AiProviderCapabilityUnsupportedError,
-    AiProviderConfigurationError,
     AiProviderRequestError,
 )
 from ai_api_unified.completions.ai_anthropic_completions import (  # noqa: E402
@@ -293,12 +291,6 @@ class TestSendConversation:
             stub.send_conversation("sys", [{"role": "user", "content": "hi"}])
         with pytest.raises(AiProviderCapabilityUnsupportedError):
             stub.build_tool_result_message(tool_call_id="x", result={}, is_error=False)
-
-    def test_pii_middleware_refuses_conversation(self):
-        client = _build_client()
-        client.pii_middleware = SimpleNamespace(bool_enabled=True)
-        with pytest.raises(AiProviderConfigurationError, match="PII redaction"):
-            client.send_conversation("sys", [{"role": "user", "content": "hi"}])
 
     def test_provider_options_merge_and_reserved_retry_key(self):
         client = _build_client()

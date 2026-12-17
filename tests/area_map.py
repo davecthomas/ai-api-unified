@@ -143,6 +143,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_anthropic_batches.py": ("completions", "engine_anthropic"),
     "test_anthropic_completions.py": ("completions", "engine_anthropic"),
     "test_completions_conversation_api.py": ("completions", "engine_anthropic"),
+    "test_conversation_redaction.py": ("completions", "middleware", "engine_anthropic"),
     "test_conversation_streaming.py": ("completions", "engine_anthropic"),
     "test_conversation_streaming_engines.py": (
         "completions",
@@ -578,6 +579,10 @@ LIST_SOURCE_AREA_RULES: list[tuple[str, tuple[str, ...] | str]] = [
     ("src/ai_api_unified/speech_to_speech/", ("speech_to_speech",)),
     ("src/ai_api_unified/adk/", ("adk",)),
     ("src/ai_api_unified/conversation_replay.py", ("adk", "completions")),
+    (
+        "src/ai_api_unified/conversation_redaction.py",
+        ("adk", "completions", "middleware"),
+    ),
     ("src/ai_api_unified/middleware/", ("middleware",)),
     ("src/ai_api_unified/pricing/", ("pricing", "middleware", "completions")),
     # Load-bearing shared modules: run everything.
