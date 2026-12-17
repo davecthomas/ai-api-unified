@@ -117,7 +117,14 @@ from ai_api_unified.builtin_tools import (
     normalize_builtin_tools,
 )
 from ai_api_unified.pricing.model_pricing import AIModelPricing
-from ai_api_unified.middleware.pii_redactor import AiApiPiiMiddleware
+from ai_api_unified.middleware.pii_redactor import (
+    DIRECTION_INPUT_ONLY,
+    DIRECTION_INPUT_OUTPUT,
+    DIRECTION_NONE,
+    DIRECTION_OUTPUT_ONLY,
+    AiApiPiiMiddleware,
+)
+from ai_api_unified.conversation_redaction import redact_caller_messages
 from ai_api_unified.thinking import (
     COMPLETIONS_THINKING_KEY,
     DEFAULT_THINKING_LEVEL,
@@ -6818,8 +6825,6 @@ class AIBaseCompletions(AIBase):
 
         Raises:
             ValueError: When the request shape is invalid.
-            AiProviderConfigurationError: When PII redaction is enabled with
-                caller-managed messages, whose opaque content cannot be redacted.
         """
         if (response_model is None) == (response_schema is None):
             raise ValueError(
@@ -6833,13 +6838,6 @@ class AIBaseCompletions(AIBase):
         bool_has_messages: bool = bool(messages)
         if not bool_has_prompt and not bool_has_messages:
             raise ValueError("Provide prompt, messages, or both.")
-        if bool_has_messages and self.pii_middleware.bool_enabled:
-            raise AiProviderConfigurationError(
-                "send_structured_output with caller-managed messages is "
-                "unavailable while PII redaction middleware is enabled: "
-                "replayed message content is opaque and cannot be redacted. "
-                "Use the prompt parameter, or disable the PII redaction profile."
-            )
         int_context_window: int = self.capabilities.context_window_length
         if int_context_window > 0 and max_response_tokens > int_context_window:
             raise ValueError(
@@ -6955,6 +6953,87 @@ class AIBaseCompletions(AIBase):
             "conversation messages."
         )
 
+    def _redaction_direction(self) -> str:
+        """The PII middleware's direction, or "none" when it is off."""
+        middleware: Any = self.pii_middleware
+        if not getattr(middleware, "bool_enabled", False):
+            # Early return: redaction is off.
+            return DIRECTION_NONE
+        # Normal return with the configured direction.
+        return str(getattr(middleware, "str_direction", DIRECTION_NONE))
+
+    def _output_redaction_on(self) -> bool:
+        """True when the PII middleware redacts model output."""
+        # Normal return with the output-direction check.
+        return self._redaction_direction() in (
+            DIRECTION_OUTPUT_ONLY,
+            DIRECTION_INPUT_OUTPUT,
+        )
+
+    def _refuse_stream_under_output_redaction(self) -> None:
+        """
+        Refuses a streamed conversation when the PII middleware redacts
+        output, since redaction cannot be guaranteed across chunk
+        boundaries. Input redaction alone streams.
+
+        Raises:
+            AiProviderConfigurationError: Output redaction is on.
+        """
+        if self._output_redaction_on():
+            raise AiProviderConfigurationError(
+                "Streamed conversations are unavailable while PII redaction "
+                "covers output: redaction cannot be guaranteed across stream "
+                "chunk boundaries. Use send_conversation, or set the PII "
+                "redaction direction to input_only."
+            )
+        # Normal return: the stream may open.
+        return None
+
+    def _redacted_messages(
+        self, messages: list[dict[str, Any]] | None
+    ) -> list[dict[str, Any]] | None:
+        """
+        A conversation history with the caller's messages redacted, when the
+        PII middleware redacts input. See conversation_redaction.py.
+
+        Args:
+            messages: The normalized history, or None.
+
+        Returns:
+            The redacted copy, or `messages` itself when input is not
+            redacted.
+        """
+        if not messages or self._redaction_direction() not in (
+            DIRECTION_INPUT_ONLY,
+            DIRECTION_INPUT_OUTPUT,
+        ):
+            # Early return: nothing to redact.
+            return messages
+        # Normal return with the caller's messages redacted.
+        return redact_caller_messages(messages, self.pii_middleware.process_input)
+
+    def _redacted_turn(self, turn: AITurnResult) -> AITurnResult:
+        """
+        A conversation turn with its text and thinking text redacted, when
+        the PII middleware redacts output.
+
+        raw_content and tool_calls stay as the model wrote them: raw_content
+        goes back to the same provider on the next turn, and a tool call's
+        arguments are the input the caller's tool runs on.
+        """
+        if not self._output_redaction_on():
+            # Early return: output is not redacted.
+            return turn
+        dict_update: dict[str, Any] = {}
+        if turn.text:
+            dict_update["text"] = self.pii_middleware.process_output(turn.text)
+        if turn.thinking_text:
+            dict_update["thinking_text"] = self.pii_middleware.process_output(
+                turn.thinking_text
+            )
+        # Normal return with the redacted copy, or the turn when it has no text.
+        return turn.model_copy(update=dict_update) if dict_update else turn
+
     def _validate_conversation_request(
         self,
         *,
@@ -6975,18 +7054,9 @@ class AIBaseCompletions(AIBase):
 
         Raises:
             ValueError: When the request shape is invalid.
-            AiProviderConfigurationError: When PII redaction is enabled;
-                conversation replay content is opaque and cannot be redacted.
         """
         if not messages:
             raise ValueError("messages cannot be empty.")
-        if self.pii_middleware.bool_enabled:
-            raise AiProviderConfigurationError(
-                "send_conversation is unavailable while PII redaction "
-                "middleware is enabled: replayed assistant turns and tool "
-                "results are opaque and cannot be redacted. Disable the PII "
-                "redaction middleware profile to use conversation turns."
-            )
         list_tools: list[AITool] = list(tools or [])
         if tool_choice == AI_TOOL_CHOICE_ANY:
             if not list_tools:
@@ -7090,7 +7160,9 @@ class AIBaseCompletions(AIBase):
                     response_schema=dict_effective_schema,
                     system_prompt=system_prompt,
                     prompt=prompt,
-                    messages=self._normalize_messages(messages),
+                    messages=self._redacted_messages(
+                        self._normalize_messages(messages)
+                    ),
                     max_response_tokens=max_response_tokens,
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=provider_options,
@@ -7321,7 +7393,9 @@ class AIBaseCompletions(AIBase):
         tuple_builtin_tools: tuple[AIBuiltinTool, ...] = self._checked_builtin_tools(
             builtin_tools, list_tools
         )
-        list_messages: list[dict[str, Any]] = self._normalize_messages(messages) or []
+        list_messages: list[dict[str, Any]] = (
+            self._redacted_messages(self._normalize_messages(messages)) or []
+        )
         # Before any per-call context is set, so a bad value leaves none behind.
         self._validated_temperature(temperature)
         provider_options, thinking_override = self._split_thinking_option(
@@ -7358,8 +7432,8 @@ class AIBaseCompletions(AIBase):
             if token_purpose is not None:
                 reset_observability_context(token_purpose)
         # Normal return with the provider-implemented conversation turn.
-        return self._stamp_temperature(
-            self._stamp_thinking(turn_result), temperature_call
+        return self._redacted_turn(
+            self._stamp_temperature(self._stamp_thinking(turn_result), temperature_call)
         )
 
     def _send_conversation_provider(
@@ -7820,7 +7894,9 @@ class AIBaseCompletions(AIBase):
                     response_schema=dict_effective_schema,
                     system_prompt=system_prompt,
                     prompt=prompt,
-                    messages=self._normalize_messages(messages),
+                    messages=self._redacted_messages(
+                        self._normalize_messages(messages)
+                    ),
                     max_response_tokens=max_response_tokens,
                     request_timeout_seconds=request_timeout_seconds,
                     provider_options=provider_options,
@@ -7889,7 +7965,9 @@ class AIBaseCompletions(AIBase):
         tuple_builtin_tools: tuple[AIBuiltinTool, ...] = self._checked_builtin_tools(
             builtin_tools, list_tools
         )
-        list_messages: list[dict[str, Any]] = self._normalize_messages(messages) or []
+        list_messages: list[dict[str, Any]] = (
+            self._redacted_messages(self._normalize_messages(messages)) or []
+        )
         # Before any per-call context is set, so a bad value leaves none behind.
         self._validated_temperature(temperature)
         provider_options, thinking_override = self._split_thinking_option(
@@ -7926,8 +8004,8 @@ class AIBaseCompletions(AIBase):
             if token_purpose is not None:
                 reset_observability_context(token_purpose)
         # Normal return with the provider-implemented async conversation turn.
-        return self._stamp_temperature(
-            self._stamp_thinking(turn_result), temperature_call
+        return self._redacted_turn(
+            self._stamp_temperature(self._stamp_thinking(turn_result), temperature_call)
         )
 
     async def _asend_conversation_provider(
@@ -7990,8 +8068,13 @@ class AIBaseCompletions(AIBase):
             ValueError: When the request shape is invalid, or when
                 provider_options pins a model (`model`), which streamed
                 conversations do not support.
+            AiProviderConfigurationError: When the PII middleware redacts
+                output: redaction cannot be guaranteed across chunk
+                boundaries. Input redaction alone streams; the caller's
+                messages are redacted before the call.
         """
         self._require_tool_use_capability()
+        self._refuse_stream_under_output_redaction()
         list_tools: list[AITool] = self._validate_conversation_request(
             messages=messages,
             tools=tools,
@@ -8000,7 +8083,9 @@ class AIBaseCompletions(AIBase):
         tuple_builtin_tools: tuple[AIBuiltinTool, ...] = self._checked_builtin_tools(
             builtin_tools, list_tools
         )
-        list_messages: list[dict[str, Any]] = self._normalize_messages(messages) or []
+        list_messages: list[dict[str, Any]] = (
+            self._redacted_messages(self._normalize_messages(messages)) or []
+        )
         dict_options: dict[str, Any] | None = self._stream_provider_options(
             provider_options
         )

@@ -184,7 +184,7 @@ class UnifiedLlm(BaseLlm):
             stream: When True, yields partial responses as the model writes,
                 then one final response with the whole turn. A pinned model
                 answers in one response, since the library streams no pinned
-                call.
+                call, and so does a turn while PII redaction covers output.
 
         Yields:
             ADK responses for the turn; the last one has partial=False.
@@ -245,7 +245,10 @@ class UnifiedLlm(BaseLlm):
         bool_pinned: bool = dict_options is not None and (
             PROVIDER_OPTION_MODEL in dict_options
         )
-        if stream and not bool_pinned:
+        # Output redaction cannot cover a stream, so such a turn answers in
+        # one response, as a pinned one does.
+        bool_redacts_output: bool = bool(client._output_redaction_on())
+        if stream and not bool_pinned and not bool_redacts_output:
             event: AIConversationStreamEvent
             async for event in client.asend_conversation_streaming(
                 call.system_prompt, call.messages, **dict_kwargs

@@ -38,7 +38,10 @@ from ai_api_unified import (
     AiProviderRequestError,
     AiRouterCompletions,
 )
-from ai_api_unified.ai_provider_exceptions import AiProviderCapabilityUnsupportedError
+from ai_api_unified.ai_provider_exceptions import (
+    AiProviderCapabilityUnsupportedError,
+    AiProviderConfigurationError,
+)
 from ai_api_unified.completions.ai_fallback_completions import (
     DEFAULT_FALLBACK_REASONS,
     AIFallbackCandidate,
@@ -403,6 +406,19 @@ class TestClassifiedRouting:
 
 
 # ── Default route ───────────────────────────────────────────────────────────
+
+
+class TestRedaction:
+    def test_conversation_stream_refused_under_output_redaction(self) -> None:
+        """The router refuses before it classifies, as every engine would."""
+        classifier = _FakeClassifier("hard")
+        router = _router(_engines("e", "h"), classifier=classifier)
+        router.pii_middleware = Mock(bool_enabled=True, str_direction="output_only")
+        with pytest.raises(AiProviderConfigurationError, match="input_only"):
+            router.send_conversation_streaming(
+                "sys", [{"role": "user", "content": "hi"}]
+            )
+        router.builder.assert_not_called()
 
 
 class TestDefaultRoute:
