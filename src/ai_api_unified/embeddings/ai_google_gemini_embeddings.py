@@ -181,9 +181,10 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
             api_key: Gemini API key for this client alone; it forces API-key
                 auth, and GOOGLE_GEMINI_API_KEY is not read.
             task_type: Optional Gemini embeddings task type (for example
-                SEMANTIC_SIMILARITY). Falls back to embeddings.task_type in
-                models.json, or EMBEDDING_TASK_TYPE. When none is set,
-                requests carry no task_type. The value is passed to the API
+                SEMANTIC_SIMILARITY). None falls back to embeddings.task_type
+                in models.json, or EMBEDDING_TASK_TYPE; an empty string means
+                none without reading settings. When none is set, requests
+                carry no task_type. The value is passed to the API
                 as given, because google-genai types it as a free string and
                 Google adds task types over time.
         """
@@ -200,8 +201,12 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
                 "EMBEDDING_DIMENSIONS", str(self.DEFAULT_EMBEDDING_DIMENSIONS)
             )
         )
+        # None reads the settings; a string, even an empty one, is the
+        # answer (the factory passes the call's own value this way).
         str_task_type: str = (
-            task_type or self.env.get_setting("EMBEDDING_TASK_TYPE", "") or ""
+            task_type
+            if task_type is not None
+            else self.env.get_setting("EMBEDDING_TASK_TYPE", "") or ""
         ).strip()
         self.task_type: str | None = str_task_type or None
         embeddings_capabilities: AIEmbeddingsCapabilitiesBase = self.capabilities

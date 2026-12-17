@@ -11,12 +11,17 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from ai_api_unified.ai_models_config import AIModelsConfig
-from ai_api_unified.embeddings import ai_google_gemini_embeddings as embeddings_module
-from ai_api_unified.embeddings.ai_google_gemini_embeddings import (
+pytest.importorskip("google.genai")
+
+from ai_api_unified.ai_factory import AIFactory  # noqa: E402
+from ai_api_unified.ai_models_config import AIModelsConfig  # noqa: E402
+from ai_api_unified.embeddings import (
+    ai_google_gemini_embeddings as embeddings_module,
+)  # noqa: E402
+from ai_api_unified.embeddings.ai_google_gemini_embeddings import (  # noqa: E402
     GoogleGeminiEmbeddings,
 )
-from ai_api_unified.middleware.response_cache import (
+from ai_api_unified.middleware.response_cache import (  # noqa: E402
     _client_identity,
     build_cache_key,
 )
@@ -177,3 +182,37 @@ def test_cache_key_without_a_task_type_is_unchanged() -> None:
     assert _client_identity(_build_client(task_type=TASK_TYPE))["task_type"] == (
         TASK_TYPE
     )
+
+
+FACTORY_EMBEDDINGS: dict[str, Any] = {
+    "engine": "google-gemini",
+    "model": "gemini-embedding-001",
+}
+
+
+def test_factory_forwards_a_per_call_task_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("EMBEDDING_TASK_TYPE", raising=False)
+    client = AIFactory.get_ai_embedding_client(
+        config={
+            "embeddings": {**FACTORY_EMBEDDINGS, "task_type": TASK_TYPE},
+            "model_check": {"mode": "off"},
+        }
+    )
+    assert client.task_type == TASK_TYPE
+
+
+def test_per_call_config_without_a_task_type_ignores_the_process_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("EMBEDDING_TASK_TYPE", raising=False)
+    monkeypatch.setenv(
+        "AI_MODELS_CONFIG",
+        '{"embeddings": {"engine": "google-gemini", '
+        '"task_type": "RETRIEVAL_DOCUMENT"}}',
+    )
+    client = AIFactory.get_ai_embedding_client(
+        config={"embeddings": FACTORY_EMBEDDINGS, "model_check": {"mode": "off"}}
+    )
+    assert client.task_type is None
