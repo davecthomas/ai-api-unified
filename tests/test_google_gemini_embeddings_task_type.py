@@ -190,10 +190,18 @@ FACTORY_EMBEDDINGS: dict[str, Any] = {
 }
 
 
-def test_factory_forwards_a_per_call_task_type(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.fixture
+def _offline_gemini(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A fake key and a mocked Gemini SDK, so the factory builds offline."""
+    monkeypatch.setenv("GOOGLE_GEMINI_API_KEY", "test-key")
     monkeypatch.delenv("EMBEDDING_TASK_TYPE", raising=False)
+    with patch.object(embeddings_module, "genai") as mock_genai:
+        mock_genai.Client.return_value = MagicMock()
+        yield mock_genai
+
+
+@pytest.mark.usefixtures("_offline_gemini")
+def test_factory_forwards_a_per_call_task_type() -> None:
     client = AIFactory.get_ai_embedding_client(
         config={
             "embeddings": {**FACTORY_EMBEDDINGS, "task_type": TASK_TYPE},
@@ -203,10 +211,10 @@ def test_factory_forwards_a_per_call_task_type(
     assert client.task_type == TASK_TYPE
 
 
+@pytest.mark.usefixtures("_offline_gemini")
 def test_per_call_config_without_a_task_type_ignores_the_process_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EMBEDDING_TASK_TYPE", raising=False)
     monkeypatch.setenv(
         "AI_MODELS_CONFIG",
         '{"embeddings": {"engine": "google-gemini", '
