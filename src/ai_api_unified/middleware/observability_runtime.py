@@ -601,6 +601,7 @@ async def execute_observed_async_call(
     callable_build_result_summary: Callable[
         [ProviderCallReturnType, float], AiApiCallResultSummaryModel
     ],
+    callable_aprepare_call_context: Callable[[], Awaitable[None]] | None = None,
 ) -> ProviderCallReturnType:
     """
     Wraps one awaitable provider call with shared observability lifecycle emission.
@@ -613,6 +614,10 @@ async def execute_observed_async_call(
         observability_middleware: Effective observability middleware implementation for the call.
         callable_build_call_context: Zero-argument callable that builds the shared call context
             only when observability is enabled.
+        callable_aprepare_call_context: Optional coroutine function awaited just
+            before the call context is built, and only when it is. It does the
+            blocking work the build needs, such as a network lookup, off the
+            event loop; a failure is ignored, since the build fails open.
         callable_execute: Zero-argument callable returning the awaitable provider call.
         callable_build_result_summary: Callable that summarizes provider output using the
             provider return value and elapsed milliseconds.
@@ -628,6 +633,13 @@ async def execute_observed_async_call(
         # Normal return because observability is disabled and the provider result is unchanged.
         return await callable_execute()
 
+    if callable_aprepare_call_context is not None:
+        try:
+            await callable_aprepare_call_context()
+        except Exception as exception:
+            _LOGGER.debug(
+                "call-context preparation failed: %s", exception.__class__.__name__
+            )
     try:
         call_context: AiApiCallContextModel = callable_build_call_context()
     except Exception as exception:

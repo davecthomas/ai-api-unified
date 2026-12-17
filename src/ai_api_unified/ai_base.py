@@ -1906,10 +1906,27 @@ class AIBase(ABC):
                     capability, callable_execute
                 ),
                 callable_build_result_summary=callable_build_result_summary,
+                callable_aprepare_call_context=self._aresolve_provider_organization,
             ),
         )
         # Normal return with the original provider result after optional observability wrapping.
         return provider_result
+
+    async def _aresolve_provider_organization(self) -> None:
+        """
+        Looks up the provider organization on a worker thread, once per client.
+
+        The lookup can be a network call, such as OpenAI's account API, so
+        the async path makes it off the event loop; the call context then
+        reads the cached result. A client that already has the result, or
+        whose lookup failed before, skips the thread.
+        """
+        if getattr(self, "_org_info_cache", None) is not None or getattr(
+            self, "_bool_org_enrichment_failed", False
+        ):
+            # Early return: nothing left to look up.
+            return
+        await asyncio.to_thread(self._resolve_provider_organization)
 
     def _typed_provider_call(
         self, capability: str, callable_execute: Callable[[], Any]

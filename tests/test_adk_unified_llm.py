@@ -15,6 +15,7 @@ import asyncio
 import base64
 import json
 import os
+import threading
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -34,6 +35,7 @@ from google.genai import types  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
 from ai_api_unified.adk import UnifiedLlm  # noqa: E402
+from ai_api_unified.adk import unified_llm as unified_llm_module  # noqa: E402
 from ai_api_unified.adk.adk_request import (  # noqa: E402
     REPLAY_SIGNATURE_PREFIX,
     adk_call_ids,
@@ -1163,3 +1165,173 @@ class TestReplayToken:
         ]
         list_messages = call_input(_ScriptedCompletions(), contents, None).messages
         assert list_messages[1] == {"role": "assistant", "content": "Hello."}
+
+
+class TestClientBuild:
+    """UnifiedLlm builds its client off the event loop and shares it per loop."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_shared_clients(self):
+        unified_llm_module._clear_shared_clients()
+        yield
+        unified_llm_module._clear_shared_clients()
+
+    @staticmethod
+    def _factory(list_threads: list[int] | None = None) -> Mock:
+        """A get_ai_completions_client stand-in that records its thread."""
+
+        def _build(**kwargs: Any) -> AIBaseCompletions:
+            if list_threads is not None:
+                list_threads.append(threading.get_ident())
+            return _ScriptedCompletions([_turn(text="hi")] * 10)
+
+        return Mock(side_effect=_build)
+
+    def test_build_runs_on_a_worker_thread(self):
+        list_threads: list[int] = []
+        factory = self._factory(list_threads)
+
+        async def _scenario() -> int:
+            await _collect(UnifiedLlm(), _request([_user("hi")]))
+            return threading.get_ident()
+
+        with patch.object(
+            unified_llm_module.AIFactory, "get_ai_completions_client", factory
+        ):
+            int_loop_thread = asyncio.run(_scenario())
+        assert list_threads and list_threads[0] != int_loop_thread
+
+    def test_instances_on_one_loop_share_one_build(self):
+        factory = self._factory()
+
+        async def _scenario() -> None:
+            for _ in range(3):
+                await _collect(UnifiedLlm(), _request([_user("hi")]))
+
+        with patch.object(
+            unified_llm_module.AIFactory, "get_ai_completions_client", factory
+        ):
+            asyncio.run(_scenario())
+        assert factory.call_count == 1
+
+    def test_concurrent_first_calls_build_once(self):
+        factory = self._factory()
+
+        async def _scenario() -> None:
+            llm = UnifiedLlm()
+            await asyncio.gather(
+                *(
+                    _collect(each, _request([_user("hi")]))
+                    for each in [llm, llm, UnifiedLlm()]
+                )
+            )
+
+        with patch.object(
+            unified_llm_module.AIFactory, "get_ai_completions_client", factory
+        ):
+            asyncio.run(_scenario())
+        assert factory.call_count == 1
+
+    def test_different_options_build_separately(self):
+        factory = self._factory()
+
+        async def _scenario() -> None:
+            await _collect(UnifiedLlm(), _request([_user("hi")]))
+            await _collect(
+                UnifiedLlm(factory_options={"completions_engine": "anthropic"}),
+                _request([_user("hi")]),
+            )
+
+        with patch.object(
+            unified_llm_module.AIFactory, "get_ai_completions_client", factory
+        ):
+            asyncio.run(_scenario())
+        assert factory.call_count == 2
+
+    def test_options_that_are_not_json_are_not_shared(self):
+        factory = self._factory()
+        object_option = object()
+
+        async def _scenario() -> None:
+            for _ in range(2):
+                await _collect(
+                    UnifiedLlm(factory_options={"config": object_option}),
+                    _request([_user("hi")]),
+                )
+
+        with patch.object(
+            unified_llm_module.AIFactory, "get_ai_completions_client", factory
+        ):
+            asyncio.run(_scenario())
+        assert factory.call_count == 2
+
+    def test_each_loop_builds_its_own_and_closed_loops_are_dropped(self):
+        factory = self._factory()
+
+        async def _scenario() -> None:
+            await _collect(UnifiedLlm(), _request([_user("hi")]))
+
+        with patch.object(
+            unified_llm_module.AIFactory, "get_ai_completions_client", factory
+        ):
+            asyncio.run(_scenario())
+            asyncio.run(_scenario())
+        assert factory.call_count == 2
+        # The second build dropped the first loop, which asyncio.run closed.
+        assert len(unified_llm_module._dict_shared_clients) == 1
+
+    def test_a_changed_models_config_rebuilds(self):
+        factory = self._factory()
+        list_configs: list[object] = [object(), object()]
+        int_calls = [0]
+
+        def _config(self_settings: Any) -> object:
+            # The first two lookups see the first file, then it changes.
+            config = list_configs[0 if int_calls[0] < 2 else 1]
+            int_calls[0] += 1
+            return config
+
+        async def _scenario() -> None:
+            for _ in range(3):
+                await _collect(UnifiedLlm(), _request([_user("hi")]))
+
+        with (
+            patch.object(
+                unified_llm_module.AIFactory, "get_ai_completions_client", factory
+            ),
+            patch.object(unified_llm_module.EnvSettings, "get_models_config", _config),
+        ):
+            asyncio.run(_scenario())
+        assert factory.call_count == 2
+        # The stale client went when its replacement was built.
+        assert len(next(iter(unified_llm_module._dict_shared_clients.values()))) == 1
+
+    def test_a_supplied_client_builds_nothing(self):
+        factory = self._factory()
+        client = _ScriptedCompletions([_turn(text="hi")])
+        with patch.object(
+            unified_llm_module.AIFactory, "get_ai_completions_client", factory
+        ):
+            asyncio.run(_collect(UnifiedLlm(client=client), _request([_user("hi")])))
+        assert factory.call_count == 0
+
+    def test_pinned_shaping_runs_on_a_worker_thread(self):
+        list_threads: list[int] = []
+        client = _ScriptedCompletions([_turn(text="hi")])
+
+        def _shape(
+            client_in: AIBaseCompletions, str_pin: str | None
+        ) -> AIBaseCompletions:
+            list_threads.append(threading.get_ident())
+            return client_in
+
+        async def _scenario() -> int:
+            llm = UnifiedLlm(
+                client=client, model="ai-api-unified/claude:claude-haiku-4-5"
+            )
+            await _collect(llm, _request([_user("hi")]))
+            return threading.get_ident()
+
+        with patch.object(UnifiedLlm, "_shape_client", staticmethod(_shape)):
+            int_loop_thread = asyncio.run(_scenario())
+        assert list_threads and list_threads[0] != int_loop_thread
