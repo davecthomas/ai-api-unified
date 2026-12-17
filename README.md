@@ -1,4 +1,4 @@
-# ai-api-unified 4.18.0
+# ai-api-unified 4.19.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -1929,6 +1929,14 @@ Anthropic serves none.
   the `voyage` engine forwards it to the API; other engines ignore it.
 - Batching: `generate_embeddings_batch(texts)` accepts any list length; the
   `voyage` engine chunks internally at the provider's 128-text request cap.
+- Gemini `task_type`: Gemini returns different vectors per task type, so a
+  stored index stays valid only when you embed with the task type that built
+  it. Set `EMBEDDING_TASK_TYPE` (for example `SEMANTIC_SIMILARITY` or
+  `RETRIEVAL_DOCUMENT`) or pass `task_type=` to `GoogleGeminiEmbeddings`. The
+  value goes to the API as given: google-genai types it as a free string, and
+  Google adds task types over time, so a typo comes back as a provider error.
+  When it is not set, requests carry no `task_type`. It is separate from
+  `input_type`, which the `google-gemini` engine still ignores.
 - Async: `agenerate_embeddings` / `agenerate_embeddings_batch` on every
   engine. `voyage` uses its native async client; `openai`, `google-gemini`,
   and `titan` run the synchronous call on a worker thread.

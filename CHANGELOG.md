@@ -4,6 +4,18 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.19.0
+
+### Added
+
+- Optional `task_type` for the Gemini embeddings client
+  (`GoogleGeminiEmbeddings(task_type=...)` or the `EMBEDDING_TASK_TYPE`
+  setting). Gemini returns different vectors per task type, so a stored index
+  stays valid only when queries and documents use the task type that built it.
+  The value goes to the API as given, for example `SEMANTIC_SIMILARITY`. It
+  applies to single, batch, and multimodal requests. When it is not set, the
+  request has no `task_type`, as before.
+
 ## 4.18.0
 
 ### Added
