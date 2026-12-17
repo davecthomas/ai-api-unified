@@ -71,6 +71,79 @@ DICT_THINKING_LEVELS: Final[dict[str, str]] = {
 # The list-holding keys of a user message that can take several tool results.
 TUPLE_MERGEABLE_KEYS: Final[tuple[str, ...]] = ("content", "parts")
 
+# Joins a tool-call id that repeats within one turn to its occurrence
+# number, so each call has its own ADK id. The Gemini engine uses the
+# function name as the id, and a function name cannot hold "#".
+TOOL_CALL_ID_SEPARATOR: Final[str] = "#"
+
+
+def adk_call_ids(list_provider_ids: list[str]) -> list[str]:
+    """
+    ADK ids for one turn's tool calls, unique within the turn.
+
+    ADK matches tool results and confirmations to calls by id. An id the
+    provider repeats in a turn (two parallel calls to one Gemini function)
+    gets its occurrence number, `get_weather#1` and `get_weather#2`. Other
+    ids are kept as the provider gave them.
+
+    Args:
+        list_provider_ids: The provider's tool-call ids, in order.
+
+    Returns:
+        The ADK ids, in the same order.
+    """
+    dict_totals: dict[str, int] = {}
+    for str_id in list_provider_ids:
+        dict_totals[str_id] = dict_totals.get(str_id, 0) + 1
+    dict_seen: dict[str, int] = {}
+    list_adk_ids: list[str] = []
+    for str_id in list_provider_ids:
+        if not str_id or dict_totals[str_id] == 1:
+            list_adk_ids.append(str_id)
+            continue
+        dict_seen[str_id] = dict_seen.get(str_id, 0) + 1
+        list_adk_ids.append(f"{str_id}{TOOL_CALL_ID_SEPARATOR}{dict_seen[str_id]}")
+    # Normal return with one ADK id per call.
+    return list_adk_ids
+
+
+def provider_call_ids(list_adk_ids: list[str]) -> dict[str, str]:
+    """
+    The provider's id for each ADK id of one turn: the inverse of
+    `adk_call_ids`.
+
+    An id is read as numbered only when its turn holds the whole run
+    `<id>#1` through `<id>#<n>`, n of 2 or more, as `adk_call_ids` writes
+    it. Every other id is its own provider id.
+
+    Args:
+        list_adk_ids: The ADK ids of one model turn's tool calls, in order.
+
+    Returns:
+        The provider id, keyed by ADK id.
+    """
+    dict_numbers: dict[str, list[int]] = {}
+    for str_adk_id in list_adk_ids:
+        str_base, str_separator, str_number = str_adk_id.rpartition(
+            TOOL_CALL_ID_SEPARATOR
+        )
+        if str_separator and str_base and str_number.isdigit():
+            dict_numbers.setdefault(str_base, []).append(int(str_number))
+    set_numbered: set[str] = {
+        str_base
+        for str_base, list_numbers in dict_numbers.items()
+        if len(list_numbers) >= 2
+        and sorted(list_numbers) == list(range(1, len(list_numbers) + 1))
+    }
+    dict_provider_ids: dict[str, str] = {}
+    for str_adk_id in list_adk_ids:
+        str_base = str_adk_id.rpartition(TOOL_CALL_ID_SEPARATOR)[0]
+        dict_provider_ids[str_adk_id] = (
+            str_base if str_base in set_numbered else str_adk_id
+        )
+    # Normal return with the provider id for each ADK id.
+    return dict_provider_ids
+
 
 @dataclass
 class AdkCallInput:
@@ -185,26 +258,33 @@ def _tool_result_message(
     client: AIBaseCompletions,
     history: list[dict[str, Any]],
     function_response: types.FunctionResponse,
+    str_provider_id: str,
 ) -> dict[str, Any]:
     """
     Builds one tool result in the shape of the engine the history is in.
 
     ADK reports a tool that raised as a response holding only `error`, so
     that response is sent as a failed result.
+
+    Args:
+        client: The client that will serve the call.
+        history: The history so far, which picks a chain's engine.
+        function_response: ADK's tool result.
+        str_provider_id: The provider's id for the call it answers.
     """
     dict_result: dict[str, Any] = _json_safe(function_response.response or {})
     bool_is_error: bool = set(dict_result) == {"error"}
     if isinstance(client, (AiFallbackCompletions, AiRouterCompletions)):
         # Early return: a chain or router picks the engine from the history.
         return client.build_tool_result_message(
-            tool_call_id=function_response.id or "",
+            tool_call_id=str_provider_id,
             result=dict_result,
             is_error=bool_is_error,
             messages=list(history),
         )
     # Normal return via a single engine.
     return client.build_tool_result_message(
-        tool_call_id=function_response.id or "",
+        tool_call_id=str_provider_id,
         result=dict_result,
         is_error=bool_is_error,
     )
@@ -213,7 +293,7 @@ def _tool_result_message(
 def _model_turn_messages(
     messages: list[dict[str, Any]],
     parts: list[types.Part],
-    set_replayed_call_ids: set[str],
+    dict_replayed_call_ids: dict[str, str],
 ) -> None:
     """
     Appends one model turn: its replay token's messages, or its text.
@@ -221,9 +301,10 @@ def _model_turn_messages(
     Args:
         messages: History being built, extended in place.
         parts: The model content's parts.
-        set_replayed_call_ids: Ids of tool calls whose turn was replayed in
-            the engine's shape, extended in place. Their results are sent as
-            tool results; every other result is sent as text.
+        dict_replayed_call_ids: The provider id of each tool call whose turn
+            was replayed in the engine's shape, keyed by ADK id, extended in
+            place. Their results are sent as tool results; every other
+            result is sent as text.
     """
     str_token: str | None = replay_token_from_parts(parts)
     if str_token is not None:
@@ -236,9 +317,15 @@ def _model_turn_messages(
                 e,
             )
         else:
-            for part in parts:
-                if part.function_call is not None and part.function_call.id:
-                    set_replayed_call_ids.add(part.function_call.id)
+            dict_replayed_call_ids.update(
+                provider_call_ids(
+                    [
+                        part.function_call.id
+                        for part in parts
+                        if part.function_call is not None and part.function_call.id
+                    ]
+                )
+            )
             # Early return after replaying the turn in the engine's shape.
             return
     list_texts: list[str] = [
@@ -257,7 +344,7 @@ def _user_turn_messages(
     client: AIBaseCompletions,
     messages: list[dict[str, Any]],
     parts: list[types.Part],
-    set_replayed_call_ids: set[str],
+    dict_replayed_call_ids: dict[str, str],
 ) -> None:
     """
     Appends one user turn: tool results, text, and attached media.
@@ -271,10 +358,13 @@ def _user_turn_messages(
     for part in parts:
         function_response: types.FunctionResponse | None = part.function_response
         if function_response is not None and function_response.id in (
-            set_replayed_call_ids
+            dict_replayed_call_ids
         ):
             dict_built: dict[str, Any] = _tool_result_message(
-                client, messages, function_response
+                client,
+                messages,
+                function_response,
+                dict_replayed_call_ids[function_response.id],
             )
             dict_merged: dict[str, Any] | None = (
                 _merged(messages[-1], dict_built) if bool_in_results else None
@@ -335,16 +425,16 @@ def history_messages(
         History for send_conversation.
     """
     list_messages: list[dict[str, Any]] = []
-    set_replayed_call_ids: set[str] = set()
+    dict_replayed_call_ids: dict[str, str] = {}
     for content in contents:
         list_parts: list[types.Part] = list(content.parts or [])
         if not list_parts:
             continue
         if content.role == "model":
-            _model_turn_messages(list_messages, list_parts, set_replayed_call_ids)
+            _model_turn_messages(list_messages, list_parts, dict_replayed_call_ids)
         else:
             _user_turn_messages(
-                client, list_messages, list_parts, set_replayed_call_ids
+                client, list_messages, list_parts, dict_replayed_call_ids
             )
     # Normal return with the built history.
     return list_messages

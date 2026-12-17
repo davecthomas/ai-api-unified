@@ -28,7 +28,7 @@ from ..ai_base import (
     AITurnResult,
 )
 from ..conversation_replay import turn_replay_token
-from .adk_request import REPLAY_SIGNATURE_PREFIX
+from .adk_request import REPLAY_SIGNATURE_PREFIX, adk_call_ids
 
 # ADK's finish reason for each of the library's.
 DICT_FINISH_REASONS: Final[dict[AIFinishReason, types.FinishReason]] = {
@@ -125,11 +125,14 @@ def turn_response(client: AIBaseCompletions, turn: AITurnResult) -> LlmResponse:
         list_parts.append(types.Part(text=turn.thinking_text, thought=True))
     if turn.text:
         list_parts.append(types.Part(text=turn.text))
-    for tool_call in turn.tool_calls:
+    list_adk_ids: list[str] = adk_call_ids(
+        [tool_call.id for tool_call in turn.tool_calls]
+    )
+    for tool_call, str_adk_id in zip(turn.tool_calls, list_adk_ids, strict=True):
         list_parts.append(
             types.Part(
                 function_call=types.FunctionCall(
-                    id=tool_call.id, name=tool_call.name, args=tool_call.input
+                    id=str_adk_id, name=tool_call.name, args=tool_call.input
                 )
             )
         )

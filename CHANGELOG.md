@@ -17,8 +17,9 @@ version lives in `pyproject.toml` (see the README release section).
   extra (google-adk 2.10.0 or later).
 - `ai_api_unified.conversation_replay`: packs a conversation turn into one
   string and unpacks it, for callers that store history in their own format.
-  It uses the same encoding as ai-api-unified-http's conversation tokens.
-  Bytes, such as Bedrock's encrypted reasoning, come back unchanged.
+  Plain turns use the v2 encoding of ai-api-unified-http's conversation
+  tokens. A turn holding bytes, such as Bedrock's encrypted reasoning, uses
+  a v3 token that brings the bytes back unchanged.
 
 ## 4.17.0
 

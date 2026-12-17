@@ -689,6 +689,27 @@ class TestConversations:
         assert turn2.text == "f:turn"
         assert primary.calls.count("send_conversation") == 1
 
+    @pytest.mark.parametrize("tokens", [None, ("claude", "openai")])
+    def test_fresh_client_routes_history_to_an_unbuilt_candidate(
+        self, tokens: tuple[str, ...] | None
+    ) -> None:
+        """History an earlier client's fallback wrote, read on a new server."""
+        primary = _FakeEngine("p", family="anthropic")
+        fallback = _FakeEngine("f", family="openai")
+        wrapper = _chain(primary, fallback, tokens=tokens)
+        list_messages: list[dict[str, Any]] = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "tool_calls": [{"id": "t"}]},
+        ]
+        assert (
+            wrapper.build_tool_result_message(
+                tool_call_id="t", result={}, messages=list_messages
+            )["engine"]
+            == "f"
+        )
+        assert wrapper.send_conversation("sys", list_messages).text == "f:turn"
+        assert "send_conversation" not in primary.calls
+
     def test_one_client_serves_conversations_on_different_engines(self) -> None:
         primary = _FakeEngine("p", family="anthropic")
         fallback = _FakeEngine("f", family="openai")

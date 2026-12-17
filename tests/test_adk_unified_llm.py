@@ -12,6 +12,7 @@ tests drive UnifiedLlm with a scripted completions client.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 from typing import Any
@@ -35,7 +36,9 @@ from pydantic import BaseModel  # noqa: E402
 from ai_api_unified.adk import UnifiedLlm  # noqa: E402
 from ai_api_unified.adk.adk_request import (  # noqa: E402
     REPLAY_SIGNATURE_PREFIX,
+    adk_call_ids,
     call_input,
+    provider_call_ids,
 )
 from ai_api_unified.ai_base import (  # noqa: E402
     AI_TOOL_CHOICE_ANY,
@@ -58,6 +61,7 @@ from ai_api_unified.conversation_replay import (  # noqa: E402
     AIConversationReplayError,
     decode_turn_messages,
     encode_turn_messages,
+    turn_replay_token,
 )
 
 APP_NAME: str = "adk_test"
@@ -794,6 +798,73 @@ class TestThinkingSettings:
         assert client.list_calls[0]["provider_options"] == {"include_thinking": False}
 
 
+class TestToolCallIds:
+    @pytest.mark.parametrize(
+        ("list_provider", "list_adk"),
+        [
+            (["toolu_1", "toolu_2"], ["toolu_1", "toolu_2"]),
+            (["get_weather", "get_weather"], ["get_weather#1", "get_weather#2"]),
+            (["a", "b", "a"], ["a#1", "b", "a#2"]),
+            ([], []),
+        ],
+    )
+    def test_ids_are_unique_and_map_back(self, list_provider, list_adk):
+        assert adk_call_ids(list_provider) == list_adk
+        dict_back: dict[str, str] = provider_call_ids(list_adk)
+        assert [dict_back[str_id] for str_id in list_adk] == list_provider
+
+    def test_lone_numbered_id_is_its_own_provider_id(self):
+        assert provider_call_ids(["call#1", "other"]) == {
+            "call#1": "call#1",
+            "other": "other",
+        }
+
+    def test_parallel_calls_to_one_gemini_function_round_trip(self):
+        """Gemini's id is the function name; two calls must stay apart."""
+        turn: AITurnResult = _turn(
+            tool_calls=[
+                AIToolCall(id="get_weather", name="get_weather", input={"city": c})
+                for c in ("Oslo", "Lima")
+            ],
+            finish_reason=AIFinishReason.TOOL_USE,
+        )
+        client = _ScriptedCompletions(turns=[turn, _turn(text="Done.")])
+        llm = UnifiedLlm(client=client)
+        list_first = asyncio.run(_collect(llm, _request([_user("Weather?")])))
+        content_model: types.Content = list_first[-1].content
+        list_ids: list[str] = [
+            part.function_call.id for part in content_model.parts if part.function_call
+        ]
+        assert list_ids == ["get_weather#1", "get_weather#2"]
+
+        content_results = types.Content(
+            role="user",
+            parts=[
+                types.Part(
+                    function_response=types.FunctionResponse(
+                        id=str_id, name="get_weather", response={"temp_c": n}
+                    )
+                )
+                for str_id, n in zip(list_ids, (3, 21), strict=True)
+            ],
+        )
+        asyncio.run(
+            _collect(
+                llm,
+                _request([_user("Weather?"), content_model, content_results]),
+            )
+        )
+        list_results = client.list_calls[1]["messages"][-1]["content"]
+        assert [block["tool_use_id"] for block in list_results] == [
+            "get_weather",
+            "get_weather",
+        ]
+        assert [json.loads(block["content"]) for block in list_results] == [
+            {"temp_c": 3},
+            {"temp_c": 21},
+        ]
+
+
 class TestRegistry:
     def test_model_strings_build_the_class(self):
         assert LLMRegistry.resolve("ai-api-unified") is UnifiedLlm
@@ -815,15 +886,46 @@ class TestReplayToken:
                 ],
             }
         ]
+        str_token: str | None = encode_turn_messages(list_messages)
+        assert str_token is not None and str_token.startswith("v3.")
+        assert decode_turn_messages(str_token) == list_messages
+
+    def test_round_trip(self):
+        list_messages = [{"role": "assistant", "content": [{"type": "text"}]}]
+        str_token: str | None = encode_turn_messages(list_messages)
+        assert str_token is not None and str_token.startswith("v2.")
+        assert decode_turn_messages(str_token) == list_messages
+
+    def test_look_alike_objects_survive_beside_bytes(self):
+        """Message objects shaped like the v3 tags come back unchanged."""
+        list_messages = [
+            {
+                "role": "assistant",
+                "content": [
+                    {"reasoningContent": {"redactedContent": b"abcd"}},
+                    {"toolUse": {"input": {"__bytes__": "YWJjZA=="}}},
+                    {"toolUse": {"input": {"__literal__": {"__bytes__": "x"}}}},
+                ],
+            }
+        ]
         assert decode_turn_messages(encode_turn_messages(list_messages)) == (
             list_messages
         )
 
-    def test_round_trip(self):
-        list_messages = [{"role": "assistant", "content": [{"type": "text"}]}]
-        assert decode_turn_messages(encode_turn_messages(list_messages)) == (
-            list_messages
-        )
+    def test_v2_reads_look_alike_objects_as_plain_json(self):
+        """A v2 token, as ai-api-unified-http writes it, is never untagged."""
+        list_messages = [{"role": "user", "content": {"__bytes__": "not base64!"}}]
+        str_token: str = "v2." + base64.urlsafe_b64encode(
+            json.dumps({"messages": list_messages}).encode("utf-8")
+        ).decode("ascii")
+        assert decode_turn_messages(str_token) == list_messages
+
+    def test_unencodable_turn_has_no_token(self, caplog):
+        client = _ScriptedCompletions()
+        turn: AITurnResult = _turn(raw_content=[{"type": "text", "value": object()}])
+        with caplog.at_level("WARNING"):
+            assert turn_replay_token(client, turn) is None
+        assert "No replay token" in caplog.text
 
     def test_empty_turn_has_no_token(self):
         assert encode_turn_messages([]) is None
