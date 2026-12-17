@@ -1,4 +1,4 @@
-# ai-api-unified 4.18.0
+# ai-api-unified 4.19.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -981,8 +981,10 @@ your models need. It needs google-adk 2.10.0 or later.
   `AiProviderRequestError`. Its `fallback_reason` says why.
 - `UnifiedLlm` refuses a file given by URI (`file_data`). Attach its bytes as
   inline data.
-- PII redaction can't be used yet, because conversations refuse to run while
-  it is on.
+- With PII redaction on, the library redacts the agent's messages and tool
+  results before each call. When redaction also covers output, `UnifiedLlm`
+  answers in one response, since the library cannot redact a stream. See
+  [PII Redaction](#pii-redaction).
 
 ### Built-in tools (from 4.15.0)
 
@@ -4536,6 +4538,28 @@ Notes:
 - `middleware-pii-redaction-small` and `middleware-pii-redaction-large` are compatibility aliases for the same Python dependency set; the spaCy model is still installed as a separate build/runtime asset
 - for no-egress images and Lambda-style deployments, install the spaCy model wheel into the build artifact (runtime model downloads need egress)
 - recognizer customization is configured in the entry's `settings`
+
+#### Conversations (from 4.19.0)
+
+`send_conversation`, `asend_conversation`, and `send_structured_output` with
+`messages` run while redaction is on. Before 4.19.0 they raised
+`AiProviderConfigurationError`.
+
+- **Input** (`input_only` or `input_output`): the library redacts every
+  message you supply before the call. That covers user text and tool
+  results in each engine's format. The model's own earlier turns go back
+  unchanged: the model only saw redacted text, and its provider checks the
+  signatures on them. Images, documents, and audio pass through unredacted.
+- **Output** (`output_only` or `input_output`): the library redacts the
+  turn's `text` and `thinking_text`. It leaves `raw_content` and
+  `tool_calls` as the model wrote them, because `raw_content` goes back to
+  the same provider on the next turn and a tool call's arguments are your
+  tool's input.
+- **Streaming**: `send_conversation_streaming` runs under `input_only`. When
+  redaction covers output it raises `AiProviderConfigurationError`, since
+  the library cannot redact text split across chunks.
+
+The library sends a redacted copy and leaves your history list unchanged.
 
 See [`docs/pii_redaction_design.md`](docs/pii_redaction_design.md) for the fuller contract and deployment tradeoffs.
 

@@ -4,6 +4,23 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.19.0
+
+### Changed
+
+- PII redaction now covers conversations. `send_conversation`,
+  `asend_conversation`, and `send_structured_output` with `messages` used to
+  raise `AiProviderConfigurationError` while redaction was on. Now the
+  caller's messages (user text and tool results, in every engine's format)
+  are redacted before the call, and the model's own turns go back
+  unchanged. With output redaction, the turn's `text` and `thinking_text`
+  are redacted.
+- `send_conversation_streaming` runs under `input_only` redaction. It still
+  raises when redaction covers output, and so do the fallback and router
+  clients.
+- `ai_api_unified.adk.UnifiedLlm` answers in one response when redaction
+  covers output.
+
 ## 4.18.0
 
 ### Added
