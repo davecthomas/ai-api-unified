@@ -189,6 +189,89 @@ class TestCallerMessages:
         assert dict_result["status"] == "success"
         assert dict_result["content"] == [{"json": {"name": MASK}}, {"text": MASK}]
 
+    def test_every_responses_result_item_is_redacted(self):
+        dict_screenshot = {
+            "type": "computer_screenshot",
+            "image_url": f"data:image/png;base64,{SECRET}",
+        }
+        list_out = redact_caller_messages(
+            [
+                {
+                    "type": "shell_call_output",
+                    "call_id": "s1",
+                    "output": [
+                        {
+                            "stdout": f"user={SECRET}",
+                            "stderr": "",
+                            "outcome": {"type": "exit", "exit_code": 0},
+                        }
+                    ],
+                },
+                {"type": "apply_patch_call_output", "call_id": "p1", "output": SECRET},
+                {
+                    "type": "computer_call_output",
+                    "call_id": "c1",
+                    "output": dict_screenshot,
+                },
+                {
+                    "type": "mcp_approval_response",
+                    "approval_request_id": "mcpr_1",
+                    "approve": True,
+                    "reason": f"{SECRET} approved it",
+                },
+                {
+                    "type": "tool_search_output",
+                    "call_id": "t1",
+                    "tools": [{"name": "lookup", "description": f"For {SECRET}"}],
+                },
+            ],
+            _redact,
+        )
+        assert list_out[0]["output"][0]["stdout"] == f"user={MASK}"
+        assert list_out[0]["output"][0]["outcome"] == {"type": "exit", "exit_code": 0}
+        assert list_out[1]["output"] == MASK
+        assert list_out[2]["output"] == dict_screenshot
+        assert list_out[3]["approval_request_id"] == "mcpr_1"
+        assert list_out[3]["reason"] == f"{MASK} approved it"
+        assert list_out[4]["tools"] == [
+            {"name": "lookup", "description": f"For {MASK}"}
+        ]
+
+    def test_payload_keys_are_redacted_and_kept_distinct(self):
+        str_other: str = "Bob Jones"
+
+        def _redact_both(str_text: str) -> str:
+            return _redact(str_text).replace(str_other, MASK)
+
+        list_out = redact_caller_messages(
+            [
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "functionResponse": {
+                                "name": "lookup",
+                                "response": {
+                                    SECRET: {"contact": SECRET},
+                                    str_other: 2,
+                                    f"{MASK}#2": 3,
+                                },
+                            }
+                        }
+                    ],
+                }
+            ],
+            _redact_both,
+        )
+        dict_response = list_out[0]["parts"][0]["functionResponse"]["response"]
+        assert not _holds_secret(dict_response)
+        assert dict_response == {
+            MASK: {"contact": MASK},
+            f"{MASK}#2": 2,
+            # The caller's own "<PERSON>#2" was taken, so it is numbered too.
+            f"{MASK}#2#2": 3,
+        }
+
     def test_media_payloads_pass_through(self):
         dict_neutral = {"type": "media", "mime_type": "image/png", "data": SECRET}
         dict_claude_image = {
