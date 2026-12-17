@@ -295,6 +295,12 @@ def _client_identity(client: Any) -> dict[str, Any]:
         "dimensions": getattr(client, "dimensions", None),
         "config_id": _safe_attr(client, "config_id"),
     }
+    task_type: Any = _safe_attr(client, "task_type")
+    if task_type:
+        # Present only for an embeddings client with a task type, so the keys
+        # of every other client are unchanged. Gemini returns different
+        # vectors per task type.
+        dict_identity["task_type"] = task_type
     credential_id: Any = _safe_attr(client, "credential_id")
     if credential_id:
         # Present only for a client built with per-call credentials, so the

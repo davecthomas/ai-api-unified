@@ -56,6 +56,7 @@ DICT_KEY_TO_FIELD: dict[str, tuple[str, str]] = {
     "EMBEDDING_ENGINE": ("embeddings", "engine"),
     "EMBEDDING_MODEL_NAME": ("embeddings", "model"),
     "EMBEDDING_DIMENSIONS": ("embeddings", "dimensions"),
+    "EMBEDDING_TASK_TYPE": ("embeddings", "task_type"),
     "IMAGE_ENGINE": ("images", "engine"),
     "IMAGE_MODEL_NAME": ("images", "model"),
     "VIDEO_ENGINE": ("videos", "engine"),

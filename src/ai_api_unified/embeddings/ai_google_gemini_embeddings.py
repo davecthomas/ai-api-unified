@@ -22,8 +22,9 @@ Environment Variables:
         EMBEDDING_MODEL_NAME: (optional) Override default model 'gemini-embedding-001'.
         EMBEDDING_DIMENSIONS: (optional) Override default output dimensions 3072.
         EMBEDDING_TASK_TYPE: (optional) Gemini embeddings task type, such as
-            SEMANTIC_SIMILARITY or RETRIEVAL_DOCUMENT. Unset by default: the
-            request then carries no task_type. The value is sent as given.
+            SEMANTIC_SIMILARITY or RETRIEVAL_DOCUMENT; models.json supplies it
+            as embeddings.task_type. Unset by default: the request then carries
+            no task_type. The value is sent as given.
 
 Model naming and capability notes:
     - This implementation is pinned to Gemini embedding model family naming.
@@ -180,10 +181,11 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
             api_key: Gemini API key for this client alone; it forces API-key
                 auth, and GOOGLE_GEMINI_API_KEY is not read.
             task_type: Optional Gemini embeddings task type (for example
-                SEMANTIC_SIMILARITY). Falls back to EMBEDDING_TASK_TYPE. When
-                neither is set, requests carry no task_type. The value is
-                passed to the API as given, because google-genai types it as
-                a free string and Google adds task types over time.
+                SEMANTIC_SIMILARITY). Falls back to embeddings.task_type in
+                models.json, or EMBEDDING_TASK_TYPE. When none is set,
+                requests carry no task_type. The value is passed to the API
+                as given, because google-genai types it as a free string and
+                Google adds task types over time.
         """
         self.env: EnvSettings = EnvSettings()
         self._api_key: str | None = api_key

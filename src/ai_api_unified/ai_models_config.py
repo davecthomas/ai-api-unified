@@ -219,6 +219,8 @@ class AIEmbeddingsSelection(BaseModel):
     engine: str | None = None
     model: str | None = None
     dimensions: int | None = None
+    # Gemini embeddings task type, sent as given (google-gemini only).
+    task_type: str | None = None
 
 
 class AIImagesSelection(BaseModel):
@@ -632,6 +634,7 @@ DICT_SETTING_FIELD_NAMES: dict[str, str] = {
     "EMBEDDING_ENGINE": "embeddings.engine",
     "EMBEDDING_MODEL_NAME": "embeddings.model",
     "EMBEDDING_DIMENSIONS": "embeddings.dimensions",
+    "EMBEDDING_TASK_TYPE": "embeddings.task_type",
     "IMAGE_ENGINE": "images.engine",
     "IMAGE_MODEL_NAME": "images.model",
     "VIDEO_ENGINE": "videos.engine",
@@ -687,6 +690,7 @@ DICT_SETTING_GETTERS: dict[str, Callable[[AIModelsConfig], Any]] = {
     "EMBEDDING_ENGINE": lambda c: c.embeddings.engine,
     "EMBEDDING_MODEL_NAME": lambda c: c.embeddings.model,
     "EMBEDDING_DIMENSIONS": lambda c: c.embeddings.dimensions,
+    "EMBEDDING_TASK_TYPE": lambda c: c.embeddings.task_type,
     "IMAGE_ENGINE": lambda c: c.images.engine,
     "IMAGE_MODEL_NAME": lambda c: c.images.model,
     "VIDEO_ENGINE": lambda c: c.videos.engine,

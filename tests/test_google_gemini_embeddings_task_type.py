@@ -1,8 +1,9 @@
 """
-Tests for the optional Gemini embeddings task_type (4.19.0).
+Tests for the optional Gemini embeddings task_type (4.20.0).
 
 The request config carries task_type only when one is set. A client without
-one sends the same request as before.
+one sends the same request as before. models.json supplies it as
+embeddings.task_type, and the response cache keys on it.
 """
 
 from typing import Any
@@ -10,9 +11,14 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+from ai_api_unified.ai_models_config import AIModelsConfig
 from ai_api_unified.embeddings import ai_google_gemini_embeddings as embeddings_module
 from ai_api_unified.embeddings.ai_google_gemini_embeddings import (
     GoogleGeminiEmbeddings,
+)
+from ai_api_unified.middleware.response_cache import (
+    _client_identity,
+    build_cache_key,
 )
 
 TASK_TYPE: str = "SEMANTIC_SIMILARITY"
@@ -137,3 +143,37 @@ def test_constructor_task_type_overrides_env_setting() -> None:
 def test_blank_task_type_counts_as_unset(blank: str) -> None:
     client = _build_client(task_type=blank)
     assert client.task_type is None
+
+
+def test_models_json_supplies_the_task_type() -> None:
+    config = AIModelsConfig.model_validate(
+        {"embeddings": {"engine": "google-gemini", "task_type": TASK_TYPE}}
+    )
+    assert config.setting("EMBEDDING_TASK_TYPE") == TASK_TYPE
+
+
+def test_models_json_without_a_task_type_supplies_none() -> None:
+    config = AIModelsConfig.model_validate({"embeddings": {"engine": "google-gemini"}})
+    assert config.setting("EMBEDDING_TASK_TYPE") is None
+
+
+def _embeddings_key(client: GoogleGeminiEmbeddings) -> str:
+    """The response cache key for one embeddings call on this client."""
+    return build_cache_key(
+        client, "embeddings", "generate_embeddings", {"text": "hello world"}
+    )
+
+
+def test_cache_keys_differ_by_task_type() -> None:
+    key_none = _embeddings_key(_build_client())
+    key_similarity = _embeddings_key(_build_client(task_type=TASK_TYPE))
+    key_document = _embeddings_key(_build_client(task_type="RETRIEVAL_DOCUMENT"))
+    assert len({key_none, key_similarity, key_document}) == 3
+
+
+def test_cache_key_without_a_task_type_is_unchanged() -> None:
+    # No task_type field in the identity, so existing cache keys still match.
+    assert "task_type" not in _client_identity(_build_client())
+    assert _client_identity(_build_client(task_type=TASK_TYPE))["task_type"] == (
+        TASK_TYPE
+    )

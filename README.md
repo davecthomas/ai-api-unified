@@ -1929,14 +1929,17 @@ Anthropic serves none.
   the `voyage` engine forwards it to the API; other engines ignore it.
 - Batching: `generate_embeddings_batch(texts)` accepts any list length; the
   `voyage` engine chunks internally at the provider's 128-text request cap.
-- Gemini `task_type`: Gemini returns different vectors per task type, so a
-  stored index stays valid only when you embed with the task type that built
-  it. Set `EMBEDDING_TASK_TYPE` (for example `SEMANTIC_SIMILARITY` or
-  `RETRIEVAL_DOCUMENT`) or pass `task_type=` to `GoogleGeminiEmbeddings`. The
-  value goes to the API as given: google-genai types it as a free string, and
-  Google adds task types over time, so a typo comes back as a provider error.
-  When it is not set, requests carry no `task_type`. It is separate from
-  `input_type`, which the `google-gemini` engine still ignores.
+- Gemini `task_type`: `gemini-embedding-001` returns different vectors per
+  task type, so a stored index stays valid only when you embed with the task
+  type that built it. `gemini-embedding-2` accepts the field and returns the
+  same vectors for every task type. Set `embeddings.task_type` in `models.json` (for example
+  `SEMANTIC_SIMILARITY` or `RETRIEVAL_DOCUMENT`) or pass `task_type=` to
+  `GoogleGeminiEmbeddings`. The value goes to the API as given: google-genai
+  types it as a free string, and Google adds task types over time, so a typo
+  comes back as a provider error. When it is not set, requests carry no
+  `task_type`. The response cache keys on it, so vectors of one task type are
+  never served for another. It is separate from `input_type`, which the
+  `google-gemini` engine still ignores.
 - Async: `agenerate_embeddings` / `agenerate_embeddings_batch` on every
   engine. `voyage` uses its native async client; `openai`, `google-gemini`,
   and `titan` run the synchronous call on a worker thread.
@@ -3603,7 +3606,7 @@ Every section of `models.json` is documented in
 | `classifier` | `engine`, `model`, `base_url`, `timeout_seconds`, `instructions`, `min_confidence` |
 | `router` | `tiers`, `classifier`, `default_tier`, `on_exhausted`, `followup`, `fallback_on` (see Model routing) |
 | `model_check` | `mode` (`prune`, `strict`, `off`), `timeout_seconds` (see Configured-model check) |
-| `embeddings` | `engine`, `model` (`gemini-embedding-2` enables multimodal embeddings), `dimensions` (`0` keeps the provider default) |
+| `embeddings` | `engine`, `model` (`gemini-embedding-2` enables multimodal embeddings), `dimensions` (`0` keeps the provider default), `task_type` (Gemini only; unset sends none) |
 | `images` | `engine`, `model` |
 | `videos` | `engine`, `model`, `output_dir`, `poll_interval_seconds`, `timeout_seconds`, `bedrock_output_s3_uri` (Nova Reel, unless a request names its own) |
 | `voice` | `engine`, `model` (see [Choosing the speech model](#choosing-the-speech-model)), `language`, `tts_model` (older, Google only; `model` wins) |
