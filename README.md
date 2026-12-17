@@ -4586,6 +4586,15 @@ Notes:
 
 The library sends a redacted copy and leaves your history list unchanged.
 
+#### Prompts (from 4.20.0)
+
+Under input redaction, `send_prompt`, `asend_prompt`, `strict_schema_prompt`,
+`astrict_schema_prompt`, and `send_prompt_streaming` redact the system prompt
+as well as the prompt: both the `system_prompt` argument and
+`other_params.system_prompt`. Your parameters object stays unchanged.
+`send_prompt_streaming` runs under `input_only` and raises
+`AiProviderConfigurationError` when redaction covers output.
+
 See [`docs/pii_redaction_design.md`](docs/pii_redaction_design.md) for the fuller contract and deployment tradeoffs.
 
 ## Structured Responses

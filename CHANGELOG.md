@@ -18,6 +18,12 @@ version lives in `pyproject.toml` (see the README release section).
   opens, the same as streamed conversations since 4.19.0. They used to raise
   `AiProviderConfigurationError` whenever redaction was on. They still raise
   when redaction covers output.
+- Under input PII redaction, the prompt calls (`send_prompt`,
+  `asend_prompt`, `strict_schema_prompt`, `astrict_schema_prompt`, and
+  `send_prompt_streaming`) now redact the system prompt, both the
+  `system_prompt` argument and `other_params.system_prompt`. They redacted
+  only the prompt before, so a name in the system prompt reached the
+  provider. The caller's parameters stay unchanged.
 - The `similarity_score` extra allows `numpy>=2.2.6,<3` instead of exactly
   2.2.6, which has no 3.14 wheel.
 - On Python 3.14 only, four dependencies start at a release with 3.14

@@ -1283,6 +1283,39 @@ TUPLE_BUILTIN_REFUSED_METHODS: tuple[str, ...] = (
 )
 
 
+# True while a prompt call's system prompt is already redacted, so a wrapped
+# method that calls another (an async twin running its sync method on a
+# worker thread) redacts it once.
+SYSTEM_PROMPT_REDACTED_CALL: ContextVar[bool] = ContextVar(
+    "SYSTEM_PROMPT_REDACTED_CALL", default=False
+)
+
+
+def _redact_system_prompt_kwargs(self: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """
+    A prompt call's keyword arguments with its system prompt redacted when
+    the client's PII middleware redacts input: the `system_prompt` keyword
+    and `other_params.system_prompt`. Unchanged inside a call that already
+    redacted them, and for a client without PII middleware.
+    """
+    redact_text: Any = getattr(self, "_redacted_system_prompt", None)
+    redact_params: Any = getattr(self, "_redacted_prompt_params", None)
+    if (
+        redact_text is None
+        or redact_params is None
+        or SYSTEM_PROMPT_REDACTED_CALL.get()
+    ):
+        # Early return: nothing to redact here.
+        return kwargs
+    dict_kwargs: dict[str, Any] = dict(kwargs)
+    if isinstance(dict_kwargs.get("system_prompt"), str):
+        dict_kwargs["system_prompt"] = redact_text(dict_kwargs["system_prompt"])
+    if dict_kwargs.get("other_params") is not None:
+        dict_kwargs["other_params"] = redact_params(dict_kwargs["other_params"])
+    # Normal return with the redacted keywords.
+    return dict_kwargs
+
+
 def _prompt_builtin_tools(other_params: Any) -> tuple[AIBuiltinTool, ...]:
     """The built-in tools a prompt's parameters offer; empty for none."""
     # Normal return with the tools.
@@ -1348,8 +1381,13 @@ def _builtin_tool_refusing_call(func: Callable[..., Any]) -> Callable[..., Any]:
         @functools.wraps(func)
         async def _async(self: Any, *args: Any, **kwargs: Any) -> Any:
             _refuse_builtin_tools_on_structured(self, kwargs.get("other_params"))
-            # Normal return with the engine's structured result.
-            return await func(self, *args, **kwargs)
+            kwargs = _redact_system_prompt_kwargs(self, kwargs)
+            token = SYSTEM_PROMPT_REDACTED_CALL.set(True)
+            try:
+                # Normal return with the engine's structured result.
+                return await func(self, *args, **kwargs)
+            finally:
+                SYSTEM_PROMPT_REDACTED_CALL.reset(token)
 
         setattr(_async, _BUILTIN_PROMPT_MARKER, True)
         return _async
@@ -1357,8 +1395,13 @@ def _builtin_tool_refusing_call(func: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(func)
     def _sync(self: Any, *args: Any, **kwargs: Any) -> Any:
         _refuse_builtin_tools_on_structured(self, kwargs.get("other_params"))
-        # Normal return with the engine's structured result.
-        return func(self, *args, **kwargs)
+        kwargs = _redact_system_prompt_kwargs(self, kwargs)
+        token = SYSTEM_PROMPT_REDACTED_CALL.set(True)
+        try:
+            # Normal return with the engine's structured result.
+            return func(self, *args, **kwargs)
+        finally:
+            SYSTEM_PROMPT_REDACTED_CALL.reset(token)
 
     setattr(_sync, _BUILTIN_PROMPT_MARKER, True)
     return _sync
@@ -1372,28 +1415,38 @@ def _builtin_tool_prompt_call(
 
         @functools.wraps(func)
         async def _async(self: Any, prompt: str, *args: Any, **kwargs: Any) -> Any:
+            kwargs = _redact_system_prompt_kwargs(self, kwargs)
             tuple_tools: tuple[AIBuiltinTool, ...] = _prompt_builtin_tools(
                 kwargs.get("other_params")
             )
-            if not tuple_tools or args or not hasattr(self, str_served_by):
-                # Early return: an ordinary prompt.
-                return await func(self, prompt, *args, **kwargs)
-            # Normal return with the one-turn conversation's text.
-            return await getattr(self, str_served_by)(prompt, tuple_tools, **kwargs)
+            token = SYSTEM_PROMPT_REDACTED_CALL.set(True)
+            try:
+                if not tuple_tools or args or not hasattr(self, str_served_by):
+                    # Early return: an ordinary prompt.
+                    return await func(self, prompt, *args, **kwargs)
+                # Normal return with the one-turn conversation's text.
+                return await getattr(self, str_served_by)(prompt, tuple_tools, **kwargs)
+            finally:
+                SYSTEM_PROMPT_REDACTED_CALL.reset(token)
 
         setattr(_async, _BUILTIN_PROMPT_MARKER, True)
         return _async
 
     @functools.wraps(func)
     def _sync(self: Any, prompt: str, *args: Any, **kwargs: Any) -> Any:
+        kwargs = _redact_system_prompt_kwargs(self, kwargs)
         tuple_tools: tuple[AIBuiltinTool, ...] = _prompt_builtin_tools(
             kwargs.get("other_params")
         )
-        if not tuple_tools or args or not hasattr(self, str_served_by):
-            # Early return: an ordinary prompt.
-            return func(self, prompt, *args, **kwargs)
-        # Normal return with the one-turn conversation's text.
-        return getattr(self, str_served_by)(prompt, tuple_tools, **kwargs)
+        token = SYSTEM_PROMPT_REDACTED_CALL.set(True)
+        try:
+            if not tuple_tools or args or not hasattr(self, str_served_by):
+                # Early return: an ordinary prompt.
+                return func(self, prompt, *args, **kwargs)
+            # Normal return with the one-turn conversation's text.
+            return getattr(self, str_served_by)(prompt, tuple_tools, **kwargs)
+        finally:
+            SYSTEM_PROMPT_REDACTED_CALL.reset(token)
 
     setattr(_sync, _BUILTIN_PROMPT_MARKER, True)
     return _sync
@@ -5498,6 +5551,8 @@ class AIBaseCompletions(AIBase):
         self._refuse_stream_under_output_redaction(
             str_what="Streaming completions", str_instead="send_prompt"
         )
+        # The system prompt, for both paths below.
+        other_params = self._redacted_prompt_params(other_params)
         tuple_builtin_tools: tuple[AIBuiltinTool, ...] = _prompt_builtin_tools(
             other_params
         )
@@ -7021,6 +7076,31 @@ class AIBaseCompletions(AIBase):
             return messages
         # Normal return with the caller's messages redacted.
         return redact_caller_messages(messages, self.pii_middleware.process_input)
+
+    def _redacted_prompt_params(
+        self, other_params: AICompletionsPromptParamsBase | None
+    ) -> AICompletionsPromptParamsBase | None:
+        """
+        A prompt call's parameters with their system prompt redacted when the
+        PII middleware redacts input.
+
+        Args:
+            other_params: The caller's parameters, or None.
+
+        Returns:
+            A copy with the redacted system prompt, or `other_params` itself
+            when there is nothing to change.
+        """
+        str_system_prompt: str | None = getattr(other_params, "system_prompt", None)
+        if other_params is None or not str_system_prompt:
+            # Early return: no system prompt in the parameters.
+            return other_params
+        str_redacted: str | None = self._redacted_system_prompt(str_system_prompt)
+        if str_redacted == str_system_prompt:
+            # Early return: redaction changed nothing.
+            return other_params
+        # Normal return with a copy; the caller's parameters stay as given.
+        return other_params.model_copy(update={"system_prompt": str_redacted})
 
     def _redacted_system_prompt(self, system_prompt: str | None) -> str | None:
         """
