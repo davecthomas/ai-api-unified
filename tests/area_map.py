@@ -447,6 +447,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     # Embeddings
     "test_embeddings_capabilities.py": ("embeddings",),
     "test_voyage_embeddings.py": ("embeddings",),
+    "test_google_gemini_embeddings_task_type.py": ("embeddings", "engine_gemini"),
     # Images
     "test_image_generation_files.py": ("images",),
     "test_nova_canvas_image.py": ("images", "engine_bedrock"),

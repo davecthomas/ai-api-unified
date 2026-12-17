@@ -158,6 +158,7 @@ COMPLETIONS_ROUTER_CLASSIFIER_KEY: str = "COMPLETIONS_ROUTER_CLASSIFIER"
 EMBEDDING_MODEL_NAME_KEY: str = "EMBEDDING_MODEL_NAME"
 EMBEDDING_ENGINE_KEY: str = "EMBEDDING_ENGINE"
 EMBEDDING_DIMENSIONS_KEY: str = "EMBEDDING_DIMENSIONS"
+EMBEDDING_TASK_TYPE_KEY: str = "EMBEDDING_TASK_TYPE"
 CLASSIFIER_ENGINE_KEY: str = "CLASSIFIER_ENGINE"
 CLASSIFIER_MODEL_NAME_KEY: str = "CLASSIFIER_MODEL_NAME"
 # Classification engine used when CLASSIFIER_ENGINE is unset and an OpenAI
@@ -2402,6 +2403,12 @@ class AIFactory:
             if raw_embedding_dimensions in (None, "")
             else int(raw_embedding_dimensions)
         )
+        # This call's task type. Engines that take one get it explicitly, an
+        # empty string included, so a per-call config never falls back to
+        # process-wide settings.
+        str_task_type: str = str(
+            env_settings.get_setting(EMBEDDING_TASK_TYPE_KEY, "") or ""
+        ).strip()
 
         try:
             # Resolve provider metadata first so engine-to-module mapping is centralized
@@ -2416,6 +2423,11 @@ class AIFactory:
                 ai_provider_spec,
                 AIBaseEmbeddings,
             )
+            dict_task_type: dict[str, str] = (
+                {"task_type": str_task_type}
+                if "task_type" in inspect.signature(class_embeddings_client).parameters
+                else {}
+            )
             # Instantiate the resolved class only after lazy-load validation succeeds.
             embeddings_client: AIBaseEmbeddings = class_embeddings_client(
                 # The default by name: given a blank, some engines read
@@ -2423,6 +2435,7 @@ class AIFactory:
                 model=str_model_name
                 or getattr(class_embeddings_client, "DEFAULT_EMBEDDING_MODEL", ""),
                 dimensions=int_dimensions,
+                **dict_task_type,
                 **AIFactory._key_kwargs(
                     credentials, str_engine, AI_PROVIDER_CAPABILITY_EMBEDDINGS
                 ),

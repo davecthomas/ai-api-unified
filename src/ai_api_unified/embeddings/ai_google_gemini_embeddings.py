@@ -21,6 +21,10 @@ Environment Variables:
     Model/runtime tuning:
         EMBEDDING_MODEL_NAME: (optional) Override default model 'gemini-embedding-001'.
         EMBEDDING_DIMENSIONS: (optional) Override default output dimensions 3072.
+        EMBEDDING_TASK_TYPE: (optional) Gemini embeddings task type, such as
+            SEMANTIC_SIMILARITY or RETRIEVAL_DOCUMENT; models.json supplies it
+            as embeddings.task_type. Unset by default: the request then carries
+            no task_type. The value is sent as given.
 
 Model naming and capability notes:
     - This implementation is pinned to Gemini embedding model family naming.
@@ -30,6 +34,9 @@ Model naming and capability notes:
       EMBEDDING_MODEL_NAME=gemini-embedding-2 to enable
       generate_embeddings_multimodal; capabilities flip automatically.
     - The code supports passing output dimensionality via EmbedContentConfig.
+    - The code supports an optional task_type via EmbedContentConfig. Gemini
+      returns different vectors per task type, so a stored index stays valid
+      only when queries and documents use the task type that built it.
     - Documented supported output dimensions are 768-3072 for
       gemini-embedding-001 and 128-3072 for gemini-embedding-2.
     - Google-recommended output dimensions are 768, 1536, and 3072.
@@ -153,9 +160,15 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
     BACKOFF_MULTIPLIER: float = 2.0
     MAX_JITTER: float = 1.0
     RETRY_STATUS_CODES: set[int] = {429, 500, 502, 503, 504}
+    # Optional Gemini task type; None keeps task_type out of the request.
+    task_type: str | None = None
 
     def __init__(
-        self, model: str = "", dimensions: int = 0, api_key: str | None = None
+        self,
+        model: str = "",
+        dimensions: int = 0,
+        api_key: str | None = None,
+        task_type: str | None = None,
     ) -> None:
         """
         Initialize Google Gemini embeddings client.
@@ -167,6 +180,13 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
                 768, 1536, and 3072 as recommended presets.
             api_key: Gemini API key for this client alone; it forces API-key
                 auth, and GOOGLE_GEMINI_API_KEY is not read.
+            task_type: Optional Gemini embeddings task type (for example
+                SEMANTIC_SIMILARITY). None falls back to embeddings.task_type
+                in models.json, or EMBEDDING_TASK_TYPE; an empty string means
+                none without reading settings. When none is set, requests
+                carry no task_type. The value is passed to the API
+                as given, because google-genai types it as a free string and
+                Google adds task types over time.
         """
         self.env: EnvSettings = EnvSettings()
         self._api_key: str | None = api_key
@@ -181,6 +201,14 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
                 "EMBEDDING_DIMENSIONS", str(self.DEFAULT_EMBEDDING_DIMENSIONS)
             )
         )
+        # None reads the settings; a string, even an empty one, is the
+        # answer (the factory passes the call's own value this way).
+        str_task_type: str = (
+            task_type
+            if task_type is not None
+            else self.env.get_setting("EMBEDDING_TASK_TYPE", "") or ""
+        ).strip()
+        self.task_type: str | None = str_task_type or None
         embeddings_capabilities: AIEmbeddingsCapabilitiesBase = self.capabilities
         if self.dimensions not in embeddings_capabilities.recommended_dimensions:
             _LOGGER.info(
@@ -230,6 +258,23 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
     def capabilities(self) -> AIEmbeddingsCapabilitiesGoogle:
         """Return capabilities for the configured Gemini embedding model."""
         return AIEmbeddingsCapabilitiesGoogle.for_model(self.embedding_model)
+
+    def _build_embed_config(self, default_dimensions: int) -> EmbedContentConfig | None:
+        """
+        Build the embed request config, or None when nothing is overridden.
+
+        output_dimensionality is included only when it differs from
+        default_dimensions, and task_type only when one is configured, so a
+        default client sends the same request as before.
+        """
+        dict_config: dict[str, Any] = {}
+        if self.dimensions != default_dimensions:
+            dict_config["output_dimensionality"] = self.dimensions
+        if self.task_type:
+            dict_config["task_type"] = self.task_type
+        if not dict_config:
+            return None
+        return EmbedContentConfig(**dict_config)
 
     # input_type is a provider-neutral retrieval hint honored by the
     # voyage engine; this engine has no equivalent and ignores it.
@@ -327,10 +372,11 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
                             "model": self.embedding_model,
                             "contents": batch_texts,
                         }
-                        if self.dimensions != self.DEFAULT_EMBEDDING_DIMENSIONS:
-                            embed_kwargs["config"] = EmbedContentConfig(
-                                output_dimensionality=self.dimensions
-                            )
+                        embed_config = self._build_embed_config(
+                            self.DEFAULT_EMBEDDING_DIMENSIONS
+                        )
+                        if embed_config is not None:
+                            embed_kwargs["config"] = embed_config
                         response = self.client.models.embed_content(
                             **embed_kwargs,
                         )
@@ -523,12 +569,13 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
                 "contents": contents,
             }
             # Only include output_dimensionality when the caller requested a
-            # non-default vector width for the configured model, preserving
-            # server-side default behavior otherwise.
-            if self.dimensions != self.capabilities.default_dimensions:
-                embed_kwargs["config"] = EmbedContentConfig(
-                    output_dimensionality=self.dimensions
-                )
+            # non-default vector width for the configured model, and task_type
+            # only when one is set, preserving server-side defaults otherwise.
+            embed_config = self._build_embed_config(
+                self.capabilities.default_dimensions
+            )
+            if embed_config is not None:
+                embed_kwargs["config"] = embed_config
             result = self.client.models.embed_content(
                 **embed_kwargs,
             )

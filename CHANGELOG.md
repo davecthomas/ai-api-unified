@@ -10,6 +10,15 @@ version lives in `pyproject.toml` (see the README release section).
 
 - Python 3.14 support. `requires-python` is now `>=3.11,<3.15`, and CI tests
   3.11 through 3.14. Every extra installs on 3.14 from prebuilt wheels.
+- Optional `task_type` for the Gemini embeddings client: set
+  `embeddings.task_type` in `models.json` or pass
+  `GoogleGeminiEmbeddings(task_type=...)`. `gemini-embedding-001` returns
+  different vectors per task type, so a stored index stays valid only when
+  queries and documents use the task type that built it;
+  `gemini-embedding-2` accepts the field and returns the same vectors. The
+  value goes to the API as given, for example `SEMANTIC_SIMILARITY`, on
+  single, batch, and multimodal requests. When it is not set, requests have
+  no `task_type`, as before. The response cache keys on it.
 
 ### Changed
 
