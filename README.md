@@ -1,4 +1,4 @@
-# ai-api-unified 4.19.0
+# ai-api-unified 4.20.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -29,7 +29,7 @@ version, and each release is recorded in [CHANGELOG.md](CHANGELOG.md).
 Author: Dave Thomas  
 Install name: `ai-api-unified`  
 Import path: `ai_api_unified`  
-Python: `>=3.11,<3.14`  
+Python: `>=3.11,<3.15`  
 License: MIT
 
 The current package architecture is registry-backed and lazy-loaded:
@@ -151,7 +151,30 @@ Default model guidance in the checked-in OSS env files:
 
 ### Python Requirements
 
-This package requires Python `>=3.11,<3.14`.
+This package requires Python `>=3.11,<3.15`.
+
+#### Python 3.14 (from 4.20.0)
+
+Every extra installs on Python 3.14 from prebuilt wheels, and CI runs the
+mocked suite on 3.11 through 3.14. Dependency risks on 3.14:
+
+- **Older pins.** On 3.14 the library needs numpy 2.3.2, Pillow 11.3.0,
+  PyYAML 6.0.3, and spaCy 3.8.16 or later, so every install uses 3.14
+  wheels. spaCy 3.8.14, 3.8.15, and 3.8.20 shipped none, and the library
+  excludes 3.8.20. A project that pins one of them lower cannot install on
+  3.14.
+- **Audio (`voice`, `azure_tts`, `elevenlabs`).** pydub, which decodes
+  audio, has had no release since 0.25.1 in March 2021, and it needs the
+  `audioop` module that Python 3.13 removed. These extras install `audioop-lts` in its place. If pydub stops
+  working on a later Python, these extras stop with it.
+- **`adk`.** google-adk caps websockets below 16, the first release with
+  compiled 3.14 support. websockets 15 installs as pure Python on 3.14: it
+  works, without its C speedups.
+- **PII redaction.** The spaCy language models install separately, as on
+  other versions, and load on 3.14.
+- **Free-threaded Python (3.14t).** CI does not test it. spaCy and thinc
+  (PII redaction) and grpcio (Google speech in `google_gemini`) publish no
+  free-threaded wheels.
 
 ### Install as a Dependency
 
