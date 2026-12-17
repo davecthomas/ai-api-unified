@@ -12,6 +12,8 @@ import logging
 import os
 from pathlib import Path
 from typing import Any
+import asyncio
+import threading
 from unittest.mock import Mock, patch
 
 import pytest
@@ -31,6 +33,7 @@ from ai_api_unified.completions.ai_model_pin import (
 )
 from tests.test_model_router import (
     _engines,
+    _tier,
     _FakeClassifier,
     _FakeEngine,
     _router,
@@ -286,3 +289,64 @@ class TestFactory:
             client = self._build(fallbacks=[])
             with pytest.raises(ValueError, match="allow/deny"):
                 client.send_prompt_with_result("hi", model="claude:claude-opus-5-5")
+
+
+class TestPinBuildOffLoop:
+    """An async pinned call builds a model it has not built yet on a worker thread."""
+
+    @staticmethod
+    def _recording(chain: AiFallbackCompletions, list_threads: list[int]) -> None:
+        builder_inner = chain._client_builder.side_effect
+
+        def _build(candidate: AIFallbackCandidate) -> _FakeEngine:
+            list_threads.append(threading.get_ident())
+            return builder_inner(candidate)
+
+        chain._client_builder.side_effect = _build
+
+    def test_chain_builds_the_pin_on_a_worker_thread(self) -> None:
+        a, z = _FakeEngine("a"), _FakeEngine("z")
+        chain = _chain([a], extra={"claude:z": z})
+        list_threads: list[int] = []
+        self._recording(chain, list_threads)
+
+        async def _scenario() -> tuple[str, int]:
+            result = await chain.asend_prompt_with_result("hi", model="claude:z")
+            return result.text, threading.get_ident()
+
+        str_text, int_loop_thread = asyncio.run(_scenario())
+        assert str_text == "z:ok"
+        assert list_threads and int_loop_thread not in list_threads
+
+    def test_router_builds_the_pin_on_a_worker_thread(self) -> None:
+        # The hard tier's chain falls back to claude:z, which only the pin
+        # builds; the tier itself is built first, so the pin's build is the
+        # only one left.
+        engines = _engines("e", "h", "z")
+        router = _router(
+            engines,
+            tiers=[_tier("easy", "claude:e"), _tier("hard", "claude:h", "claude:z")],
+        )
+        router._client_at(1)
+        list_threads: list[int] = []
+        builder_inner = router.builder.side_effect
+
+        def _build(candidate: AIFallbackCandidate) -> _FakeEngine:
+            list_threads.append(threading.get_ident())
+            return builder_inner(candidate)
+
+        router.builder.side_effect = _build
+
+        async def _scenario() -> tuple[str, int]:
+            result = await router.asend_prompt_with_result("hi", model="claude:z")
+            return result.text, threading.get_ident()
+
+        str_text, int_loop_thread = asyncio.run(_scenario())
+        assert str_text == "z:ok"
+        assert list_threads and int_loop_thread not in list_threads
+
+    def test_an_unpinned_call_takes_no_thread(self) -> None:
+        chain = _chain([_FakeEngine("a")])
+        with patch("asyncio.to_thread") as to_thread:
+            assert asyncio.run(chain._apinned_start(0)) == (0, None)
+        to_thread.assert_not_called()

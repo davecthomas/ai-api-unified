@@ -26,16 +26,14 @@ across agents, or `factory_options=` for per-agent settings, such as a
 `config=` models document for an agent with its own model list.
 
 The build runs on a worker thread on the first call, so the event loop
-keeps serving other requests. Instances on the same event loop with the same
-`factory_options` share the client one of them built, so an app that makes
-a new UnifiedLlm per turn builds the client once. A shared client is rebuilt
-when the process models.json changes, and dropped when its loop closes.
+keeps serving other requests while provider SDKs load. Each instance builds
+its own client: a router or fallback chain remembers the route it last
+took, which must not cross from one agent's conversations to another's.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 from collections.abc import AsyncGenerator
 from typing import Any, Final
@@ -56,7 +54,6 @@ from ..ai_base import (
 from ..ai_factory import AIFactory
 from ..completions.ai_fallback_completions import AiFallbackCompletions
 from ..completions.ai_router_completions import AiRouterCompletions
-from ..util.env_settings import EnvSettings
 from .adk_request import AdkCallInput, call_input
 from .adk_response import partial_response, structured_response, turn_response
 
@@ -64,35 +61,6 @@ from .adk_response import partial_response, structured_response, turn_response
 # "ai-api-unified/claude:claude-sonnet-4-5" pins every call to that model.
 MODEL_NAME: Final[str] = "ai-api-unified"
 _PIN_PREFIX: Final[str] = f"{MODEL_NAME}/"
-
-# Clients built for UnifiedLlm instances, by event loop, then by
-# (factory_options as JSON, id of the process models config). A client's
-# async connections belong to the loop that first used them, so only
-# instances on that loop share it. Each entry keeps its config object, so the
-# id in its key cannot be reused while the entry exists.
-_dict_shared_clients: dict[
-    asyncio.AbstractEventLoop,
-    dict[tuple[str, int], tuple[Any, AIBaseCompletions]],
-] = {}
-# Held on a worker thread while a client is found or built, so calls that
-# start at once build one client.
-_lock_clients: Final[threading.Lock] = threading.Lock()
-
-
-def _options_key(dict_factory_options: dict[str, Any]) -> str | None:
-    """factory_options as sorted JSON, or None when a value is not JSON."""
-    try:
-        # Normal return with the options' stable text form.
-        return json.dumps(dict_factory_options, sort_keys=True)
-    except (TypeError, ValueError):
-        # Early return: an object option, such as a config model, is not shared.
-        return None
-
-
-def _clear_shared_clients() -> None:
-    """Forgets every shared client (tests, or a deliberate rebuild)."""
-    with _lock_clients:
-        _dict_shared_clients.clear()
 
 
 class UnifiedLlm(BaseLlm):
@@ -122,6 +90,9 @@ class UnifiedLlm(BaseLlm):
     max_response_tokens: int | None = None
 
     _built_client: AIBaseCompletions | None = PrivateAttr(default=None)
+    # Held on a worker thread while the client is built, so calls that start
+    # together build it once.
+    _lock_build: threading.Lock = PrivateAttr(default_factory=threading.Lock)
 
     @classmethod
     def supported_models(cls) -> list[str]:
@@ -159,9 +130,9 @@ class UnifiedLlm(BaseLlm):
 
     async def _acompletions_client(self) -> AIBaseCompletions:
         """
-        Async twin of completions_client: the client is found or built on a
-        worker thread, since a first build loads provider SDKs and reads the
-        config, which takes about a second.
+        Async twin of completions_client: a client not built yet is built on
+        a worker thread, since a first build loads provider SDKs and reads
+        the config, which takes about a second.
 
         Returns:
             The ai-api-unified completions client.
@@ -170,63 +141,20 @@ class UnifiedLlm(BaseLlm):
             # Early return with the client the caller supplied.
             return self.client
         if self._built_client is not None:
-            # Early return with the client this instance already has.
+            # Early return with the client this instance already built.
             return self._built_client
-        loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
-        # Normal return with the shared or newly built client.
-        return await asyncio.to_thread(self._find_or_build_client, loop)
+        # Normal return with the client, built off the event loop.
+        return await asyncio.to_thread(self._build_client)
 
-    def _find_or_build_client(
-        self, loop: asyncio.AbstractEventLoop
-    ) -> AIBaseCompletions:
-        """
-        Runs on a worker thread: this instance's client, from the loop's
-        shared clients when one matches, else newly built.
-
-        Args:
-            loop: The event loop the client's calls run on.
-
-        Returns:
-            The completions client, also kept on this instance.
-        """
-        with _lock_clients:
+    def _build_client(self) -> AIBaseCompletions:
+        """Runs on a worker thread: builds this instance's client once."""
+        with self._lock_build:
             if self._built_client is None:
-                self._built_client = self._shared_client(loop)
+                self._built_client = AIFactory.get_ai_completions_client(
+                    **self.factory_options
+                )
             # Normal return with the instance's client.
             return self._built_client
-
-    def _shared_client(self, loop: asyncio.AbstractEventLoop) -> AIBaseCompletions:
-        """
-        The loop's shared client for this instance's factory_options, built
-        when there is none or the process models.json changed. Runs with
-        _lock_clients held.
-
-        Args:
-            loop: The event loop the client's calls run on.
-
-        Returns:
-            The completions client.
-        """
-        str_options: str | None = _options_key(self.factory_options)
-        if str_options is None:
-            # Early return with a client of this instance's own.
-            return AIFactory.get_ai_completions_client(**self.factory_options)
-        for loop_closed in [each for each in _dict_shared_clients if each.is_closed()]:
-            del _dict_shared_clients[loop_closed]
-        config: Any = EnvSettings().get_models_config()
-        dict_loop: dict[tuple[str, int], tuple[Any, AIBaseCompletions]] = (
-            _dict_shared_clients.setdefault(loop, {})
-        )
-        key: tuple[str, int] = (str_options, id(config))
-        if key not in dict_loop:
-            for key_stale in [each for each in dict_loop if each[0] == str_options]:
-                del dict_loop[key_stale]
-            dict_loop[key] = (
-                config,
-                AIFactory.get_ai_completions_client(**self.factory_options),
-            )
-        # Normal return with the shared client.
-        return dict_loop[key][1]
 
     def _pinned_model(self) -> str | None:
         """The `engine:model` every call is pinned to, or None."""

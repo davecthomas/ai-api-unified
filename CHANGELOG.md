@@ -9,14 +9,13 @@ version lives in `pyproject.toml` (see the README release section).
 ### Fixed
 
 - `UnifiedLlm` no longer blocks the event loop. It built its client on the
-  loop on the first call, about 1.6 seconds in a fresh process, during which
-  every other request on that loop waited. The build now runs on a worker
-  thread, and instances on the same loop with the same `factory_options`
-  share the client, so an app that makes a new `UnifiedLlm` per turn builds
-  it once; a change to models.json gets a new client. A pinned model's first
-  build also moved to a worker thread. Measured live: the longest freeze
-  dropped from 1.6 s to 29 ms on a first turn and from about 0.4 s to 15 ms
-  on later ones, and a later turn went from 1.2 s to 0.64 s.
+  loop on the first call, about 1.6 seconds in a fresh process and 0.4
+  seconds for each new instance after that, during which every other
+  request on that loop waited. The build now runs on a worker thread.
+  Measured live, the longest freeze dropped from 1.6 s to 23 ms on a first
+  turn and from about 0.4 s to 16 ms on later ones.
+- An async call pinned to a model the fallback chain has not built yet
+  builds it on a worker thread, through a router or a single chain alike.
 - The async call path no longer looks up the provider organization on the
   event loop. The lookup can be a network call (OpenAI's account API), made
   once per client; it now runs on a worker thread.

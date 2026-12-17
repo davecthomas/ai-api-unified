@@ -971,10 +971,9 @@ your models need. It needs google-adk 2.10.0 or later.
   across agents. Pass `factory_options=` (the factory's arguments, such as
   `config=`) to give one agent its own models.
 - `UnifiedLlm` builds its client on a worker thread on the first call, so
-  the event loop keeps serving other requests while provider SDKs load. Instances on
-  the same event loop with the same `factory_options` share one client, so
-  an app that makes a new `UnifiedLlm` per turn builds it once. A change to
-  models.json gets a new client.
+  the event loop keeps serving other requests while provider SDKs load.
+  Each instance builds its own client once. ADK keeps one model per agent,
+  so an agent built at startup pays this on its first turn only.
 - `model="ai-api-unified/claude:claude-sonnet-4-5"` pins every call to one
   model. A pinned agent answers in one piece when ADK asks for a stream.
 - Importing `ai_api_unified.adk` registers the class with ADK, so an agent

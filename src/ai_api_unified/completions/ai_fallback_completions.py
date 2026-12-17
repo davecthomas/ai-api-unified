@@ -51,6 +51,7 @@ never tried by an unpinned call.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
@@ -804,6 +805,21 @@ class AiFallbackCompletions(AIBaseCompletions):
         # Normal return: the pin is the start.
         return int_pin, int_pin
 
+    async def _apinned_start(self, int_start: int) -> tuple[int, int | None]:
+        """
+        Async twin of _pinned_start: a pinned call resolves its start on a
+        worker thread, since the first call to a pinned model builds it,
+        which can load a provider SDK. The thread sees the active pin, as
+        asyncio.to_thread copies the context.
+        """
+        from .ai_model_pin import current_model_pin
+
+        if current_model_pin() is None:
+            # Early return: not pinned.
+            return int_start, None
+        # Normal return with the pinned start, resolved off the event loop.
+        return await asyncio.to_thread(self._pinned_start, int_start)
+
     def _candidate_family(self, int_index: int) -> str | None:
         """
         Names one candidate's request-shape family without building it.
@@ -1414,7 +1430,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         str_family: str | None = None,
     ) -> T:
         """Async twin of _run_chain."""
-        int_start, int_pin = self._pinned_start(int_start)
+        int_start, int_pin = await self._apinned_start(int_start)
         last_error: AiProviderRequestError | None = None
         int_failed_from: int = int_start
         set_failed_accounts: set[tuple[str, str | None]] = set()

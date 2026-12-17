@@ -1168,13 +1168,7 @@ class TestReplayToken:
 
 
 class TestClientBuild:
-    """UnifiedLlm builds its client off the event loop and shares it per loop."""
-
-    @pytest.fixture(autouse=True)
-    def _fresh_shared_clients(self):
-        unified_llm_module._clear_shared_clients()
-        yield
-        unified_llm_module._clear_shared_clients()
+    """UnifiedLlm builds its client off the event loop, once per instance."""
 
     @staticmethod
     def _factory(list_threads: list[int] | None = None) -> Mock:
@@ -1201,30 +1195,15 @@ class TestClientBuild:
             int_loop_thread = asyncio.run(_scenario())
         assert list_threads and list_threads[0] != int_loop_thread
 
-    def test_instances_on_one_loop_share_one_build(self):
-        factory = self._factory()
-
-        async def _scenario() -> None:
-            for _ in range(3):
-                await _collect(UnifiedLlm(), _request([_user("hi")]))
-
-        with patch.object(
-            unified_llm_module.AIFactory, "get_ai_completions_client", factory
-        ):
-            asyncio.run(_scenario())
-        assert factory.call_count == 1
-
-    def test_concurrent_first_calls_build_once(self):
+    def test_an_instance_builds_once_even_when_calls_start_together(self):
         factory = self._factory()
 
         async def _scenario() -> None:
             llm = UnifiedLlm()
             await asyncio.gather(
-                *(
-                    _collect(each, _request([_user("hi")]))
-                    for each in [llm, llm, UnifiedLlm()]
-                )
+                *(_collect(llm, _request([_user("hi")])) for _ in range(3))
             )
+            await _collect(llm, _request([_user("again")]))
 
         with patch.object(
             unified_llm_module.AIFactory, "get_ai_completions_client", factory
@@ -1232,79 +1211,22 @@ class TestClientBuild:
             asyncio.run(_scenario())
         assert factory.call_count == 1
 
-    def test_different_options_build_separately(self):
+    def test_each_instance_builds_its_own_client(self):
+        # A router remembers its last route, which must stay with one agent.
         factory = self._factory()
 
-        async def _scenario() -> None:
-            await _collect(UnifiedLlm(), _request([_user("hi")]))
-            await _collect(
-                UnifiedLlm(factory_options={"completions_engine": "anthropic"}),
-                _request([_user("hi")]),
-            )
+        async def _scenario() -> tuple[Any, Any]:
+            first, second = UnifiedLlm(), UnifiedLlm()
+            await _collect(first, _request([_user("hi")]))
+            await _collect(second, _request([_user("hi")]))
+            return first.completions_client(), second.completions_client()
 
         with patch.object(
             unified_llm_module.AIFactory, "get_ai_completions_client", factory
         ):
-            asyncio.run(_scenario())
+            client_first, client_second = asyncio.run(_scenario())
         assert factory.call_count == 2
-
-    def test_options_that_are_not_json_are_not_shared(self):
-        factory = self._factory()
-        object_option = object()
-
-        async def _scenario() -> None:
-            for _ in range(2):
-                await _collect(
-                    UnifiedLlm(factory_options={"config": object_option}),
-                    _request([_user("hi")]),
-                )
-
-        with patch.object(
-            unified_llm_module.AIFactory, "get_ai_completions_client", factory
-        ):
-            asyncio.run(_scenario())
-        assert factory.call_count == 2
-
-    def test_each_loop_builds_its_own_and_closed_loops_are_dropped(self):
-        factory = self._factory()
-
-        async def _scenario() -> None:
-            await _collect(UnifiedLlm(), _request([_user("hi")]))
-
-        with patch.object(
-            unified_llm_module.AIFactory, "get_ai_completions_client", factory
-        ):
-            asyncio.run(_scenario())
-            asyncio.run(_scenario())
-        assert factory.call_count == 2
-        # The second build dropped the first loop, which asyncio.run closed.
-        assert len(unified_llm_module._dict_shared_clients) == 1
-
-    def test_a_changed_models_config_rebuilds(self):
-        factory = self._factory()
-        list_configs: list[object] = [object(), object()]
-        int_calls = [0]
-
-        def _config(self_settings: Any) -> object:
-            # The first two lookups see the first file, then it changes.
-            config = list_configs[0 if int_calls[0] < 2 else 1]
-            int_calls[0] += 1
-            return config
-
-        async def _scenario() -> None:
-            for _ in range(3):
-                await _collect(UnifiedLlm(), _request([_user("hi")]))
-
-        with (
-            patch.object(
-                unified_llm_module.AIFactory, "get_ai_completions_client", factory
-            ),
-            patch.object(unified_llm_module.EnvSettings, "get_models_config", _config),
-        ):
-            asyncio.run(_scenario())
-        assert factory.call_count == 2
-        # The stale client went when its replacement was built.
-        assert len(next(iter(unified_llm_module._dict_shared_clients.values()))) == 1
+        assert client_first is not client_second
 
     def test_a_supplied_client_builds_nothing(self):
         factory = self._factory()
