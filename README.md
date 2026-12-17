@@ -981,10 +981,10 @@ your models need. It needs google-adk 2.10.0 or later.
   `AiProviderRequestError`. Its `fallback_reason` says why.
 - `UnifiedLlm` refuses a file given by URI (`file_data`). Attach its bytes as
   inline data.
-- With PII redaction on, the library redacts the agent's messages and tool
-  results before each call. When redaction also covers output, `UnifiedLlm`
-  answers in one response, since the library cannot redact a stream. See
-  [PII Redaction](#pii-redaction).
+- With PII redaction on, the library redacts the agent's instruction,
+  messages, and tool results before each call. When redaction also covers
+  output, `UnifiedLlm` answers in one response, since the library cannot
+  redact a stream. See [PII Redaction](#pii-redaction).
 
 ### Built-in tools (from 4.15.0)
 
@@ -4545,11 +4545,12 @@ Notes:
 `messages` run while redaction is on. Before 4.19.0 they raised
 `AiProviderConfigurationError`.
 
-- **Input** (`input_only` or `input_output`): the library redacts every
-  message you supply before the call. That covers user text and tool
-  results in each engine's format. The model's own earlier turns go back
-  unchanged: the model only saw redacted text, and its provider checks the
-  signatures on them. Images, documents, and audio pass through unredacted.
+- **Input** (`input_only` or `input_output`): the library redacts the
+  system prompt and every message you supply before the call. That covers
+  user text, text files and their names, and tool results in each engine's
+  format. The model's own earlier turns go back unchanged: the model only
+  saw redacted text, and its provider checks the signatures on them. Images,
+  PDFs, and audio pass through unredacted.
 - **Output** (`output_only` or `input_output`): the library redacts the
   turn's `text` and `thinking_text`. It leaves `raw_content` and
   `tool_calls` as the model wrote them, because `raw_content` goes back to

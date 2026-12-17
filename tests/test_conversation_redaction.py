@@ -8,6 +8,7 @@ messages, and the streamed-conversation refusal under output redaction.
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import os
@@ -24,6 +25,7 @@ from ai_api_unified.ai_provider_exceptions import (  # noqa: E402
 from ai_api_unified.completions.ai_anthropic_completions import (  # noqa: E402
     AiAnthropicCompletions,
 )
+from ai_api_unified.conversation_media import media_part  # noqa: E402
 from ai_api_unified.conversation_redaction import (  # noqa: E402
     is_caller_message,
     redact_caller_messages,
@@ -272,6 +274,87 @@ class TestCallerMessages:
             f"{MASK}#2#2": 3,
         }
 
+    def test_text_files_are_redacted_in_every_shape(self):
+        str_b64: str = base64.b64encode(f"owner: {SECRET}".encode()).decode()
+        str_pdf: str = base64.b64encode(b"%PDF-1.7 " + SECRET.encode()).decode()
+        list_out = redact_caller_messages(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        media_part(
+                            str_b64, mime_type="text/plain", filename=f"{SECRET}.txt"
+                        ),
+                        {
+                            "type": "document",
+                            "source": {
+                                "type": "text",
+                                "media_type": "text/plain",
+                                "data": SECRET,
+                            },
+                            "title": SECRET,
+                        },
+                        {
+                            "type": "input_file",
+                            "filename": f"{SECRET}.csv",
+                            "file_data": f"data:text/csv;base64,{str_b64}",
+                        },
+                        {
+                            "type": "file",
+                            "file": {
+                                "filename": "notes.md",
+                                "file_data": f"data:text/markdown;base64,{str_b64}",
+                            },
+                        },
+                        {
+                            "document": {
+                                "format": "txt",
+                                "name": "notes",
+                                "source": {"bytes": f"owner: {SECRET}".encode()},
+                            }
+                        },
+                    ],
+                }
+            ],
+            _redact,
+        )
+        list_parts = list_out[0]["content"]
+        assert base64.b64decode(list_parts[0]["data"]).decode() == f"owner: {MASK}"
+        assert list_parts[0]["filename"] == f"{MASK}.txt"
+        assert list_parts[1]["source"]["data"] == MASK
+        assert list_parts[1]["title"] == MASK
+        assert list_parts[2]["filename"] == f"{MASK}.csv"
+        assert (
+            SECRET
+            not in base64.b64decode(
+                list_parts[2]["file_data"].split(",", 1)[1]
+            ).decode()
+        )
+        assert (
+            SECRET
+            not in base64.b64decode(
+                list_parts[3]["file"]["file_data"].split(",", 1)[1]
+            ).decode()
+        )
+        assert list_parts[4]["document"]["source"]["bytes"] == f"owner: {MASK}".encode()
+        assert list_parts[4]["document"]["name"] == "notes"
+        # A PDF is binary and passes as given.
+        dict_pdf = {
+            "type": "input_file",
+            "filename": "a.pdf",
+            "file_data": f"data:application/pdf;base64,{str_pdf}",
+        }
+        assert redact_caller_messages(
+            [{"role": "user", "content": [dict_pdf]}], _redact
+        )[0]["content"] == [dict_pdf]
+
+    def test_unreadable_text_file_is_left_for_the_engine_to_refuse(self):
+        dict_part = {"type": "media", "mime_type": "text/plain", "data": "@@not-b64@@"}
+        list_out = redact_caller_messages(
+            [{"role": "user", "content": [dict_part]}], _redact
+        )
+        assert list_out[0]["content"] == [dict_part]
+
     def test_media_payloads_pass_through(self):
         dict_neutral = {"type": "media", "mime_type": "image/png", "data": SECRET}
         dict_claude_image = {
@@ -374,6 +457,74 @@ class TestConversationRedaction:
         assert turn.raw_content == [{"type": "text", "text": f"Hi {SECRET}."}]
         # The caller's history is left as given.
         assert list_history == _history()
+
+    @pytest.mark.parametrize(
+        ("str_direction", "bool_redacted"),
+        [("input_only", True), ("output_only", False)],
+    )
+    def test_system_prompt_is_redacted_with_input(self, str_direction, bool_redacted):
+        client = _build_client(str_direction)
+        client.client.messages.create.return_value = _response("ok")
+        client.send_conversation(f"The user is {SECRET}.", _history())
+        system_sent = client.client.messages.create.call_args.kwargs["system"]
+        assert _holds_secret(system_sent) is not bool_redacted
+
+    def test_structured_output_system_prompt_is_redacted(self):
+        client = _build_client("input_only")
+        client.client.messages.create.return_value = _response(json.dumps({"ok": 1}))
+        client.send_structured_output(
+            "Summarize.",
+            response_schema={
+                "type": "object",
+                "properties": {"ok": {"type": "integer"}},
+                "required": ["ok"],
+            },
+            system_prompt=f"The user is {SECRET}.",
+        )
+        system_sent = client.client.messages.create.call_args.kwargs.get("system")
+        assert not _holds_secret(system_sent)
+
+    def test_text_files_reach_the_provider_redacted(self):
+        """
+        A neutral text file becomes text when the engine normalizes the
+        history, before redaction; a Claude text document stays a document
+        and is redacted as one.
+        """
+        client = _build_client("input_only")
+        client.client.messages.create.return_value = _response("ok")
+        str_b64: str = base64.b64encode(f"owner: {SECRET}".encode()).decode()
+        client.send_conversation(
+            "sys",
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Read these."},
+                        media_part(
+                            str_b64, mime_type="text/plain", filename=f"{SECRET}.txt"
+                        ),
+                    ],
+                },
+                {"role": "assistant", "content": [{"type": "text", "text": "Ok."}]},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "document",
+                            "source": {
+                                "type": "text",
+                                "media_type": "text/plain",
+                                "data": f"owner: {SECRET}",
+                            },
+                            "title": f"{SECRET} notes",
+                        }
+                    ],
+                },
+            ],
+        )
+        list_sent = client.client.messages.create.call_args.kwargs["messages"]
+        assert json.dumps(list_sent).count("owner: ") == 2
+        assert not _holds_secret(list_sent)
 
     def test_redaction_off_sends_history_as_given(self):
         client = _build_client(None)

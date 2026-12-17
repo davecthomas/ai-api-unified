@@ -11,9 +11,9 @@ version lives in `pyproject.toml` (see the README release section).
 - PII redaction now covers conversations. `send_conversation`,
   `asend_conversation`, and `send_structured_output` with `messages` used to
   raise `AiProviderConfigurationError` while redaction was on. Now the
-  caller's messages (user text and tool results, in every engine's format)
-  are redacted before the call, and the model's own turns go back
-  unchanged. With output redaction, the turn's `text` and `thinking_text`
+  system prompt and the caller's messages (user text, text files and their
+  names, and tool results, in every engine's format) are redacted before
+  the call, and the model's own turns go back unchanged. With output redaction, the turn's `text` and `thinking_text`
   are redacted.
 - `send_conversation_streaming` runs under `input_only` redaction. It still
   raises when redaction covers output, and so do the fallback and router

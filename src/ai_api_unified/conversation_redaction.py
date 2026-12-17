@@ -17,8 +17,10 @@ give the message its structure (role, type, ids, tool names, media types)
 and media payloads (images, documents, audio), which redaction cannot read.
 A tool result's own payload is redacted in full, its keys and fields like
 `name` included, since it is the caller's data; two keys that redact to the
-same text are numbered (`<PERSON>`, `<PERSON>#2`). Media parts (images,
-files, screenshots) pass through wherever they sit. Fields this module does not know are
+same text are numbered (`<PERSON>`, `<PERSON>#2`). Text files (neutral
+media parts, Claude text documents, OpenAI data-URL files, Bedrock text
+documents) are decoded, redacted with their names, and encoded again.
+Images, PDFs, audio, and screenshots pass through wherever they sit. Fields this module does not know are
 redacted, so a new shape fails toward redaction.
 
 The caller's list is never changed: a redacted copy is returned.
@@ -26,9 +28,12 @@ The caller's list is never changed: a redacted copy is returned.
 
 from __future__ import annotations
 
+import base64
+import binascii
 from collections.abc import Callable
 from typing import Any, Final
 
+from ai_api_unified.conversation_media import NEUTRAL_PART_MEDIA, is_text_mime
 from ai_api_unified.middleware.guardrails import (
     ITEM_MCP_APPROVAL_RESPONSE,
     ITEM_TOOL_SEARCH_OUTPUT,
@@ -63,6 +68,16 @@ FROZENSET_MEDIA_PART_TYPES: Final[frozenset[str]] = frozenset(
 # Separates a payload key from the number that keeps it distinct, when two
 # keys redact to the same text.
 KEY_COLLISION_SEPARATOR: Final[str] = "#"
+
+# Bedrock document formats whose bytes are text.
+FROZENSET_BEDROCK_TEXT_FORMATS: Final[frozenset[str]] = frozenset(
+    {"txt", "csv", "md", "html"}
+)
+
+# Claude's text document source, and an OpenAI file's data-URL prefix.
+CLAUDE_TEXT_SOURCE: Final[str] = "text"
+DATA_URL_PREFIX: Final[str] = "data:"
+DATA_URL_BASE64_MARKER: Final[str] = ";base64,"
 
 # Fields that give a message its structure; their values are never redacted
 # outside a tool result's payload.
@@ -159,6 +174,134 @@ def _distinct_key(dict_out: dict[str, Any], str_key: str) -> str:
     return f"{str_key}{KEY_COLLISION_SEPARATOR}{int_count}"
 
 
+def _redacted_base64_text(str_data: str, redact: Callable[[str], str]) -> str | None:
+    """
+    Base64 text redacted and re-encoded, or None when it is not base64 of
+    UTF-8 text (the engine refuses such a part before it sends it).
+    """
+    try:
+        data: bytes = base64.b64decode("".join(str_data.split()), validate=True)
+        str_text: str = data.decode("utf-8")
+    except (binascii.Error, ValueError):
+        # Early return: not readable as text.
+        return None
+    # Normal return with the redacted text, encoded again.
+    return base64.b64encode(redact(str_text).encode("utf-8")).decode("ascii")
+
+
+def _redacted_data_url(str_url: str, redact: Callable[[str], str]) -> str | None:
+    """A text file's base64 data URL with its text redacted, or None."""
+    if not str_url.startswith(DATA_URL_PREFIX) or DATA_URL_BASE64_MARKER not in str_url:
+        # Early return: not a base64 data URL.
+        return None
+    str_head, str_data = str_url.split(DATA_URL_BASE64_MARKER, 1)
+    if not is_text_mime(str_head[len(DATA_URL_PREFIX) :]):
+        # Early return: an image or PDF.
+        return None
+    str_redacted: str | None = _redacted_base64_text(str_data, redact)
+    # Normal return with the redacted URL, or None when unreadable.
+    return (
+        None
+        if str_redacted is None
+        else f"{str_head}{DATA_URL_BASE64_MARKER}{str_redacted}"
+    )
+
+
+def _redacted_names(
+    dict_file: dict[str, Any], redact: Callable[[str], str], *keys: str
+) -> dict[str, Any]:
+    """`dict_file` with the named string fields (file names, titles) redacted."""
+    dict_out: dict[str, Any] = dict(dict_file)
+    for str_key in keys:
+        if isinstance(dict_out.get(str_key), str) and dict_out[str_key]:
+            dict_out[str_key] = redact(dict_out[str_key])
+    # Normal return with the copy.
+    return dict_out
+
+
+def _redacted_text_file(
+    value: dict[str, Any], redact: Callable[[str], str]
+) -> dict[str, Any] | None:
+    """
+    A text file part with its text and name redacted, or None when `value`
+    is not one. Covers the library's neutral media part, Claude's text
+    document, and OpenAI's data-URL file (`input_file`, or Chat's `file`).
+    """
+    str_type: Any = value.get("type")
+    if str_type == NEUTRAL_PART_MEDIA and is_text_mime(value.get("mime_type")):
+        dict_out: dict[str, Any] = _redacted_names(value, redact, "filename")
+        if isinstance(value.get("data"), str):
+            str_data: str | None = _redacted_base64_text(value["data"], redact)
+            if str_data is not None:
+                dict_out["data"] = str_data
+        # Early return with the redacted neutral text file.
+        return dict_out
+    source: Any = value.get("source")
+    if (
+        str_type == "document"
+        and isinstance(source, dict)
+        and source.get("type") == CLAUDE_TEXT_SOURCE
+    ):
+        dict_out = _redacted_names(value, redact, "title", "context")
+        dict_out["source"] = _redacted_names(source, redact, "data")
+        # Early return with the redacted Claude text document.
+        return dict_out
+    if str_type == "input_file" and isinstance(value.get("file_data"), str):
+        str_url: str | None = _redacted_data_url(value["file_data"], redact)
+        if str_url is None:
+            # Early return: an image or PDF file, passed as given.
+            return None
+        dict_out = _redacted_names(value, redact, "filename")
+        dict_out["file_data"] = str_url
+        # Early return with the redacted OpenAI Responses text file.
+        return dict_out
+    # Normal return: not a text file part.
+    return None
+
+
+def _redacted_keyed_file(
+    str_key: str, item: Any, redact: Callable[[str], str]
+) -> dict[str, Any] | None:
+    """
+    A text file held under a media key, redacted: Bedrock's `document` with
+    text bytes, or Chat Completions' `file` with a text data URL. None when
+    the item is not a text file, so it passes as given.
+    """
+    if not isinstance(item, dict):
+        # Early return: not a file object.
+        return None
+    if str_key == "file" and isinstance(item.get("file_data"), str):
+        str_url: str | None = _redacted_data_url(item["file_data"], redact)
+        if str_url is None:
+            # Early return: an image or PDF file.
+            return None
+        dict_out: dict[str, Any] = _redacted_names(item, redact, "filename")
+        dict_out["file_data"] = str_url
+        # Early return with the redacted Chat Completions text file.
+        return dict_out
+    source: Any = item.get("source")
+    if (
+        str_key == "document"
+        and str(item.get("format") or "").lower() in FROZENSET_BEDROCK_TEXT_FORMATS
+        and isinstance(source, dict)
+    ):
+        dict_source: dict[str, Any] = dict(source)
+        if isinstance(source.get("bytes"), (bytes, bytearray)):
+            try:
+                str_text: str = bytes(source["bytes"]).decode("utf-8")
+            except UnicodeDecodeError:
+                # Early return: not UTF-8; Bedrock reads it as given.
+                return None
+            dict_source["bytes"] = redact(str_text).encode("utf-8")
+        if isinstance(source.get("text"), str):
+            dict_source["text"] = redact(source["text"])
+        # Early return with the redacted Bedrock text document. Its name
+        # stays: Bedrock allows few characters in it.
+        return {**item, "source": dict_source}
+    # Normal return: not a text file.
+    return None
+
+
 def _redacted(value: Any, redact: Callable[[str], str], bool_payload: bool) -> Any:
     """
     `value` with its strings redacted.
@@ -181,6 +324,10 @@ def _redacted(value: Any, redact: Callable[[str], str], bool_payload: bool) -> A
     if not isinstance(value, dict):
         # Early return: a number, bool, None, or bytes.
         return value
+    dict_text_file: dict[str, Any] | None = _redacted_text_file(value, redact)
+    if dict_text_file is not None:
+        # Early return: a text file, its text and name redacted.
+        return dict_text_file
     if value.get("type") in FROZENSET_MEDIA_PART_TYPES:
         # Early return: an image, file, or screenshot redaction cannot read.
         return value
@@ -193,7 +340,12 @@ def _redacted(value: Any, redact: Callable[[str], str], bool_payload: bool) -> A
                 else str_key
             )
             dict_out[str_out_key] = _redacted(item, redact, True)
-        elif str_key in FROZENSET_STRUCTURAL_KEYS or str_key in FROZENSET_MEDIA_KEYS:
+        elif str_key in FROZENSET_MEDIA_KEYS:
+            dict_keyed: dict[str, Any] | None = _redacted_keyed_file(
+                str_key, item, redact
+            )
+            dict_out[str_key] = item if dict_keyed is None else dict_keyed
+        elif str_key in FROZENSET_STRUCTURAL_KEYS:
             dict_out[str_key] = item
         else:
             dict_out[str_key] = _redacted(

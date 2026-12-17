@@ -7012,6 +7012,27 @@ class AIBaseCompletions(AIBase):
         # Normal return with the caller's messages redacted.
         return redact_caller_messages(messages, self.pii_middleware.process_input)
 
+    def _redacted_system_prompt(self, system_prompt: str | None) -> str | None:
+        """
+        A conversation's or structured call's system prompt, redacted when
+        the PII middleware redacts input.
+
+        Args:
+            system_prompt: The caller's system prompt, or None.
+
+        Returns:
+            The redacted prompt, or `system_prompt` itself when input is not
+            redacted or there is no text.
+        """
+        if not system_prompt or self._redaction_direction() not in (
+            DIRECTION_INPUT_ONLY,
+            DIRECTION_INPUT_OUTPUT,
+        ):
+            # Early return: nothing to redact.
+            return system_prompt
+        # Normal return with the redacted prompt.
+        return self.pii_middleware.process_input(system_prompt)
+
     def _redacted_turn(self, turn: AITurnResult) -> AITurnResult:
         """
         A conversation turn with its text and thinking text redacted, when
@@ -7158,7 +7179,7 @@ class AIBaseCompletions(AIBase):
             structured_result: AIStructuredOutputResult = (
                 self._send_structured_output_provider(
                     response_schema=dict_effective_schema,
-                    system_prompt=system_prompt,
+                    system_prompt=self._redacted_system_prompt(system_prompt),
                     prompt=prompt,
                     messages=self._redacted_messages(
                         self._normalize_messages(messages)
@@ -7414,7 +7435,7 @@ class AIBaseCompletions(AIBase):
         token_builtin = BUILTIN_TOOLS_CALL.set(tuple_builtin_tools)
         try:
             turn_result: AITurnResult = self._send_conversation_provider(
-                system_prompt=system_prompt,
+                system_prompt=self._redacted_system_prompt(system_prompt),
                 messages=list_messages,
                 tools=list_tools,
                 tool_choice=tool_choice,
@@ -7892,7 +7913,7 @@ class AIBaseCompletions(AIBase):
             structured_result: AIStructuredOutputResult = (
                 await self._asend_structured_output_provider(
                     response_schema=dict_effective_schema,
-                    system_prompt=system_prompt,
+                    system_prompt=self._redacted_system_prompt(system_prompt),
                     prompt=prompt,
                     messages=self._redacted_messages(
                         self._normalize_messages(messages)
@@ -7986,7 +8007,7 @@ class AIBaseCompletions(AIBase):
         token_builtin = BUILTIN_TOOLS_CALL.set(tuple_builtin_tools)
         try:
             turn_result: AITurnResult = await self._asend_conversation_provider(
-                system_prompt=system_prompt,
+                system_prompt=self._redacted_system_prompt(system_prompt),
                 messages=list_messages,
                 tools=list_tools,
                 tool_choice=tool_choice,
@@ -8096,7 +8117,7 @@ class AIBaseCompletions(AIBase):
             lambda: self._enveloped_stream(
                 self.STREAM_OPERATION_CONVERSATION,
                 lambda: self._conversation_stream(
-                    system_prompt=system_prompt,
+                    system_prompt=self._redacted_system_prompt(system_prompt),
                     messages=list_messages,
                     tools=list_tools,
                     tool_choice=tool_choice,
