@@ -2024,6 +2024,7 @@ class AiFallbackCompletions(AIBaseCompletions):
         Streams one conversation turn, failing over only before the first
         event, with the same history rules as send_conversation.
         """
+        self._refuse_stream_under_output_redaction()
         str_operation: str = self.STREAM_OPERATION_CONVERSATION
         int_start, bool_allowed, dict_options, str_family = self._routing_for(
             messages, self._stream_provider_options(provider_options)

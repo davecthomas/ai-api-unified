@@ -2325,6 +2325,7 @@ class AiRouterCompletions(AIBaseCompletions):
         Classifies once, then streams the turn from the chosen tier;
         escalation happens only before the first event.
         """
+        self._refuse_stream_under_output_redaction()
         str_operation: str = self.STREAM_OPERATION_CONVERSATION
         str_route_id: str = uuid.uuid4().hex
         dict_options, str_route, str_floor, str_ceiling = self._strip_route_option(
