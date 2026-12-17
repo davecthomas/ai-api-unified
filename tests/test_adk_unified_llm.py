@@ -231,11 +231,16 @@ class _ScriptedCompletions(AIBaseCompletions):
         error: Exception | None = None,
         model: str = "scripted-model",
         tag: str | None = None,
+        family: str | None = None,
     ) -> None:
         super().__init__(model=model)
         # Marks the messages this engine shapes, for tests that check which
         # engine shaped them.
         self.dict_tag: dict[str, str] = {"engine": tag} if tag else {}
+        # Read by engine_family_of; "gemini" also shapes messages as parts.
+        self.str_family: str | None = family
+        if family is not None:
+            self.FALLBACK_ENGINE_FAMILY = family
         self.list_turns: list[AITurnResult] = list(turns or [])
         self.list_stream_events: list[AIConversationStreamEvent] = list(
             stream_events or []
@@ -278,12 +283,25 @@ class _ScriptedCompletions(AIBaseCompletions):
         return self.structured
 
     def extend_messages_with_turn(self, messages, turn):
+        if self.str_family == "gemini":
+            messages.append(
+                {"role": "model", "parts": turn.raw_content, **self.dict_tag}
+            )
+            return messages
         messages.append(
             {"role": "assistant", "content": turn.raw_content, **self.dict_tag}
         )
         return messages
 
     def build_tool_result_message(self, *, tool_call_id, result, is_error=False):
+        if self.str_family == "gemini":
+            return {
+                **self.dict_tag,
+                "role": "user",
+                "parts": [
+                    {"functionResponse": {"name": tool_call_id, "response": result}}
+                ],
+            }
         return {
             **self.dict_tag,
             "role": "user",
@@ -917,20 +935,45 @@ class TestReplayGuards:
 
 
 class TestPinnedSingleClient:
-    def test_history_and_turns_take_the_pinned_models_shapes(self):
-        """A Gemini client pinned to Claude shapes history as Claude."""
-        pinned = _ScriptedCompletions(model="claude-x", tag="pinned")
+    """A Gemini client pinned to Claude, whose pin falls back to Gemini."""
+
+    @pytest.mark.parametrize(
+        ("str_engine", "str_model", "list_raw", "str_tag"),
+        [
+            (
+                "claude",
+                "claude-x",
+                [{"type": "tool_use", "id": "toolu_a", "name": "get_weather"}],
+                "pinned",
+            ),
+            (
+                "google-gemini",
+                "scripted-model",
+                [{"functionCall": {"name": "get_weather", "args": {}}}],
+                "primary",
+            ),
+        ],
+        ids=["pinned_model_served", "fallback_served"],
+    )
+    def test_history_takes_the_shapes_of_the_engine_that_served(
+        self, str_engine, str_model, list_raw, str_tag
+    ):
+        pinned = _ScriptedCompletions(
+            model="claude-x", tag="pinned", family="anthropic"
+        )
         primary = _ScriptedCompletions(
             turns=[
                 _turn(
                     tool_calls=[AIToolCall(id="toolu_a", name="get_weather", input={})],
                     finish_reason=AIFinishReason.TOOL_USE,
-                    provider_engine="claude",
-                    model_name="claude-x",
+                    provider_engine=str_engine,
+                    model_name=str_model,
+                    raw_content=list_raw,
                 ),
                 _turn(text="Done."),
             ],
             tag="primary",
+            family="gemini",
         )
         primary._configure_model_pins(
             candidate=AIFallbackCandidate(
@@ -943,8 +986,8 @@ class TestPinnedSingleClient:
         llm = UnifiedLlm(client=primary, model="ai-api-unified/claude:claude-x")
         asyncio.run(_collect(llm, _request(_tool_turn_contents(llm))))
         list_messages = primary.list_calls[1]["messages"]
-        assert list_messages[1]["engine"] == "pinned"
-        assert list_messages[2]["engine"] == "pinned"
+        assert list_messages[1]["engine"] == str_tag
+        assert list_messages[2]["engine"] == str_tag
 
 
 class TestToolCallIds:

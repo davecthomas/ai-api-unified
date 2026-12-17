@@ -822,12 +822,18 @@ class AiFallbackCompletions(AIBaseCompletions):
         # Normal return from the engine token, or None for an unknown one.
         return DICT_ENGINE_FAMILY_BY_TOKEN.get(self._candidates[int_index].engine)
 
-    def _route_for_history(self, messages: list[dict[str, Any]]) -> int | None:
+    def _route_for_history(
+        self, messages: list[dict[str, Any]], *, bool_include_pins: bool = False
+    ) -> int | None:
         """
         Picks the candidate a conversation history can replay on.
 
         Args:
             messages: Caller-managed message history.
+            bool_include_pins: Also match pinned models built by earlier
+                calls, after the configured chain. For shaping tool results
+                only: a call starts on a pin through the pin itself, never
+                through history routing.
 
         Returns:
             None when the history is provider-neutral (any candidate will
@@ -852,7 +858,9 @@ class AiFallbackCompletions(AIBaseCompletions):
             # last call was served.
             return self._last_route_index
         # Loop over built candidates for one of the shaping family.
-        for int_index, client in self._built_clients():
+        for int_index, client in self._built_clients(
+            bool_include_pins=bool_include_pins
+        ):
             if engine_family_of(client) == str_family:
                 # Early return with the matching candidate.
                 return int_index
@@ -2164,11 +2172,14 @@ class AiFallbackCompletions(AIBaseCompletions):
             messages: Caller-managed message history.
 
         Returns:
-            The candidate of the shaping family; for neutral history, the
-            candidate that served the most recent call, since that is the
-            one whose turn the caller is about to append.
+            The candidate of the shaping family, a pinned model included;
+            for neutral history, the candidate that served the most recent
+            call, since that is the one whose turn the caller is about to
+            append.
         """
-        int_route: int | None = self._route_for_history(messages)
+        int_route: int | None = self._route_for_history(
+            messages, bool_include_pins=True
+        )
         if int_route is None:
             # Early return: the turn just served shapes what comes next.
             return self.last_route_client

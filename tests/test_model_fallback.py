@@ -689,6 +689,23 @@ class TestConversations:
         assert turn2.text == "f:turn"
         assert primary.calls.count("send_conversation") == 1
 
+    def test_tool_result_takes_a_built_pins_shape(self) -> None:
+        """A pin outside the chain shapes the tool results for its history."""
+        pinned = _FakeEngine("x", family="openai")
+        wrapper = _chain(_FakeEngine("p", family="anthropic"))
+        wrapper._client_builder = lambda candidate: pinned
+        wrapper._pin_index(AIFallbackCandidate(engine="openai", model="x"))
+        list_messages: list[dict[str, Any]] = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "tool_calls": [{"id": "t"}]},
+        ]
+        assert (
+            wrapper.build_tool_result_message(
+                tool_call_id="t", result={}, messages=list_messages
+            )["engine"]
+            == "x"
+        )
+
     @pytest.mark.parametrize("tokens", [None, ("claude", "openai")])
     def test_fresh_client_routes_history_to_an_unbuilt_candidate(
         self, tokens: tuple[str, ...] | None

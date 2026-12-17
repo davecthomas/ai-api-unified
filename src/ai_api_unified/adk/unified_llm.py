@@ -140,45 +140,38 @@ class UnifiedLlm(BaseLlm):
         return dict_options or None
 
     @staticmethod
-    def _shape_clients(
+    def _shape_client(
         client: AIBaseCompletions, str_pin: str | None
-    ) -> tuple[AIBaseCompletions, AIBaseCompletions]:
+    ) -> AIBaseCompletions:
         """
-        The clients whose shapes a call's history and its turn take.
+        The client that shapes a call's history, tool results, and turn.
 
-        A chain or a router picks the engine from the history's shape and
-        from the turn's route stamp, so it serves both. A single engine
-        pinned to another model serves the call through a chain of the
-        pinned model, then itself: the history takes the pinned model's
-        shapes, and the turn goes through that chain, which reads its route
-        stamp.
+        A pinned call runs on a fallback chain: the client's own when it is
+        one, else the chain a single engine builds of the pinned model then
+        itself. That chain picks each tool result's engine from the
+        history's shape and each turn's from its route stamp, pinned model
+        included, so a turn the fallback served keeps its own shape. The
+        pinned model is built here, before the history is read.
 
         Args:
             client: The client the call is sent to.
             str_pin: The call's `engine:model` pin, or None.
 
         Returns:
-            (the client that shapes history and tool results, the client
-            that shapes the turn's replay token).
+            The client to shape history and turns with.
 
         Raises:
             ValueError: A malformed or unknown pin.
             AiProviderConfigurationError: The client cannot serve the pin.
         """
-        if str_pin is None or isinstance(
-            client, (AiFallbackCompletions, AiRouterCompletions)
-        ):
+        if str_pin is None or isinstance(client, AiRouterCompletions):
             # Early return: the client routes shapes itself.
-            return client, client
+            return client
         pin, target = client._model_pin_for_call(str_pin)
-        if not isinstance(target, AiFallbackCompletions):
-            # Early return: the pin names this client's own model.
-            return client, client
-        client_pinned: AIBaseCompletions | None = target._client_at(
+        if isinstance(target, AiFallbackCompletions):
             target._pin_index(pin)
-        )
-        # Normal return with the pinned model for history, its chain for turns.
-        return client_pinned or client, target
+        # Normal return with the chain that serves the pin, or the client.
+        return target
 
     async def generate_content_async(
         self, llm_request: LlmRequest, stream: bool = False
@@ -204,9 +197,11 @@ class UnifiedLlm(BaseLlm):
         """
         self._maybe_append_user_content(llm_request)
         client: AIBaseCompletions = self.completions_client()
-        client_history, client_turn = self._shape_clients(client, self._pinned_model())
+        client_shape: AIBaseCompletions = self._shape_client(
+            client, self._pinned_model()
+        )
         call: AdkCallInput = call_input(
-            client_history, llm_request.contents, llm_request.config
+            client_shape, llm_request.contents, llm_request.config
         )
         dict_options: dict[str, Any] | None = self._call_options(call)
         float_timeout: float | None = (
@@ -256,7 +251,7 @@ class UnifiedLlm(BaseLlm):
                 call.system_prompt, call.messages, **dict_kwargs
             ):
                 if event.turn is not None:
-                    yield turn_response(client_turn, event.turn)
+                    yield turn_response(client_shape, event.turn)
                 elif event.text:
                     yield partial_response(event.text, bool_thought=False)
                 elif event.thinking:
@@ -266,4 +261,4 @@ class UnifiedLlm(BaseLlm):
         turn: AITurnResult = await client.asend_conversation(
             call.system_prompt, call.messages, **dict_kwargs
         )
-        yield turn_response(client_turn, turn)
+        yield turn_response(client_shape, turn)
