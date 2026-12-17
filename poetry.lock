@@ -187,13 +187,30 @@ frozenlist = ">=1.1.0"
 typing-extensions = {version = ">=4.2", markers = "python_version < \"3.13\""}
 
 [[package]]
+name = "aiosqlite"
+version = "0.22.1"
+description = "asyncio bridge to the standard sqlite3 module"
+optional = true
+python-versions = ">=3.9"
+groups = ["main"]
+markers = "extra == \"adk\""
+files = [
+    {file = "aiosqlite-0.22.1-py3-none-any.whl", hash = "sha256:21c002eb13823fad740196c5a2e9d8e62f6243bd9e7e4a1f87fb5e44ecb4fceb"},
+    {file = "aiosqlite-0.22.1.tar.gz", hash = "sha256:043e0bd78d32888c0a9ca90fc788b38796843360c855a7262a532813133a0650"},
+]
+
+[package.extras]
+dev = ["attribution (==1.8.0)", "black (==25.11.0)", "build (>=1.2)", "coverage[toml] (==7.10.7)", "flake8 (==7.3.0)", "flake8-bugbear (==24.12.12)", "flit (==3.12.0)", "mypy (==1.19.0)", "ufmt (==2.8.0)", "usort (==1.0.8.post1)"]
+docs = ["sphinx (==8.1.3)", "sphinx-mdinclude (==0.6.2)"]
+
+[[package]]
 name = "annotated-doc"
 version = "0.0.4"
 description = "Document parameters, class attributes, return types, and variables inline, with Annotated."
 optional = true
 python-versions = ">=3.8"
 groups = ["main"]
-markers = "extra == \"voyage\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\""
+markers = "extra == \"voyage\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\" or extra == \"adk\""
 files = [
     {file = "annotated_doc-0.0.4-py3-none-any.whl", hash = "sha256:571ac1dc6991c450b25a9c2d84a3705e2ae7a53467b5d111c24fa8baabbed320"},
     {file = "annotated_doc-0.0.4.tar.gz", hash = "sha256:fbcda96e87e9c92ad167c2e53839e57503ecfda18804ea28102353485033faa4"},
@@ -273,7 +290,6 @@ files = [
     {file = "attrs-26.1.0-py3-none-any.whl", hash = "sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309"},
     {file = "attrs-26.1.0.tar.gz", hash = "sha256:d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32"},
 ]
-markers = {main = "python_version >= \"3.12\" and (extra == \"bedrock-speech\" or extra == \"voyage\") or extra == \"voyage\""}
 
 [[package]]
 name = "audioop-lts"
@@ -334,6 +350,23 @@ files = [
     {file = "audioop_lts-0.2.2-cp314-cp314t-win_arm64.whl", hash = "sha256:b492c3b040153e68b9fdaff5913305aaaba5bb433d8a7f73d5cf6a64ed3cc1dd"},
     {file = "audioop_lts-0.2.2.tar.gz", hash = "sha256:64d0c62d88e67b98a1a5e71987b7aa7b5bcffc7dcee65b635823dbdd0a8dbbd0"},
 ]
+
+[[package]]
+name = "authlib"
+version = "1.9.12"
+description = "The ultimate Python library in building OAuth and OpenID Connect servers and clients."
+optional = true
+python-versions = ">=3.10"
+groups = ["main"]
+markers = "extra == \"adk\""
+files = [
+    {file = "authlib-1.9.12-py2.py3-none-any.whl", hash = "sha256:a280b16ca395aedf037c8e0137349f2302369a8f0b07b66cf184c9b10f7108e0"},
+    {file = "authlib-1.9.12.tar.gz", hash = "sha256:b963a6dec9d0412ec1566432083d2772c7b06e6fc617192043381a031386b44e"},
+]
+
+[package.dependencies]
+cryptography = ">=45.0.1"
+joserfc = ">=1.6.8"
 
 [[package]]
 name = "aws-sdk-bedrock-runtime"
@@ -754,7 +787,7 @@ files = [
     {file = "cffi-2.0.0-cp39-cp39-win_amd64.whl", hash = "sha256:b882b3df248017dba09d6b16defe9b5c407fe32fc7c65a9c69798e6175601be9"},
     {file = "cffi-2.0.0.tar.gz", hash = "sha256:44d1b5909021139fe36001ae048dbdde8214afa20200eda0f64c068cac5d5529"},
 ]
-markers = {main = "platform_python_implementation != \"PyPy\" and (extra == \"google-gemini\" or extra == \"azure-openai\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\")"}
+markers = {main = "platform_python_implementation != \"PyPy\" and (extra == \"google-gemini\" or extra == \"adk\" or extra == \"azure-openai\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\")"}
 
 [package.dependencies]
 pycparser = {version = "*", markers = "implementation_name != \"PyPy\""}
@@ -766,7 +799,7 @@ description = "The Real First Universal Charset Detector. Open, modern and activ
 optional = true
 python-versions = ">=3.7"
 groups = ["main"]
-markers = "extra == \"azure-openai\" or extra == \"azure-tts\" or extra == \"voyage\" or extra == \"elevenlabs\" or extra == \"google-gemini\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\""
+markers = "extra == \"azure-openai\" or extra == \"azure-tts\" or extra == \"voyage\" or extra == \"elevenlabs\" or extra == \"google-gemini\" or extra == \"adk\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\""
 files = [
     {file = "charset_normalizer-3.4.4-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:e824f1492727fa856dd6eda4f7cee25f8518a12f3c4a56a74e8095695089cf6d"},
     {file = "charset_normalizer-3.4.4-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4bd5d4137d500351a30687c2d3971758aac9a19208fc110ccb9d7188fbe709e8"},
@@ -890,7 +923,7 @@ description = "Composable command line interface toolkit"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"dev\" or extra == \"voyage\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\""
+markers = "extra == \"dev\" or extra == \"voyage\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\" or extra == \"adk\""
 files = [
     {file = "click-8.2.1-py3-none-any.whl", hash = "sha256:61a3265b914e850b85317d0b3109c7f8cd35a670f963866005d6ef1d5175a12b"},
     {file = "click-8.2.1.tar.gz", hash = "sha256:27c491cc05d968d271d5a1db13e3b5a184636d9d930f148c50b038f0d0646202"},
@@ -929,7 +962,7 @@ files = [
     {file = "colorama-0.4.6-py2.py3-none-any.whl", hash = "sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"},
     {file = "colorama-0.4.6.tar.gz", hash = "sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44"},
 ]
-markers = {main = "(extra == \"dev\" or extra == \"voyage\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\") and platform_system == \"Windows\" or sys_platform == \"win32\"", dev = "sys_platform == \"win32\""}
+markers = {main = "(extra == \"dev\" or extra == \"voyage\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\" or extra == \"adk\") and platform_system == \"Windows\" or sys_platform == \"win32\"", dev = "sys_platform == \"win32\""}
 
 [[package]]
 name = "confection"
@@ -951,7 +984,7 @@ description = "cryptography is a package which provides cryptographic recipes an
 optional = true
 python-versions = "!=3.9.0,!=3.9.1,>=3.8"
 groups = ["main"]
-markers = "extra == \"google-gemini\" or extra == \"azure-openai\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\""
+markers = "extra == \"google-gemini\" or extra == \"adk\" or extra == \"azure-openai\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\""
 files = [
     {file = "cryptography-46.0.5-cp311-abi3-macosx_10_9_universal2.whl", hash = "sha256:351695ada9ea9618b3500b490ad54c739860883df6c1f555e088eaf25b1bbaad"},
     {file = "cryptography-46.0.5-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:c18ff11e86df2e28854939acde2d003f7984f721eba450b56a200ad90eeb0e6b"},
@@ -1100,7 +1133,7 @@ description = "Distro - an OS platform information API"
 optional = true
 python-versions = ">=3.6"
 groups = ["main"]
-markers = "extra == \"voyage\" or extra == \"google-gemini\""
+markers = "extra == \"voyage\" or extra == \"google-gemini\" or extra == \"adk\""
 files = [
     {file = "distro-1.9.0-py3-none-any.whl", hash = "sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2"},
     {file = "distro-1.9.0.tar.gz", hash = "sha256:2fa77c6fd8940f116ee1d6b94a2f90b13b5ea8d019b98bc8bafdcabcdd9bdbed"},
@@ -1147,6 +1180,34 @@ websockets = ">=13.0"
 
 [package.extras]
 pyaudio = ["pyaudio (>=0.2.14)"]
+
+[[package]]
+name = "fastapi"
+version = "0.168.2"
+description = "FastAPI framework, high performance, easy to learn, fast to code, ready for production"
+optional = true
+python-versions = ">=3.11"
+groups = ["main"]
+markers = "extra == \"adk\""
+files = [
+    {file = "fastapi-0.168.2-py3-none-any.whl", hash = "sha256:da113b977022dc1deb07335aa10ff1cdd48d2f73a660d76fb85a4830cc5a8877"},
+    {file = "fastapi-0.168.2.tar.gz", hash = "sha256:dd88e50ac4a628d3a999bcd7ae8f466a222afb1934ec9fea9387dbe846abfe75"},
+]
+
+[package.dependencies]
+annotated-doc = ">=0.0.2"
+anyio = ">=4.1.0"
+opentelemetry-api = ">=1.44.0"
+pydantic = ">=2.9.0"
+starlette = ">=1.6.0"
+typing-extensions = ">=4.13.0"
+typing-inspection = ">=0.4.2"
+
+[package.extras]
+all = ["email-validator (>=2.0.0)", "fastapi-cli[standard] (>=0.0.32)", "httpx (>=0.23.0,<1.0.0)", "httpx2 (>=2.0.0)", "itsdangerous (>=1.1.0)", "jinja2 (>=3.1.5)", "opentelemetry-exporter-otlp-proto-http (>=1.44.0)", "opentelemetry-sdk (>=1.44.0)", "pydantic-extra-types (>=2.0.0)", "pydantic-settings (>=2.0.0)", "python-multipart (>=0.0.18)", "pyyaml (>=5.3.1)", "uvicorn[standard] (>=0.12.0)"]
+opentelemetry = ["opentelemetry-exporter-otlp-proto-http (>=1.44.0)", "opentelemetry-sdk (>=1.44.0)"]
+standard = ["email-validator (>=2.0.0)", "fastapi-cli[standard] (>=0.0.32)", "fastar (>=0.9.0)", "httpx (>=0.23.0,<1.0.0)", "httpx2 (>=2.0.0)", "jinja2 (>=3.1.5)", "opentelemetry-exporter-otlp-proto-http (>=1.44.0)", "opentelemetry-sdk (>=1.44.0)", "pydantic-extra-types (>=2.0.0)", "pydantic-settings (>=2.0.0)", "python-multipart (>=0.0.18)", "uvicorn[standard] (>=0.12.0)"]
+standard-no-fastapi-cloud-cli = ["email-validator (>=2.0.0)", "fastapi-cli[standard-no-fastapi-cloud-cli] (>=0.0.32)", "httpx (>=0.23.0,<1.0.0)", "httpx2 (>=2.0.0)", "jinja2 (>=3.1.5)", "opentelemetry-exporter-otlp-proto-http (>=1.44.0)", "opentelemetry-sdk (>=1.44.0)", "pydantic-extra-types (>=2.0.0)", "pydantic-settings (>=2.0.0)", "python-multipart (>=0.0.18)", "uvicorn[standard] (>=0.12.0)"]
 
 [[package]]
 name = "filelock"
@@ -1344,6 +1405,78 @@ test-full = ["adlfs", "aiohttp (!=4.0.0a0,!=4.0.0a1)", "backports-zstd ; python_
 tqdm = ["tqdm"]
 
 [[package]]
+name = "google-adk"
+version = "2.17.0"
+description = "Agent Development Kit"
+optional = true
+python-versions = ">=3.11"
+groups = ["main"]
+markers = "extra == \"adk\""
+files = [
+    {file = "google_adk-2.17.0-py3-none-any.whl", hash = "sha256:676d50d2b7669564343e1e33d2fcafb5bd7f8328c0b8f7d15a5a2eed9eee7825"},
+    {file = "google_adk-2.17.0.tar.gz", hash = "sha256:53bfe17a1ccba2ed7e847538c8fe3d9fae29ab0c7f5b5ae8aa11c0907a2c9693"},
+]
+
+[package.dependencies]
+aiosqlite = ">=0.21"
+authlib = ">=1.9.1,<2"
+click = ">=8.1.8,<9"
+cryptography = ">=42"
+fastapi = ">=0.133,<1"
+google-auth = {version = ">=2.47", extras = ["pyopenssl"]}
+google-genai = ">=2.34,<4"
+graphviz = ">=0.20.2,<1"
+httpx = ">=0.27,<1"
+jsonschema = ">=4.23,<5"
+opentelemetry-api = ">=1.39,<=1.45.2"
+opentelemetry-sdk = ">=1.39,<=1.45.2"
+packaging = ">=21"
+pydantic = ">=2.12,<3"
+python-dotenv = ">=1,<2"
+python-multipart = ">=0.0.9,<1"
+pyyaml = ">=6.0.2,<7"
+requests = ">=2.32.4,<3"
+starlette = ">=1.3.1,<2"
+tenacity = ">=9,<10"
+typing-extensions = ">=4.5,<5"
+uvicorn = ">=0.34,<1"
+watchdog = ">=7,<8"
+websockets = ">=15.0.1,<16"
+
+[package.extras]
+a2a = ["a2a-sdk[http-server] (>=0.3.4,<2)"]
+agent-identity = ["google-cloud-agentidentitycredentials (>=0.1,<0.2)", "google-cloud-iamconnectorcredentials (>=0.1,<0.2)"]
+all = ["a2a-sdk[http-server] (>=0.3.4,<2)", "aiohttp (!=3.14.2)", "anthropic (>=0.78)", "anyio (>=4.9,<5)", "beautifulsoup4 (>=3.2.2)", "crewai[tools] ; python_version == \"3.11\"", "daytona (>=0.191,<1)", "docker (>=7)", "e2b (>=2.29.5,<3)", "elevenlabs (>=2.22.1,<3)", "fsspec (>=2026.4)", "gepa (>=0.1)", "google-antigravity (>=0.1.7,<0.2)", "google-api-python-client (>=2.157,<3)", "google-cloud-agentidentitycredentials (>=0.1,<0.2)", "google-cloud-agentplatform[agent-engines] (>=2.2,<3)", "google-cloud-aiplatform[evaluation] (>=2.2,<3)", "google-cloud-bigquery (>=2.2)", "google-cloud-bigquery-storage (>=2)", "google-cloud-bigtable (>=2.39.1)", "google-cloud-dataplex (>=1.7,<3)", "google-cloud-discoveryengine (>=0.13.12,<1)", "google-cloud-eventarc-publishing (>=0.10,<1)", "google-cloud-firestore (>=2.11,<3)", "google-cloud-iamconnectorcredentials (>=0.1,<0.2)", "google-cloud-kms (>=3,<4)", "google-cloud-modelarmor (>=0.7,<1)", "google-cloud-parametermanager (>=0.4,<1)", "google-cloud-pubsub (>=2,<3)", "google-cloud-resource-manager (>=1.12,<2)", "google-cloud-secret-manager (>=2.22,<3)", "google-cloud-spanner (>=3.64,<4)", "google-cloud-speech (>=2.30,<3)", "google-cloud-storage (>=2.18,<4)", "google-cloud-texttospeech (>=2.37)", "jinja2 (>=3.1.4,<4)", "k8s-agent-sandbox (>=0.5,<2)", "kubernetes (>=29)", "langgraph (>=1.0.10,<2)", "langgraph-checkpoint (>=4.1.1,<5)", "litellm (>=1.84,<1.106.3)", "livekit (>=1,<2)", "livekit-api (>=1,<2)", "llama-index-embeddings-google-genai (>=0.3)", "llama-index-readers-file (>=0.4)", "lxml (>=5.3)", "mcp (>=1.24,<3)", "microsoft-agents-authentication-msal (>=1.6,<2)", "microsoft-agents-hosting-aiohttp (>=1.6,<2)", "nltk (!=3.10.1)", "oci (>=2.126)", "openai (>=2.20,<4)", "openpyxl (>=3.1.5,<4)", "opensandbox (>=0.1.15,<0.2)", "opentelemetry-exporter-gcp-logging (>=1.9.0a0,<=1.12.0a0)", "opentelemetry-exporter-gcp-monitoring (>=1.9.0a0,<2)", "opentelemetry-exporter-gcp-trace (>=1.9,<2)", "opentelemetry-exporter-otlp-proto-http (>=1.36)", "opentelemetry-instrumentation-google-genai (>=0.7b1,<2)", "opentelemetry-instrumentation-grpc (>=0.43b0,<1)", "opentelemetry-instrumentation-httpx (>=0.54b0,<1)", "opentelemetry-resourcedetector-gcp (>=1.9.0a0,<2)", "pandas (>=2.2.3)", "pillow (>=10.3)", "protobuf (>=6)", "pyarrow (>=14)", "pymongo (>=4.9,<5)", "pypika (>=0.50)", "python-dateutil (>=2.9.0.post0,<3)", "redis (>=4.2)", "rouge-score (>=0.1.2)", "slack-bolt (>=1.22)", "sqlalchemy-spanner (>=1.14)", "sqlalchemy[asyncio] (>=2,<3)", "tabulate (>=0.9)", "toolbox-adk (>=1,<2)", "xlrd (>=2,<3)"]
+antigravity = ["google-antigravity (>=0.1.7,<0.2)", "protobuf (>=6)"]
+benchmark = ["google-benchmark (>=1.9)"]
+bigquery-analytics = ["google-cloud-bigquery (>=2.2)", "google-cloud-bigquery-storage (>=2)", "google-cloud-storage (>=2.18,<4)", "pyarrow (>=14)"]
+community = ["google-adk-community"]
+daytona = ["daytona (>=0.191,<1)"]
+db = ["sqlalchemy-spanner (>=1.14)", "sqlalchemy[asyncio] (>=2,<3)"]
+dev = ["codespell[toml] (==2.4.2)", "flit (>=3.10)", "isort (==8.0.1)", "mdformat (==0.7.22)", "mdformat-gfm", "mypy (>=1.15)", "pre-commit (>=4)", "pre-commit-hooks (==4.6)", "pyink (==25.12)", "pylint (>=2.6)", "pyproject-fmt (==2.24)", "ruff (==0.15.17)", "tox (>=4.23.2)", "tox-uv (>=1.33.2)"]
+docs = ["autodoc-pydantic", "furo", "myst-parser", "sphinx (<9)", "sphinx-autodoc-typehints", "sphinx-click", "sphinx-rtd-theme"]
+e2b = ["e2b (>=2.29.5,<3)"]
+elevenlabs = ["elevenlabs (>=2.22.1,<3)"]
+eval = ["gepa (>=0.1)", "google-cloud-aiplatform[evaluation] (>=2.2,<3)", "google-cloud-texttospeech (>=2.37)", "jinja2 (>=3.1.4,<4)", "nltk (!=3.10.1)", "openpyxl (>=3.1.5,<4)", "pandas (>=2.2.3)", "rouge-score (>=0.1.2)", "tabulate (>=0.9)", "xlrd (>=2,<3)"]
+extensions = ["anthropic (>=0.78)", "beautifulsoup4 (>=3.2.2)", "crewai[tools] ; python_version == \"3.11\"", "docker (>=7)", "google-cloud-firestore (>=2.11,<3)", "k8s-agent-sandbox (>=0.5,<2)", "kubernetes (>=29)", "langgraph (>=1.0.10,<2)", "langgraph-checkpoint (>=4.1.1,<5)", "litellm (>=1.84,<1.106.3)", "llama-index-embeddings-google-genai (>=0.3)", "llama-index-readers-file (>=0.4)", "lxml (>=5.3)", "nltk (!=3.10.1)", "openai (>=2.20,<4)", "pypika (>=0.50)", "toolbox-adk (>=1,<2)"]
+fsspec = ["fsspec (>=2026.4)"]
+gcp = ["google-cloud-agentplatform[agent-engines] (>=2.2,<3)", "google-cloud-bigquery (>=2.2)", "google-cloud-bigquery-storage (>=2)", "google-cloud-bigtable (>=2.39.1)", "google-cloud-dataplex (>=1.7,<3)", "google-cloud-discoveryengine (>=0.13.12,<1)", "google-cloud-eventarc-publishing (>=0.10,<1)", "google-cloud-kms (>=3,<4)", "google-cloud-modelarmor (>=0.7,<1)", "google-cloud-parametermanager (>=0.4,<1)", "google-cloud-pubsub (>=2,<3)", "google-cloud-resource-manager (>=1.12,<2)", "google-cloud-secret-manager (>=2.22,<3)", "google-cloud-spanner (>=3.64,<4)", "google-cloud-speech (>=2.30,<3)", "google-cloud-storage (>=2.18,<4)", "opentelemetry-exporter-gcp-logging (>=1.9.0a0,<=1.12.0a0)", "opentelemetry-exporter-gcp-monitoring (>=1.9.0a0,<2)", "opentelemetry-exporter-gcp-trace (>=1.9,<2)", "opentelemetry-exporter-otlp-proto-http (>=1.36)", "opentelemetry-resourcedetector-gcp (>=1.9.0a0,<2)", "python-dateutil (>=2.9.0.post0,<3)"]
+livekit = ["livekit (>=1,<2)", "livekit-api (>=1,<2)", "pillow (>=10.3)"]
+mcp = ["aiohttp (!=3.14.2)", "anyio (>=4.9,<5)", "mcp (>=1.24,<3)"]
+mongodb = ["pymongo (>=4.9,<5)"]
+oci = ["oci (>=2.126)"]
+openai = ["openai (>=2.20,<4)"]
+opensandbox = ["opensandbox (>=0.1.15,<0.2)"]
+otel = ["opentelemetry-exporter-otlp-proto-http (>=1.36)", "opentelemetry-instrumentation-google-genai (>=0.7b1,<2)", "opentelemetry-instrumentation-grpc (>=0.43b0,<1)", "opentelemetry-instrumentation-httpx (>=0.54b0,<1)"]
+otel-gcp = ["google-adk[otel]"]
+redis = ["redis (>=4.2)"]
+slack = ["aiohttp (!=3.14.2)", "slack-bolt (>=1.22)"]
+teams = ["aiohttp (!=3.14.2)", "microsoft-agents-authentication-msal (>=1.6,<2)", "microsoft-agents-hosting-aiohttp (>=1.6,<2)"]
+test = ["a2a-sdk (>=0.3.4,<2)", "anthropic (>=0.78)", "anyio (>=4.9,<5)", "beautifulsoup4 (>=3.2.2)", "crewai[tools] ; python_version == \"3.11\"", "daytona (>=0.191,<1)", "docker (>=7)", "e2b (>=2.29.5,<3)", "fsspec (>=2026.4)", "gepa (>=0.1)", "google-antigravity (>=0.1.7,<0.2)", "google-api-python-client (>=2.157,<3)", "google-cloud-agentidentitycredentials (>=0.1,<0.2)", "google-cloud-agentplatform[agent-engines] (>=2.2,<3)", "google-cloud-aiplatform[evaluation] (>=2.2,<3)", "google-cloud-bigquery (>=2.2)", "google-cloud-bigquery-storage (>=2)", "google-cloud-bigtable (>=2.39.1)", "google-cloud-dataplex (>=1.7,<3)", "google-cloud-discoveryengine (>=0.13.12,<1)", "google-cloud-eventarc-publishing (>=0.10,<1)", "google-cloud-firestore (>=2.11,<3)", "google-cloud-iamconnectorcredentials (>=0.1,<0.2)", "google-cloud-modelarmor (>=0.7,<1)", "google-cloud-parametermanager (>=0.4,<1)", "google-cloud-pubsub (>=2,<3)", "google-cloud-resource-manager (>=1.12,<2)", "google-cloud-secret-manager (>=2.22,<3)", "google-cloud-spanner (>=3.64,<4)", "google-cloud-speech (>=2.30,<3)", "google-cloud-storage (>=2.18,<4)", "hypothesis (>=6)", "jinja2 (>=3.1.4,<4)", "k8s-agent-sandbox (>=0.5,<2)", "kubernetes (>=29)", "langchain-community (>=0.3.17)", "langgraph (>=1.0.10,<2)", "langgraph-checkpoint (>=4.1.1,<5)", "litellm (>=1.84,<1.106.3)", "livekit (>=1,<2)", "livekit-api (>=1,<2)", "llama-index-readers-file (>=0.4)", "lxml (>=5.3)", "mcp (>=1.24,<3)", "microsoft-agents-hosting-aiohttp (>=1.6,<2)", "nltk (!=3.10.1)", "openai (>=2.20,<4)", "openpyxl (>=3.1.5,<4)", "opensandbox (>=0.1.15,<0.2)", "opentelemetry-exporter-gcp-logging (>=1.9.0a0,<=1.12.0a0)", "opentelemetry-exporter-gcp-monitoring (>=1.9.0a0,<2)", "opentelemetry-exporter-gcp-trace (>=1.9,<2)", "opentelemetry-exporter-otlp-proto-http (>=1.36)", "opentelemetry-instrumentation-google-genai (>=0.7b1,<1)", "opentelemetry-resourcedetector-gcp (>=1.9.0a0,<2)", "pandas (>=2.2.3)", "pillow (>=10.3)", "protobuf (>=6)", "pyarrow (>=14)", "pypika (>=0.50)", "pytest (>=9,<10)", "pytest-asyncio (>=0.25)", "pytest-mock (>=3.14)", "pytest-xdist (>=3.6.1)", "python-dateutil (>=2.9.0.post0,<3)", "python-multipart (>=0.0.9)", "rouge-score (>=0.1.2)", "slack-bolt (>=1.22)", "sqlalchemy-spanner (>=1.14)", "sqlalchemy[asyncio] (>=2,<3)", "tabulate (>=0.9)", "tomli (>=2,<3) ; python_version < \"3.11\"", "xlrd (>=2,<3)"]
+toolbox = ["toolbox-adk (>=1,<2)"]
+tools = ["google-api-python-client (>=2.157,<3)"]
+
+[[package]]
 name = "google-api-core"
 version = "2.37.0"
 description = "Google API client core library"
@@ -1379,7 +1512,7 @@ description = "Google Authentication Library"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"google-gemini\""
+markers = "extra == \"google-gemini\" or extra == \"adk\""
 files = [
     {file = "google_auth-2.63.2-py3-none-any.whl", hash = "sha256:8852a13253101ef232337e143f1b1cf6d8e8c7b6c445bf72c08ed982063f1708"},
     {file = "google_auth-2.63.2.tar.gz", hash = "sha256:e9617f32e8483af38e8b01391ad0757b82d4b6208622c029285dbc3b050141c4"},
@@ -1455,7 +1588,7 @@ description = "GenAI Python SDK"
 optional = true
 python-versions = ">=3.11"
 groups = ["main"]
-markers = "extra == \"google-gemini\""
+markers = "extra == \"google-gemini\" or extra == \"adk\""
 files = [
     {file = "google_genai-3.6.1-py3-none-any.whl", hash = "sha256:4b35064da644f61d7e5f6c0e9406bf63b945e7e96b4af18cadb3371cbc3acf74"},
     {file = "google_genai-3.6.1.tar.gz", hash = "sha256:dfd4120a15ba5aff6a3de8a85d76e1d5d0af65c70a54c459b1c5e76f503e46e7"},
@@ -1498,6 +1631,24 @@ protobuf = ">=6.33.5,<8.0.0"
 
 [package.extras]
 grpc = ["grpcio (>=1.59.0,<2.0.0)"]
+
+[[package]]
+name = "graphviz"
+version = "0.21"
+description = "Simple Python interface for Graphviz"
+optional = true
+python-versions = ">=3.9"
+groups = ["main"]
+markers = "extra == \"adk\""
+files = [
+    {file = "graphviz-0.21-py3-none-any.whl", hash = "sha256:54f33de9f4f911d7e84e4191749cac8cc5653f815b06738c54db9a15ab8b1e42"},
+    {file = "graphviz-0.21.tar.gz", hash = "sha256:20743e7183be82aaaa8ad6c93f8893c923bd6658a04c32ee115edb3c8a835f78"},
+]
+
+[package.extras]
+dev = ["Flake8-pyproject", "build", "flake8", "pep8-naming", "tox (>=3)", "twine", "wheel"]
+docs = ["sphinx (>=5,<7)", "sphinx-autodoc-typehints", "sphinx-rtd-theme (>=0.2.5)"]
+test = ["coverage", "pytest (>=7,<8.1)", "pytest-cov", "pytest-mock (>=3)"]
 
 [[package]]
 name = "grpcio"
@@ -1667,7 +1818,7 @@ description = "A minimal low-level HTTP client."
 optional = true
 python-versions = ">=3.11"
 groups = ["main"]
-markers = "(extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\") and sys_platform != \"emscripten\""
+markers = "(extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\" or extra == \"adk\") and sys_platform != \"emscripten\""
 files = [
     {file = "httpcore2-2.17.0-py3-none-any.whl", hash = "sha256:72e3674317e5d6bdfc4ca5ea52e4b05302b0b185f95eecfb7dd9399230c51a6f"},
     {file = "httpcore2-2.17.0.tar.gz", hash = "sha256:cf652b1f8e892ada4ab189b395c444ca3afbea4cb9a05f9a8359431228c0d040"},
@@ -1715,7 +1866,7 @@ description = "The next generation HTTP client."
 optional = true
 python-versions = ">=3.11"
 groups = ["main"]
-markers = "extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\""
+markers = "extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\" or extra == \"adk\""
 files = [
     {file = "httpx2-2.17.0-py3-none-any.whl", hash = "sha256:4345a932391496a082b65929f72260dbc9ce5cd2d21bcb28d00f0569935a6eb1"},
     {file = "httpx2-2.17.0.tar.gz", hash = "sha256:807d9eb393c8d8c20accf33a6a596343dfda6c7cdbcb972ed4163c900dcdf89f"},
@@ -1744,7 +1895,7 @@ description = "httpx2 transports for Emscripten/Pyodide, backed by the JavaScrip
 optional = true
 python-versions = ">=3.12"
 groups = ["main"]
-markers = "sys_platform == \"emscripten\" and (extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\") and python_version >= \"3.12\""
+markers = "sys_platform == \"emscripten\" and (extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\" or extra == \"adk\") and python_version >= \"3.12\""
 files = [
     {file = "httpx2_jsfetch-1.0-py3-none-any.whl", hash = "sha256:cb916b707601e69a07721aabc8f3f6659be3a6893bc1ff5c6f9e02241df2da32"},
     {file = "httpx2_jsfetch-1.0.tar.gz", hash = "sha256:70a0e3eabfef7cce5ad9c629f7d01ca05e418f586646f4ddf14782e4c1454c60"},
@@ -2015,6 +2166,25 @@ files = [
 ]
 
 [[package]]
+name = "joserfc"
+version = "1.8.0"
+description = "The ultimate Python library for JOSE RFCs, including JWS, JWE, JWK, JWA, JWT"
+optional = true
+python-versions = ">=3.11"
+groups = ["main"]
+markers = "extra == \"adk\""
+files = [
+    {file = "joserfc-1.8.0-py3-none-any.whl", hash = "sha256:176b836ac7ed9a46a88629e24076314b475f33a75d0bad7f26146e572eed7c79"},
+    {file = "joserfc-1.8.0.tar.gz", hash = "sha256:cbf03cb2c6db8cc5289f1ef8718842e53dba244b4c0de5fefa0c0eaee4bde8db"},
+]
+
+[package.dependencies]
+cryptography = ">=45.0.1"
+
+[package.extras]
+drafts = ["pycryptodome"]
+
+[[package]]
 name = "jsonpatch"
 version = "1.33"
 description = "Apply JSON-Patches (RFC 6902)"
@@ -2049,7 +2219,7 @@ version = "4.26.0"
 description = "An implementation of JSON Schema validation for Python"
 optional = false
 python-versions = ">=3.10"
-groups = ["dev"]
+groups = ["main", "dev"]
 files = [
     {file = "jsonschema-4.26.0-py3-none-any.whl", hash = "sha256:d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce"},
     {file = "jsonschema-4.26.0.tar.gz", hash = "sha256:0c26707e2efad8aa1bfc5b7ce170f3fccc2e4918ff85989ba9ffa9facb2be326"},
@@ -2071,7 +2241,7 @@ version = "2025.9.1"
 description = "The JSON Schema meta-schemas and vocabularies, exposed as a Registry"
 optional = false
 python-versions = ">=3.9"
-groups = ["dev"]
+groups = ["main", "dev"]
 files = [
     {file = "jsonschema_specifications-2025.9.1-py3-none-any.whl", hash = "sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe"},
     {file = "jsonschema_specifications-2025.9.1.tar.gz", hash = "sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d"},
@@ -2705,7 +2875,7 @@ description = "OpenTelemetry Python API"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"dev\" or extra == \"otel\" or extra == \"anthropic\" or extra == \"google-gemini\""
+markers = "extra == \"dev\" or extra == \"adk\" or extra == \"otel\" or extra == \"anthropic\" or extra == \"google-gemini\""
 files = [
     {file = "opentelemetry_api-1.44.0-py3-none-any.whl", hash = "sha256:94b98c893a91b88657eaac1e3ba89618cdb85be6918196705354f34728b2cdef"},
     {file = "opentelemetry_api-1.44.0.tar.gz", hash = "sha256:67647e5e9566edcf421166fdf022b3537f818635daa852b289e34604dc6fb33a"},
@@ -2721,7 +2891,7 @@ description = "OpenTelemetry Python SDK"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"dev\""
+markers = "extra == \"dev\" or extra == \"adk\""
 files = [
     {file = "opentelemetry_sdk-1.44.0-py3-none-any.whl", hash = "sha256:df081c4c6bcfdb1211e3e86140376792643128a25f8d72d1d27675936e7e96ad"},
     {file = "opentelemetry_sdk-1.44.0.tar.gz", hash = "sha256:cebe7f65dc12f26ead75c6064de12fd2a9052e5060c0272d402cfa203aae123b"},
@@ -2742,7 +2912,7 @@ description = "OpenTelemetry Semantic Conventions"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"dev\""
+markers = "extra == \"dev\" or extra == \"adk\""
 files = [
     {file = "opentelemetry_semantic_conventions-0.65b0-py3-none-any.whl", hash = "sha256:1cacde7b0ad306f84c5ef08c3dbe1bbaf20165bba6f8bff43b670e555a086bcb"},
     {file = "opentelemetry_semantic_conventions-0.65b0.tar.gz", hash = "sha256:f9b2b81e9d5b64f11bc952075e7e9c7fb0aab075c7fd1c46d597f1b919852d60"},
@@ -3347,7 +3517,7 @@ description = "Pure-Python implementation of ASN.1 types and DER/BER/CER codecs 
 optional = true
 python-versions = ">=3.8"
 groups = ["main"]
-markers = "extra == \"google-gemini\""
+markers = "extra == \"google-gemini\" or extra == \"adk\""
 files = [
     {file = "pyasn1-0.6.2-py3-none-any.whl", hash = "sha256:1eb26d860996a18e9b6ed05e7aae0e9fc21619fcee6af91cca9bad4fbea224bf"},
     {file = "pyasn1-0.6.2.tar.gz", hash = "sha256:9b59a2b25ba7e4f8197db7686c09fb33e658b98339fadb826e9512629017833b"},
@@ -3360,7 +3530,7 @@ description = "A collection of ASN.1-based protocols modules"
 optional = true
 python-versions = ">=3.8"
 groups = ["main"]
-markers = "extra == \"google-gemini\""
+markers = "extra == \"google-gemini\" or extra == \"adk\""
 files = [
     {file = "pyasn1_modules-0.4.2-py3-none-any.whl", hash = "sha256:29253a9207ce32b64c3ac6600edc75368f98473906e8fd1043bd6b5b1de2c14a"},
     {file = "pyasn1_modules-0.4.2.tar.gz", hash = "sha256:677091de870a80aae844b1ca6134f54652fa2c8c5a52aa396440ac3106e941e6"},
@@ -3380,7 +3550,7 @@ files = [
     {file = "pycparser-3.0-py3-none-any.whl", hash = "sha256:b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992"},
     {file = "pycparser-3.0.tar.gz", hash = "sha256:600f49d217304a5902ac3c37e1281c9fe94e4d0489de643a9504c5cdfdfc6b29"},
 ]
-markers = {main = "platform_python_implementation != \"PyPy\" and implementation_name != \"PyPy\" and (extra == \"google-gemini\" or extra == \"azure-openai\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\")", dev = "implementation_name != \"PyPy\""}
+markers = {main = "platform_python_implementation != \"PyPy\" and implementation_name != \"PyPy\" and (extra == \"google-gemini\" or extra == \"adk\" or extra == \"azure-openai\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\")", dev = "implementation_name != \"PyPy\""}
 
 [[package]]
 name = "pydantic"
@@ -3737,6 +3907,19 @@ files = [
 cli = ["click (>=5.0)"]
 
 [[package]]
+name = "python-multipart"
+version = "0.0.36"
+description = "A streaming multipart parser for Python"
+optional = true
+python-versions = ">=3.11"
+groups = ["main"]
+markers = "extra == \"adk\""
+files = [
+    {file = "python_multipart-0.0.36-py3-none-any.whl", hash = "sha256:e6d7a974551954caacf5ac128d33f7908a36c75e703eeb532a2a65184ed17e80"},
+    {file = "python_multipart-0.0.36.tar.gz", hash = "sha256:3468d7e9f2d72ccd7d649b99318df3253de0b4c67f2a6db83fd5f40a01d63dcd"},
+]
+
+[[package]]
 name = "pyyaml"
 version = "6.0.3"
 description = "YAML parser and emitter for Python"
@@ -3825,7 +4008,7 @@ version = "0.37.0"
 description = "JSON Referencing + Python"
 optional = false
 python-versions = ">=3.10"
-groups = ["dev"]
+groups = ["main", "dev"]
 files = [
     {file = "referencing-0.37.0-py3-none-any.whl", hash = "sha256:381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231"},
     {file = "referencing-0.37.0.tar.gz", hash = "sha256:44aefc3142c5b842538163acb373e24cce6632bd54bdb01b21ad5863489f50d8"},
@@ -3968,7 +4151,7 @@ description = "Python HTTP for Humans."
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"azure-openai\" or extra == \"azure-tts\" or extra == \"voyage\" or extra == \"elevenlabs\" or extra == \"google-gemini\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\""
+markers = "extra == \"azure-openai\" or extra == \"azure-tts\" or extra == \"voyage\" or extra == \"elevenlabs\" or extra == \"google-gemini\" or extra == \"adk\" or extra == \"middleware-pii-redaction\" or extra == \"middleware-pii-redaction-small\" or extra == \"middleware-pii-redaction-large\""
 files = [
     {file = "requests-2.34.2-py3-none-any.whl", hash = "sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0"},
     {file = "requests-2.34.2.tar.gz", hash = "sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed"},
@@ -4042,7 +4225,7 @@ version = "2026.9.1"
 description = "Python bindings to Rust's persistent data structures (rpds)"
 optional = false
 python-versions = ">=3.11"
-groups = ["dev"]
+groups = ["main", "dev"]
 files = [
     {file = "rpds_py-2026.9.1-cp311-cp311-macosx_10_12_x86_64.whl", hash = "sha256:2711d29b653b3bce48a63d18b9c6b53274669e6d6c4094dddeb4d9a0e45128b2"},
     {file = "rpds_py-2026.9.1-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:3231c4c0e521dafa5be0c9f114ee2c2ad46650836f2d72caa86801950c3e7044"},
@@ -4401,7 +4584,7 @@ description = "Sniff out which async library your code is running under"
 optional = true
 python-versions = ">=3.7"
 groups = ["main"]
-markers = "extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"voyage\" or extra == \"google-gemini\""
+markers = "extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"voyage\" or extra == \"google-gemini\" or extra == \"adk\""
 files = [
     {file = "sniffio-1.3.1-py3-none-any.whl", hash = "sha256:2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2"},
     {file = "sniffio-1.3.1.tar.gz", hash = "sha256:f4324edc670a0f49750a81b895f35c3adb843cca46f0530f79fc1babb23789dc"},
@@ -4616,13 +4799,33 @@ files = [
 catalogue = ">=2.0.3,<2.1.0"
 
 [[package]]
+name = "starlette"
+version = "1.10.0"
+description = "The little ASGI library that shines."
+optional = true
+python-versions = ">=3.11"
+groups = ["main"]
+markers = "extra == \"adk\""
+files = [
+    {file = "starlette-1.10.0-py3-none-any.whl", hash = "sha256:478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4"},
+    {file = "starlette-1.10.0.tar.gz", hash = "sha256:b8399098d4c1e3522734f7235dc79b1fc967f96cf139c81e0fa30479e0685f9b"},
+]
+
+[package.dependencies]
+anyio = ">=4.0.0,<5"
+typing-extensions = {version = ">=4.10.0", markers = "python_version < \"3.13\""}
+
+[package.extras]
+full = ["httpx (>=0.27.0,<0.29.0)", "httpx2 (>=2.0.0)", "itsdangerous", "jinja2", "opentelemetry-api", "python-multipart (>=0.0.18)", "pyyaml"]
+
+[[package]]
 name = "tenacity"
 version = "9.1.4"
 description = "Retry code until it succeeds"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"voyage\" or extra == \"google-gemini\""
+markers = "extra == \"voyage\" or extra == \"google-gemini\" or extra == \"adk\""
 files = [
     {file = "tenacity-9.1.4-py3-none-any.whl", hash = "sha256:6095a360c919085f28c6527de529e76a06ad89b23659fa881ae0649b867a9d55"},
     {file = "tenacity-9.1.4.tar.gz", hash = "sha256:adb31d4c263f2bd041081ab33b498309a57c77f9acf2db65aadf0898179cf93a"},
@@ -4812,7 +5015,7 @@ description = "Verify certificates using native system trust stores"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "(extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\") and sys_platform != \"emscripten\""
+markers = "(extra == \"openai\" or extra == \"azure-openai\" or extra == \"openai-speech\" or extra == \"anthropic\" or extra == \"google-gemini\" or extra == \"adk\") and sys_platform != \"emscripten\""
 files = [
     {file = "truststore-0.10.5-py3-none-any.whl", hash = "sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c"},
     {file = "truststore-0.10.5.tar.gz", hash = "sha256:30d36967ccaded5cbb38d602c433f53600036c79d502f4533a49b60a03bbefcd"},
@@ -5009,6 +5212,26 @@ files = [
 ]
 
 [[package]]
+name = "uvicorn"
+version = "0.58.0"
+description = "The lightning-fast ASGI server."
+optional = true
+python-versions = ">=3.11"
+groups = ["main"]
+markers = "extra == \"adk\""
+files = [
+    {file = "uvicorn-0.58.0-py3-none-any.whl", hash = "sha256:438461e63406d4d7688c70cfe5b83ac9bbb3dae0554e653fe4d154c64665603e"},
+    {file = "uvicorn-0.58.0.tar.gz", hash = "sha256:fa388b2da85283ab6fe2d656cff2c5e067c510b10db907ef71b5903deca4c62f"},
+]
+
+[package.dependencies]
+click = ">=7.0"
+h11 = ">=0.8"
+
+[package.extras]
+standard = ["httptools (>=0.8.0)", "python-dotenv (>=0.13)", "pyyaml (>=5.1)", "uvloop (>=0.15.1) ; sys_platform != \"win32\" and sys_platform != \"cygwin\" and platform_python_implementation != \"PyPy\"", "watchfiles (>=0.20)", "websockets (>=13.0)"]
+
+[[package]]
 name = "voyageai"
 version = "0.5.0"
 description = ""
@@ -5056,6 +5279,64 @@ files = [
 colorama = {version = ">=0.4.6", markers = "sys_platform == \"win32\" and python_version >= \"3.7\""}
 
 [[package]]
+name = "watchdog"
+version = "7.1.1"
+description = "Filesystem events monitoring"
+optional = true
+python-versions = ">=3.11"
+groups = ["main"]
+markers = "extra == \"adk\""
+files = [
+    {file = "watchdog-7.1.1-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:0c7c72fc3cd4c9fe1e9bd356b4c22ba999a95f32d0199b41b22b53b17d2ecdc8"},
+    {file = "watchdog-7.1.1-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:09c29980d0469b0fe25a3de78f7314e56b224ccdc9c97ab736508b3ceb8a6327"},
+    {file = "watchdog-7.1.1-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:0c3d34267f0c4a9397c3891d3d40a0c75e7dcb5889266788e99bd3c878e8eedd"},
+    {file = "watchdog-7.1.1-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:a1ca497559d1fb32eae26f10c1fb2aca82042fed4441bcbaebbd7f585f09ef0b"},
+    {file = "watchdog-7.1.1-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:0a37521b6088d81df2f4d94dc2cb10b23fe873c68f6fadadd36dd9bf83dde736"},
+    {file = "watchdog-7.1.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:a785b40ecb69f7743762663aaf0d8303b9a0ea6372710f38fe390a912507fc46"},
+    {file = "watchdog-7.1.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:8b25decbd54c270e3f7f23ffbccfdd485346c95cc4845116d98f5c5cf159be15"},
+    {file = "watchdog-7.1.1-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:aae3d997730089bdf30ae724122cda4617f58a40603d63a3495ce48d2b50ba0c"},
+    {file = "watchdog-7.1.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:536064ddeb3671534181004a45867d1abc32566f45054910772c4eb7e14d945d"},
+    {file = "watchdog-7.1.1-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:05e85c22dcd53f7152d1e03e785e241341d586b06a5115be7c0ea86436ccc1f6"},
+    {file = "watchdog-7.1.1-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:7c7838dc644664f750a25b1a273a9c0cee7978a0adc903915dc13ff74225e9e4"},
+    {file = "watchdog-7.1.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:30f127042a876812f117a17e7fa52f66958a157e3deffef87fbd0001bcd90bb9"},
+    {file = "watchdog-7.1.1-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:896e9d00a11c0af24e138fc82511d5bb1e4465c0caa4bec442598e060d5afdaf"},
+    {file = "watchdog-7.1.1-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:d1e1bac43768d0e413256a058d4e28024489cf4a9ef9835a2ba29b936887ebc8"},
+    {file = "watchdog-7.1.1-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:7d4eabe2b5612b1434c7da3db517f6df38cc3ea50fd7907d571ec44bfadbb305"},
+    {file = "watchdog-7.1.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:d55b9572480f8a0d3f644a854639f97e578cdf6ec8af0ecc3aef2336e252657f"},
+    {file = "watchdog-7.1.1-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:7c5bcc506e648465338dcef4134c7db0f90eda65610658c63d26224008869a9d"},
+    {file = "watchdog-7.1.1-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:a6a34f4da483edd01c35002c204148c6bd7a0b0a5c9b35e66776d31913d4d014"},
+    {file = "watchdog-7.1.1-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:507a75e3df6f9ab8a063d3660424f09a0d6fa99b45fc91017a0898494da82c31"},
+    {file = "watchdog-7.1.1-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:97cef4d4cfb4526f2dd215cbbfe3cafda1a22d7d1227e7da49a021cb537dc39c"},
+    {file = "watchdog-7.1.1-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:81ebb0e3ed6ec1d546498908a365fcd702db34cf096b8be88c239565c9668892"},
+    {file = "watchdog-7.1.1-pp311-pypy311_pp80-macosx_10_15_x86_64.whl", hash = "sha256:d03720ed1d49845437cb8c1dd91eb04269ad031edcd3b85b28687bdc59a91207"},
+    {file = "watchdog-7.1.1-pp311-pypy311_pp80-macosx_11_0_arm64.whl", hash = "sha256:61821b550c888f2268090a7b590d11506fcee98a41254fe69d8bfc94660feac2"},
+    {file = "watchdog-7.1.1-pp312-pypy312_pp80-macosx_10_15_x86_64.whl", hash = "sha256:3b4deb56b2245715f48fb4355fe6ba2bc02ad55384aaadc280a9a832d7cd6a80"},
+    {file = "watchdog-7.1.1-pp312-pypy312_pp80-macosx_11_0_arm64.whl", hash = "sha256:e578a70a2f3ba5098be61c41d45ceff3d377436d18e18ee709424229ffb3825a"},
+    {file = "watchdog-7.1.1-py3-none-manylinux2014_aarch64.whl", hash = "sha256:6d23d2423ab0043a2aa10a758a848f4d0b36d90d9c774b168d6988c51718ba14"},
+    {file = "watchdog-7.1.1-py3-none-manylinux2014_armv7l.whl", hash = "sha256:142578ea0aa0b9d607d508b0490d8591ae1b6852de8bd15bc23ee495c50a6a0e"},
+    {file = "watchdog-7.1.1-py3-none-manylinux2014_i686.whl", hash = "sha256:9e8f9bd6d83d8231895be3a5bd8e5941520a35d9200444b87c824c54656e6a64"},
+    {file = "watchdog-7.1.1-py3-none-manylinux2014_ppc64.whl", hash = "sha256:48fea86f6656f64276146d256dbed92ed81bfc0b298b45266a633985d860ce0c"},
+    {file = "watchdog-7.1.1-py3-none-manylinux2014_ppc64le.whl", hash = "sha256:eef947410157eabb213dd987c04b102b2f4769c3e4d86b627d80a2d35ceba224"},
+    {file = "watchdog-7.1.1-py3-none-manylinux2014_s390x.whl", hash = "sha256:9d1f0fb994d983bee5240fc2ec4bf4d2a7d08e15e3104c6d476cb7ccebf3f6b7"},
+    {file = "watchdog-7.1.1-py3-none-manylinux2014_x86_64.whl", hash = "sha256:3bc20dfaf25567fff733f9108f74fda0a32925975ed9bc07118f153730ae5f6f"},
+    {file = "watchdog-7.1.1-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:507ac844f6f9d070e869f0967601c83a962f7ce138c227592bdf6e70e65ce5aa"},
+    {file = "watchdog-7.1.1-py3-none-manylinux_2_17_armv7l.whl", hash = "sha256:0c08c2a48f97ecd3b6512e826472e04c488e7d5c4dd1189ac2854f98eee24f5a"},
+    {file = "watchdog-7.1.1-py3-none-manylinux_2_17_i686.whl", hash = "sha256:1f44c085c768470930ebfa31c7159dd506fb11cf1db0761fbf57922f59b528e7"},
+    {file = "watchdog-7.1.1-py3-none-manylinux_2_17_ppc64.whl", hash = "sha256:3287e8f628a1c333c342898c827aa32554921f031e0d9b1c56122c24ff1cf590"},
+    {file = "watchdog-7.1.1-py3-none-manylinux_2_17_ppc64le.whl", hash = "sha256:f221e03057394041166cf0562d4a7bdc19330a68e3b852f4df208e4889b0e175"},
+    {file = "watchdog-7.1.1-py3-none-manylinux_2_17_s390x.whl", hash = "sha256:0a1a1b53d30f158ea85459c7aaa5f746eabe2d4cf6e15273c8a0e9d0bb53157e"},
+    {file = "watchdog-7.1.1-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:32b4c6b7fa0700782756b9faf868071c2a95249bbce48df5c3e0840b98fe8af5"},
+    {file = "watchdog-7.1.1-py3-none-win32.whl", hash = "sha256:5e161c1d97c6a9140e6713b75eb5811845998cf8f57e02c23444e6951488524c"},
+    {file = "watchdog-7.1.1-py3-none-win_amd64.whl", hash = "sha256:f6e0da274cc1610b37ff7afe0c2a2b454308a0684efea0bfb7bedaa530b08106"},
+    {file = "watchdog-7.1.1-py3-none-win_arm64.whl", hash = "sha256:7bc7f4389b1634e874ffd0d6c84c9680c6adbb48c3aece8e087bb25ee9b93f0e"},
+    {file = "watchdog-7.1.1-py3-none-win_ia64.whl", hash = "sha256:31a0e81dca2cbe5f1f2d46906277ae3aeb64cf9506d60cf10fa9ad00cbdaa6c8"},
+    {file = "watchdog-7.1.1.tar.gz", hash = "sha256:d7dc3bf0c3417c002ee976e958479c54d8ca18cbb3532fadbe69511fa389da15"},
+]
+
+[package.extras]
+watchmedo = ["PyYAML (>=3.10)"]
+
+[[package]]
 name = "weasel"
 version = "1.0.0"
 description = "Weasel: A small and easy workflow system"
@@ -5086,7 +5367,7 @@ description = "An implementation of the WebSocket Protocol (RFC 6455 & 7692)"
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "extra == \"openai\" or extra == \"openai-speech\" or extra == \"voyage\" or extra == \"elevenlabs\" or extra == \"google-gemini\""
+markers = "extra == \"openai\" or extra == \"openai-speech\" or extra == \"voyage\" or extra == \"elevenlabs\" or extra == \"google-gemini\" or extra == \"adk\""
 files = [
     {file = "websockets-15.0.1-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:d63efaa0cd96cf0c5fe4d581521d9fa87744540d4bc999ae6e08595a1014b45b"},
     {file = "websockets-15.0.1-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:ac60e3b188ec7574cb761b08d50fcedf9d77f1530352db4eef1707fe9dee7205"},
@@ -5695,6 +5976,7 @@ files = [
 cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and python_version < \"3.14\"", "cffi (>=2.0.0b) ; platform_python_implementation != \"PyPy\" and python_version >= \"3.14\""]
 
 [extras]
+adk = ["google-adk"]
 anthropic = ["anthropic"]
 azure-openai = ["azure-identity", "openai"]
 azure-tts = ["audioop-lts", "azure-cognitiveservices-speech", "pydub"]
@@ -5718,4 +6000,4 @@ voyage = ["voyageai"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "e73c3d939cdfeef6a2d2db0cf76d60a051040f6738db8fd25019673dee7b772c"
+content-hash = "df2da15e07a168f6f3462dafd7feea9a29f07e6c299294c868c34b8c95fc4756"

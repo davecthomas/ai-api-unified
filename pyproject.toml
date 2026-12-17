@@ -176,6 +176,9 @@ bedrock_speech = [
 # OpenAI Realtime speech-to-speech (openai-realtime engine): the Realtime API
 # runs over a WebSocket, which the OpenAI SDK opens with websockets.
 openai_speech = ["openai>=2.32.0,<4.0.0", "websockets>=13.0,<18.0"]
+# Google ADK model class (ai_api_unified.adk.UnifiedLlm): ADK agents call
+# models through ai-api-unified. Pair with the provider extras the agents use.
+adk = ["google-adk>=1.39.1,<3.0.0"]
 
 [tool.pytest.ini_options]
 minversion = "6.0"

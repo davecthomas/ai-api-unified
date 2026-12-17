@@ -1,0 +1,538 @@
+# adk_request.py
+"""
+ADK request to ai-api-unified call: history, tools, and settings.
+
+ADK sends the whole conversation on every call as `types.Content` entries.
+Each model turn this library produced carries a replay token on one of its
+parts (see adk_response.py). The token holds the turn in the serving engine's
+own shape, so it is spliced into the history in place of the visible parts:
+thinking blocks, signatures, and tool calls go back exactly as the provider
+sent them. A model turn without a token, such as one from before an agent
+moved to this class, is rebuilt from its text, and its tool calls and their
+results become plain text the next model can read.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+from dataclasses import dataclass, field
+from typing import Any, Final
+
+from google.genai import types
+from pydantic import BaseModel
+
+from ..ai_base import (
+    AI_TOOL_CHOICE_ANY,
+    AIBaseCompletions,
+    AICompletionsPromptParamsBase,
+    AITool,
+)
+from ..completions.ai_fallback_completions import AiFallbackCompletions
+from ..completions.ai_router_completions import AiRouterCompletions
+from ..conversation_media import media_part
+from ..conversation_replay import AIConversationReplayError, decode_turn_messages
+
+_LOGGER: logging.Logger = logging.getLogger(__name__)
+
+# Marks this library's replay token inside `Part.thought_signature`, so a
+# signature some other model left in the history is never read as one.
+REPLAY_SIGNATURE_PREFIX: Final[bytes] = b"ai-api-unified:"
+
+# Gemini's provider-run tools, by `types.Tool` field, and the built-in tool
+# each becomes here.
+DICT_BUILTIN_TOOL_FIELDS: Final[dict[str, str]] = {
+    "google_search": "web_search",
+    "google_search_retrieval": "web_search",
+    "url_context": "web_fetch",
+    "code_execution": "code_execution",
+    "google_maps": "maps",
+}
+
+# The library's thinking level for each Gemini thinking level.
+DICT_THINKING_LEVELS: Final[dict[str, str]] = {
+    "MINIMAL": "minimal",
+    "LOW": "low",
+    "MEDIUM": "medium",
+    "HIGH": "high",
+}
+
+# The list-holding keys of a user message that can take several tool results.
+TUPLE_MERGEABLE_KEYS: Final[tuple[str, ...]] = ("content", "parts")
+
+
+@dataclass
+class AdkCallInput:
+    """
+    One ADK request as ai-api-unified call arguments.
+
+    Attributes:
+        system_prompt: The agent's instructions.
+        messages: History in the shapes the library takes.
+        tools: The agent's function tools.
+        tool_choice: A tool the model must call, AI_TOOL_CHOICE_ANY, or None.
+        builtin_tools: Provider-run tools the agent asked for, by kind name.
+        response_schema: The JSON Schema of the agent's output, or None.
+        temperature: Sampling temperature, or None for the model default.
+        max_response_tokens: Output budget, or None for the engine default.
+        request_timeout_seconds: Per-call timeout, or None.
+        provider_options: Per-call options (thinking level and the like).
+    """
+
+    system_prompt: str
+    messages: list[dict[str, Any]]
+    tools: list[AITool] = field(default_factory=list)
+    tool_choice: str | None = None
+    builtin_tools: list[str] = field(default_factory=list)
+    response_schema: dict[str, Any] | None = None
+    temperature: float | None = None
+    max_response_tokens: int | None = None
+    request_timeout_seconds: float | None = None
+    provider_options: dict[str, Any] = field(default_factory=dict)
+
+
+def replay_token_from_parts(parts: list[types.Part]) -> str | None:
+    """
+    Finds this library's replay token among a model turn's parts.
+
+    Args:
+        parts: The parts of one model content.
+
+    Returns:
+        The token, or None when no part carries one.
+    """
+    for part in parts:
+        bytes_signature: bytes | None = part.thought_signature
+        if bytes_signature and bytes_signature.startswith(REPLAY_SIGNATURE_PREFIX):
+            # Early return with the first token found.
+            return bytes_signature[len(REPLAY_SIGNATURE_PREFIX) :].decode(
+                "ascii", errors="replace"
+            )
+    # Normal return: the turn carries no token.
+    return None
+
+
+def _json_text(value: Any) -> str:
+    """Compact JSON for a value ADK holds, with non-JSON values as strings."""
+    return json.dumps(value, ensure_ascii=False, default=str, sort_keys=True)
+
+
+def _json_safe(value: Any) -> Any:
+    """A deep copy of a value with everything JSON cannot hold as strings."""
+    return json.loads(json.dumps(value, default=str))
+
+
+def _append_text(messages: list[dict[str, Any]], str_role: str, str_text: str) -> None:
+    """
+    Appends a plain text message, joining it to a plain one of the same role.
+
+    Engines that need user and assistant turns to alternate (Bedrock) accept
+    two texts from one side as one message.
+    """
+    if not str_text:
+        # Early return: nothing to add.
+        return
+    if messages:
+        dict_last: dict[str, Any] = messages[-1]
+        if (
+            dict_last.keys() == {"role", "content"}
+            and dict_last["role"] == str_role
+            and isinstance(dict_last["content"], str)
+        ):
+            dict_last["content"] = f"{dict_last['content']}\n\n{str_text}"
+            # Early return after joining the previous message.
+            return
+    messages.append({"role": str_role, "content": str_text})
+
+
+def _merged(previous: dict[str, Any], built: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    One user message holding two tool results, or None when the shape has no
+    list to merge into.
+
+    Claude and Bedrock hold results in `content`, Gemini in `parts`. Gemini
+    wants every result of a turn together, and Bedrock wants user and
+    assistant turns to alternate. OpenAI takes one message per result.
+    """
+    for str_key in TUPLE_MERGEABLE_KEYS:
+        if (
+            previous.keys() == built.keys() == {"role", str_key}
+            and previous["role"] == built["role"]
+            and isinstance(previous[str_key], list)
+            and isinstance(built[str_key], list)
+        ):
+            # Early return with the merged message.
+            return {
+                "role": previous["role"],
+                str_key: [*previous[str_key], *built[str_key]],
+            }
+    # Normal return: this shape keeps one message per result.
+    return None
+
+
+def _tool_result_message(
+    client: AIBaseCompletions,
+    history: list[dict[str, Any]],
+    function_response: types.FunctionResponse,
+) -> dict[str, Any]:
+    """
+    Builds one tool result in the shape of the engine the history is in.
+
+    ADK reports a tool that raised as a response holding only `error`, so
+    that response is sent as a failed result.
+    """
+    dict_result: dict[str, Any] = _json_safe(function_response.response or {})
+    bool_is_error: bool = set(dict_result) == {"error"}
+    if isinstance(client, (AiFallbackCompletions, AiRouterCompletions)):
+        # Early return: a chain or router picks the engine from the history.
+        return client.build_tool_result_message(
+            tool_call_id=function_response.id or "",
+            result=dict_result,
+            is_error=bool_is_error,
+            messages=list(history),
+        )
+    # Normal return via a single engine.
+    return client.build_tool_result_message(
+        tool_call_id=function_response.id or "",
+        result=dict_result,
+        is_error=bool_is_error,
+    )
+
+
+def _model_turn_messages(
+    messages: list[dict[str, Any]],
+    parts: list[types.Part],
+    set_replayed_call_ids: set[str],
+) -> None:
+    """
+    Appends one model turn: its replay token's messages, or its text.
+
+    Args:
+        messages: History being built, extended in place.
+        parts: The model content's parts.
+        set_replayed_call_ids: Ids of tool calls whose turn was replayed in
+            the engine's shape, extended in place. Their results are sent as
+            tool results; every other result is sent as text.
+    """
+    str_token: str | None = replay_token_from_parts(parts)
+    if str_token is not None:
+        try:
+            messages.extend(decode_turn_messages(str_token))
+        except AIConversationReplayError as e:
+            _LOGGER.warning(
+                "ADK model turn carries an unreadable replay token (%s); "
+                "sending its text instead.",
+                e,
+            )
+        else:
+            for part in parts:
+                if part.function_call is not None and part.function_call.id:
+                    set_replayed_call_ids.add(part.function_call.id)
+            # Early return after replaying the turn in the engine's shape.
+            return
+    list_texts: list[str] = [
+        part.text for part in parts if part.text and not part.thought
+    ]
+    for part in parts:
+        if part.function_call is not None:
+            list_texts.append(
+                f"[Called tool {part.function_call.name} with arguments "
+                f"{_json_text(part.function_call.args or {})}]"
+            )
+    _append_text(messages, "assistant", "\n\n".join(list_texts))
+
+
+def _user_turn_messages(
+    client: AIBaseCompletions,
+    messages: list[dict[str, Any]],
+    parts: list[types.Part],
+    set_replayed_call_ids: set[str],
+) -> None:
+    """
+    Appends one user turn: tool results, text, and attached media.
+
+    Raises:
+        ValueError: When a part refers to a file by URI, which the library
+            cannot fetch.
+    """
+    bool_in_results: bool = False
+    list_blocks: list[dict[str, Any]] = []
+    for part in parts:
+        function_response: types.FunctionResponse | None = part.function_response
+        if function_response is not None and function_response.id in (
+            set_replayed_call_ids
+        ):
+            dict_built: dict[str, Any] = _tool_result_message(
+                client, messages, function_response
+            )
+            dict_merged: dict[str, Any] | None = (
+                _merged(messages[-1], dict_built) if bool_in_results else None
+            )
+            if dict_merged is not None:
+                messages[-1] = dict_merged
+            else:
+                messages.append(dict_built)
+            bool_in_results = True
+            continue
+        if function_response is not None:
+            list_blocks.append(
+                {
+                    "type": "text",
+                    "text": (
+                        f"[Tool {function_response.name} returned "
+                        f"{_json_text(function_response.response or {})}]"
+                    ),
+                }
+            )
+        elif part.inline_data is not None and part.inline_data.data:
+            list_blocks.append(
+                media_part(
+                    part.inline_data.data,
+                    part.inline_data.mime_type or "application/octet-stream",
+                    filename=part.inline_data.display_name,
+                )
+            )
+        elif part.file_data is not None:
+            raise ValueError(
+                "UnifiedLlm cannot send a file by URI "
+                f"({part.file_data.file_uri}); attach its bytes as inline data."
+            )
+        elif part.text and not part.thought:
+            list_blocks.append({"type": "text", "text": part.text})
+    if not list_blocks:
+        # Early return: the turn held only tool results, or nothing.
+        return
+    if all(block["type"] == "text" for block in list_blocks):
+        _append_text(
+            messages, "user", "\n\n".join(block["text"] for block in list_blocks)
+        )
+    else:
+        messages.append({"role": "user", "content": list_blocks})
+
+
+def history_messages(
+    client: AIBaseCompletions, contents: list[types.Content]
+) -> list[dict[str, Any]]:
+    """
+    Builds the library's history from ADK's contents.
+
+    Args:
+        client: The client that will serve the call; it shapes tool results.
+        contents: ADK's conversation, oldest first.
+
+    Returns:
+        History for send_conversation.
+    """
+    list_messages: list[dict[str, Any]] = []
+    set_replayed_call_ids: set[str] = set()
+    for content in contents:
+        list_parts: list[types.Part] = list(content.parts or [])
+        if not list_parts:
+            continue
+        if content.role == "model":
+            _model_turn_messages(list_messages, list_parts, set_replayed_call_ids)
+        else:
+            _user_turn_messages(
+                client, list_messages, list_parts, set_replayed_call_ids
+            )
+    # Normal return with the built history.
+    return list_messages
+
+
+def schema_to_json_schema(schema: Any) -> dict[str, Any]:
+    """
+    Converts a schema ADK carries into JSON Schema.
+
+    Args:
+        schema: A JSON Schema dict, a `types.Schema`, or a pydantic model
+            class.
+
+    Returns:
+        A JSON Schema dict the caller may change.
+
+    Raises:
+        ValueError: When the schema is of another kind.
+    """
+    if isinstance(schema, dict):
+        # Early return with a copy of a JSON Schema dict.
+        return copy.deepcopy(schema)
+    if isinstance(schema, type) and issubclass(schema, BaseModel):
+        # Early return with the pydantic model's own schema.
+        return schema.model_json_schema()
+    if isinstance(schema, types.Schema):
+        # Early return with google-genai's own conversion.
+        return schema.json_schema.model_dump(mode="json", exclude_none=True)
+    raise ValueError(
+        f"UnifiedLlm cannot read a schema of type {type(schema).__name__}."
+    )
+
+
+def _function_tool(declaration: types.FunctionDeclaration) -> AITool:
+    """One ADK function declaration as a library tool."""
+    object_schema: Any = (
+        declaration.parameters_json_schema
+        if declaration.parameters_json_schema is not None
+        else declaration.parameters
+    )
+    dict_schema: dict[str, Any] = (
+        schema_to_json_schema(object_schema)
+        if object_schema is not None
+        else {"type": "object", "properties": {}}
+    )
+    dict_schema.setdefault("type", "object")
+    # Normal return with the provider-neutral tool.
+    return AITool(
+        name=declaration.name or "",
+        description=declaration.description or "",
+        input_schema=dict_schema,
+    )
+
+
+def _tools(
+    config: types.GenerateContentConfig,
+) -> tuple[list[AITool], list[str]]:
+    """
+    The agent's function tools and the provider-run tools it asked for.
+
+    Raises:
+        ValueError: When a tool is of a kind the library has no name for.
+    """
+    list_tools: list[AITool] = []
+    list_builtin: list[str] = []
+    for tool in config.tools or []:
+        if not isinstance(tool, types.Tool):
+            raise ValueError(
+                "UnifiedLlm takes tools as google.genai types.Tool entries, "
+                f"not {type(tool).__name__}."
+            )
+        for declaration in tool.function_declarations or []:
+            list_tools.append(_function_tool(declaration))
+        set_other: set[str] = set(tool.model_dump(exclude_none=True)) - {
+            "function_declarations",
+            *DICT_BUILTIN_TOOL_FIELDS,
+        }
+        if set_other:
+            raise ValueError(
+                f"UnifiedLlm has no equivalent for ADK tool kind(s) "
+                f"{sorted(set_other)}."
+            )
+        for str_field, str_kind in DICT_BUILTIN_TOOL_FIELDS.items():
+            if getattr(tool, str_field, None) is not None and (
+                str_kind not in list_builtin
+            ):
+                list_builtin.append(str_kind)
+    # Normal return with function and built-in tools.
+    return list_tools, list_builtin
+
+
+def _tool_choice(config: types.GenerateContentConfig) -> str | None:
+    """The tool the model must call, AI_TOOL_CHOICE_ANY, or None."""
+    calling: types.FunctionCallingConfig | None = (
+        config.tool_config.function_calling_config if config.tool_config else None
+    )
+    if calling is None or calling.mode != types.FunctionCallingConfigMode.ANY:
+        # Early return: the model chooses.
+        return None
+    list_names: list[str] = list(calling.allowed_function_names or [])
+    # Normal return with the one allowed tool, or any tool.
+    return list_names[0] if len(list_names) == 1 else AI_TOOL_CHOICE_ANY
+
+
+def system_prompt_text(config: types.GenerateContentConfig) -> str:
+    """
+    The agent's instructions as one string.
+
+    An empty system prompt takes the library default, since Bedrock refuses
+    an empty one.
+    """
+    instruction: Any = config.system_instruction
+    list_texts: list[str] = []
+    if isinstance(instruction, str):
+        list_texts.append(instruction)
+    elif isinstance(instruction, types.Content):
+        list_texts.extend(part.text for part in instruction.parts or [] if part.text)
+    elif isinstance(instruction, types.Part):
+        if instruction.text:
+            list_texts.append(instruction.text)
+    elif isinstance(instruction, list):
+        for item in instruction:
+            if isinstance(item, str):
+                list_texts.append(item)
+            elif isinstance(item, types.Part) and item.text:
+                list_texts.append(item.text)
+    str_prompt: str = "\n\n".join(text for text in list_texts if text.strip())
+    # Normal return with the instructions, or the library's default.
+    return str_prompt or AICompletionsPromptParamsBase.DEFAULT_SYSTEM_PROMPT
+
+
+def _thinking_options(config: types.GenerateContentConfig) -> dict[str, Any]:
+    """The library's thinking options for ADK's thinking config."""
+    thinking: types.ThinkingConfig | None = config.thinking_config
+    dict_options: dict[str, Any] = {}
+    if thinking is None:
+        # Early return: ADK asked for nothing.
+        return dict_options
+    level: Any = getattr(thinking, "thinking_level", None)
+    str_level_name: str = str(getattr(level, "name", level or "")).upper()
+    if str_level_name in DICT_THINKING_LEVELS:
+        dict_options[AIBaseCompletions.PROVIDER_OPTION_THINKING] = DICT_THINKING_LEVELS[
+            str_level_name
+        ]
+    elif thinking.thinking_budget == 0:
+        dict_options[AIBaseCompletions.PROVIDER_OPTION_THINKING] = "off"
+    if thinking.include_thoughts:
+        dict_options[AIBaseCompletions.PROVIDER_OPTION_INCLUDE_THINKING] = True
+    # Normal return with the mapped options.
+    return dict_options
+
+
+def _response_schema(config: types.GenerateContentConfig) -> dict[str, Any] | None:
+    """The JSON Schema the agent's answer must match, or None."""
+    object_schema: Any = (
+        config.response_json_schema
+        if config.response_json_schema is not None
+        else config.response_schema
+    )
+    # Normal return with the converted schema, when there is one.
+    return schema_to_json_schema(object_schema) if object_schema is not None else None
+
+
+def call_input(
+    client: AIBaseCompletions,
+    contents: list[types.Content],
+    config: types.GenerateContentConfig | None,
+) -> AdkCallInput:
+    """
+    Converts one ADK request into ai-api-unified call arguments.
+
+    Args:
+        client: The client that will serve the call.
+        contents: ADK's conversation, oldest first.
+        config: ADK's request settings.
+
+    Returns:
+        The call arguments.
+
+    Raises:
+        ValueError: When the request uses something the library cannot send.
+    """
+    config = config or types.GenerateContentConfig()
+    list_tools, list_builtin = _tools(config)
+    float_timeout: float | None = None
+    if config.http_options is not None and config.http_options.timeout:
+        # ADK and google-genai give the timeout in milliseconds.
+        float_timeout = config.http_options.timeout / 1000
+    # Normal return with the converted request.
+    return AdkCallInput(
+        system_prompt=system_prompt_text(config),
+        messages=history_messages(client, contents),
+        tools=list_tools,
+        tool_choice=_tool_choice(config) if list_tools else None,
+        builtin_tools=list_builtin,
+        response_schema=_response_schema(config),
+        temperature=config.temperature,
+        max_response_tokens=config.max_output_tokens,
+        request_timeout_seconds=float_timeout,
+        provider_options=_thinking_options(config),
+    )
