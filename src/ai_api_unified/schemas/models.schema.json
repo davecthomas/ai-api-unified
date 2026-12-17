@@ -528,6 +528,18 @@
           ],
           "default": null,
           "title": "Dimensions"
+        },
+        "task_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Type"
         }
       },
       "title": "AIEmbeddingsSelection",
