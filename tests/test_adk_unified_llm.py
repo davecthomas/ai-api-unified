@@ -57,6 +57,10 @@ from ai_api_unified.ai_provider_exceptions import (  # noqa: E402
 from ai_api_unified.completions.ai_anthropic_completions import (  # noqa: E402
     AiAnthropicCompletions,
 )
+from ai_api_unified.completions.ai_fallback_completions import (  # noqa: E402
+    DEFAULT_FALLBACK_REASONS,
+    AIFallbackCandidate,
+)
 from ai_api_unified.conversation_replay import (  # noqa: E402
     AIConversationReplayError,
     decode_turn_messages,
@@ -225,8 +229,13 @@ class _ScriptedCompletions(AIBaseCompletions):
         stream_events: list[AIConversationStreamEvent] | None = None,
         structured: AIStructuredOutputResult | None = None,
         error: Exception | None = None,
+        model: str = "scripted-model",
+        tag: str | None = None,
     ) -> None:
-        super().__init__(model="scripted-model")
+        super().__init__(model=model)
+        # Marks the messages this engine shapes, for tests that check which
+        # engine shaped them.
+        self.dict_tag: dict[str, str] = {"engine": tag} if tag else {}
         self.list_turns: list[AITurnResult] = list(turns or [])
         self.list_stream_events: list[AIConversationStreamEvent] = list(
             stream_events or []
@@ -237,7 +246,7 @@ class _ScriptedCompletions(AIBaseCompletions):
 
     @property
     def list_model_names(self) -> list[str]:
-        return ["scripted-model"]
+        return [str(self.model)]
 
     @property
     def max_context_tokens(self) -> int:
@@ -269,11 +278,14 @@ class _ScriptedCompletions(AIBaseCompletions):
         return self.structured
 
     def extend_messages_with_turn(self, messages, turn):
-        messages.append({"role": "assistant", "content": turn.raw_content})
+        messages.append(
+            {"role": "assistant", "content": turn.raw_content, **self.dict_tag}
+        )
         return messages
 
     def build_tool_result_message(self, *, tool_call_id, result, is_error=False):
         return {
+            **self.dict_tag,
             "role": "user",
             "content": [
                 {
@@ -386,7 +398,9 @@ class TestResponses:
 
     def test_pinned_model_answers_in_one_response_when_streaming(self):
         """The library refuses a model pin on a streamed turn."""
-        client = _ScriptedCompletions(turns=[_turn(text="Pinned answer.")])
+        client = _ScriptedCompletions(
+            turns=[_turn(text="Pinned answer.")], model="claude-haiku-4-5"
+        )
         llm = UnifiedLlm(client=client, model="ai-api-unified/claude:claude-haiku-4-5")
         list_responses = asyncio.run(
             _collect(llm, _request([_user("hi")]), stream=True)
@@ -439,7 +453,9 @@ class TestResponses:
 
 class TestRequests:
     def test_settings_map_to_call_arguments(self):
-        client = _ScriptedCompletions(turns=[_turn(text="ok")])
+        client = _ScriptedCompletions(
+            turns=[_turn(text="ok")], model="claude-sonnet-4-5"
+        )
         request: LlmRequest = _request(
             [_user("hi")],
             system_instruction="Be brief.",
@@ -796,6 +812,139 @@ class TestThinkingSettings:
         llm = UnifiedLlm(client=client, provider_options={"include_thinking": True})
         asyncio.run(_collect(llm, request))
         assert client.list_calls[0]["provider_options"] == {"include_thinking": False}
+
+
+def _tool_turn_contents(
+    llm: UnifiedLlm, list_ids_kept: list[str] | None = None
+) -> list[types.Content]:
+    """Runs one tool turn, then returns the history with its results."""
+    content_model: types.Content = asyncio.run(
+        _collect(llm, _request([_user("Weather?")]))
+    )[-1].content
+    if list_ids_kept is not None:
+        # ADK drops calls a stopped turn never answered.
+        content_model.parts = [
+            part
+            for part in content_model.parts
+            if part.function_call is None or part.function_call.id in list_ids_kept
+        ]
+    list_ids: list[str] = [
+        part.function_call.id for part in content_model.parts if part.function_call
+    ]
+    content_results = types.Content(
+        role="user",
+        parts=[
+            types.Part(
+                function_response=types.FunctionResponse(
+                    id=str_id, name="get_weather", response={"temp_c": 3}
+                )
+            )
+            for str_id in list_ids
+        ],
+    )
+    return [_user("Weather?"), content_model, content_results]
+
+
+class TestReplayGuards:
+    def test_trimmed_turn_is_sent_as_text(self):
+        """A turn ADK removed calls from is not replayed with those calls."""
+        turn: AITurnResult = _turn(
+            text="Checking both.",
+            tool_calls=[
+                AIToolCall(id="toolu_a", name="get_weather", input={"city": "Oslo"}),
+                AIToolCall(id="toolu_b", name="get_weather", input={"city": "Lima"}),
+            ],
+            finish_reason=AIFinishReason.TOOL_USE,
+        )
+        client = _ScriptedCompletions(turns=[turn, _turn(text="Done.")])
+        llm = UnifiedLlm(client=client)
+        contents = _tool_turn_contents(llm, list_ids_kept=["toolu_a"])
+        asyncio.run(_collect(llm, _request(contents)))
+        list_messages = client.list_calls[1]["messages"]
+        assert list_messages[1]["role"] == "assistant"
+        assert "toolu_b" not in json.dumps(list_messages)
+        assert "[Tool get_weather returned" in list_messages[2]["content"]
+
+    def test_untrimmed_turn_is_replayed(self):
+        turn: AITurnResult = _turn(
+            tool_calls=[AIToolCall(id="toolu_a", name="get_weather", input={})],
+            finish_reason=AIFinishReason.TOOL_USE,
+        )
+        client = _ScriptedCompletions(turns=[turn, _turn(text="Done.")])
+        llm = UnifiedLlm(client=client)
+        asyncio.run(_collect(llm, _request(_tool_turn_contents(llm))))
+        list_messages = client.list_calls[1]["messages"]
+        assert list_messages[2]["content"][0]["tool_use_id"] == "toolu_a"
+
+    def test_reused_id_without_a_token_does_not_match_an_earlier_turn(self):
+        """Gemini reuses an id across turns; a tokenless turn stays text."""
+        turn: AITurnResult = _turn(
+            tool_calls=[AIToolCall(id="get_weather", name="get_weather", input={})],
+            finish_reason=AIFinishReason.TOOL_USE,
+        )
+        client = _ScriptedCompletions(turns=[turn, _turn(text="Done.")])
+        llm = UnifiedLlm(client=client)
+        contents = _tool_turn_contents(llm)
+        contents += [
+            _user("And now?"),
+            types.Content(
+                role="model",
+                parts=[
+                    types.Part(
+                        function_call=types.FunctionCall(
+                            id="get_weather", name="get_weather", args={}
+                        )
+                    )
+                ],
+            ),
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part(
+                        function_response=types.FunctionResponse(
+                            id="get_weather", name="get_weather", response={"t": 9}
+                        )
+                    )
+                ],
+            ),
+        ]
+        asyncio.run(_collect(llm, _request(contents)))
+        list_messages = client.list_calls[1]["messages"]
+        assert list_messages[-1] == {
+            "role": "user",
+            "content": '[Tool get_weather returned {"t": 9}]',
+        }
+
+
+class TestPinnedSingleClient:
+    def test_history_and_turns_take_the_pinned_models_shapes(self):
+        """A Gemini client pinned to Claude shapes history as Claude."""
+        pinned = _ScriptedCompletions(model="claude-x", tag="pinned")
+        primary = _ScriptedCompletions(
+            turns=[
+                _turn(
+                    tool_calls=[AIToolCall(id="toolu_a", name="get_weather", input={})],
+                    finish_reason=AIFinishReason.TOOL_USE,
+                    provider_engine="claude",
+                    model_name="claude-x",
+                ),
+                _turn(text="Done."),
+            ],
+            tag="primary",
+        )
+        primary._configure_model_pins(
+            candidate=AIFallbackCandidate(
+                engine="google-gemini", model="scripted-model"
+            ),
+            client_builder=lambda candidate: pinned,
+            fallback_on=DEFAULT_FALLBACK_REASONS,
+            cooldown=False,
+        )
+        llm = UnifiedLlm(client=primary, model="ai-api-unified/claude:claude-x")
+        asyncio.run(_collect(llm, _request(_tool_turn_contents(llm))))
+        list_messages = primary.list_calls[1]["messages"]
+        assert list_messages[1]["engine"] == "pinned"
+        assert list_messages[2]["engine"] == "pinned"
 
 
 class TestToolCallIds:

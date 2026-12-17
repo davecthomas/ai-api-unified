@@ -28,7 +28,7 @@ from ..ai_base import (
     AITurnResult,
 )
 from ..conversation_replay import turn_replay_token
-from .adk_request import REPLAY_SIGNATURE_PREFIX, adk_call_ids
+from .adk_request import adk_call_ids, replay_signature
 
 # ADK's finish reason for each of the library's.
 DICT_FINISH_REASONS: Final[dict[AIFinishReason, types.FinishReason]] = {
@@ -96,15 +96,21 @@ def _metadata(result: AITurnResult | AIStructuredOutputResult) -> dict[str, Any]
 
 
 def _attach_replay_token(parts: list[types.Part], str_token: str | None) -> None:
-    """Puts the replay token on the first text or tool-call part."""
+    """
+    Puts the replay token, with the turn's tool-call ids, on the first text
+    or tool-call part.
+    """
     if str_token is None:
         # Early return: nothing to carry.
         return
+    list_call_ids: list[str] = [
+        part.function_call.id or "" for part in parts if part.function_call is not None
+    ]
     for part in parts:
         if part.thought:
             continue
         if part.text or part.function_call is not None:
-            part.thought_signature = REPLAY_SIGNATURE_PREFIX + str_token.encode("ascii")
+            part.thought_signature = replay_signature(str_token, list_call_ids)
             # Early return once the token is on a part ADK keeps.
             return
 

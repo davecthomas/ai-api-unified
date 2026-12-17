@@ -41,6 +41,9 @@ _LOGGER: logging.Logger = logging.getLogger(__name__)
 # Marks this library's replay token inside `Part.thought_signature`, so a
 # signature some other model left in the history is never read as one.
 REPLAY_SIGNATURE_PREFIX: Final[bytes] = b"ai-api-unified:"
+# Separates the token from the JSON list of the turn's tool-call ids. A
+# token is ASCII letters, digits, and "._-=", so it never holds a newline.
+REPLAY_CALL_IDS_SEPARATOR: Final[bytes] = b"\n"
 
 # Gemini's provider-run tools, by `types.Tool` field, and the built-in tool
 # each becomes here.
@@ -175,7 +178,36 @@ class AdkCallInput:
     provider_options: dict[str, Any] = field(default_factory=dict)
 
 
-def replay_token_from_parts(parts: list[types.Part]) -> str | None:
+@dataclass(frozen=True)
+class AdkReplay:
+    """
+    What a model turn's signature carries for replay.
+
+    Attributes:
+        token: The replay token.
+        call_ids: The ADK ids of the turn's tool calls when it was written,
+            or None when the signature does not list them.
+    """
+
+    token: str
+    call_ids: list[str] | None
+
+
+def replay_signature(str_token: str, list_call_ids: list[str]) -> bytes:
+    """
+    The `thought_signature` that carries a turn's replay token and its tool
+    calls' ADK ids, so a turn ADK later trimmed can be told apart.
+    """
+    # Normal return with the prefixed token, a newline, and the ids as JSON.
+    return (
+        REPLAY_SIGNATURE_PREFIX
+        + str_token.encode("ascii")
+        + REPLAY_CALL_IDS_SEPARATOR
+        + json.dumps(list_call_ids).encode("utf-8")
+    )
+
+
+def replay_from_parts(parts: list[types.Part]) -> AdkReplay | None:
     """
     Finds this library's replay token among a model turn's parts.
 
@@ -183,15 +215,33 @@ def replay_token_from_parts(parts: list[types.Part]) -> str | None:
         parts: The parts of one model content.
 
     Returns:
-        The token, or None when no part carries one.
+        The token and the call ids written with it, or None when no part
+        carries a token.
     """
     for part in parts:
         bytes_signature: bytes | None = part.thought_signature
-        if bytes_signature and bytes_signature.startswith(REPLAY_SIGNATURE_PREFIX):
-            # Early return with the first token found.
-            return bytes_signature[len(REPLAY_SIGNATURE_PREFIX) :].decode(
-                "ascii", errors="replace"
-            )
+        if not bytes_signature or not bytes_signature.startswith(
+            REPLAY_SIGNATURE_PREFIX
+        ):
+            continue
+        bytes_token, bytes_separator, bytes_ids = bytes_signature[
+            len(REPLAY_SIGNATURE_PREFIX) :
+        ].partition(REPLAY_CALL_IDS_SEPARATOR)
+        list_call_ids: list[str] | None = None
+        if bytes_separator:
+            try:
+                object_ids: Any = json.loads(bytes_ids.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError):
+                object_ids = None
+            if isinstance(object_ids, list) and all(
+                isinstance(str_id, str) for str_id in object_ids
+            ):
+                list_call_ids = object_ids
+        # Early return with the first token found.
+        return AdkReplay(
+            token=bytes_token.decode("ascii", errors="replace"),
+            call_ids=list_call_ids,
+        )
     # Normal return: the turn carries no token.
     return None
 
@@ -302,14 +352,35 @@ def _model_turn_messages(
         messages: History being built, extended in place.
         parts: The model content's parts.
         dict_replayed_call_ids: The provider id of each tool call whose turn
-            was replayed in the engine's shape, keyed by ADK id, extended in
+            was replayed in the engine's shape, keyed by ADK id, updated in
             place. Their results are sent as tool results; every other
             result is sent as text.
+
+    A turn is sent as text when its token is missing or unreadable, or when
+    ADK removed tool calls from it after writing (ADK drops calls a stopped
+    turn never answered), since the token would bring them back unanswered.
     """
-    str_token: str | None = replay_token_from_parts(parts)
-    if str_token is not None:
+    list_turn_ids: list[str] = [
+        part.function_call.id or "" for part in parts if part.function_call is not None
+    ]
+    # An earlier turn's call with the same id (Gemini's ids are function
+    # names) must not claim this turn's results.
+    for str_id in list_turn_ids:
+        dict_replayed_call_ids.pop(str_id, None)
+    replay: AdkReplay | None = replay_from_parts(parts)
+    if (
+        replay is not None
+        and replay.call_ids is not None
+        and (sorted(replay.call_ids) != sorted(list_turn_ids))
+    ):
+        _LOGGER.info(
+            "ADK removed tool calls from a model turn after it was written; "
+            "sending the turn as text."
+        )
+        replay = None
+    if replay is not None:
         try:
-            messages.extend(decode_turn_messages(str_token))
+            messages.extend(decode_turn_messages(replay.token))
         except AIConversationReplayError as e:
             _LOGGER.warning(
                 "ADK model turn carries an unreadable replay token (%s); "
@@ -318,13 +389,7 @@ def _model_turn_messages(
             )
         else:
             dict_replayed_call_ids.update(
-                provider_call_ids(
-                    [
-                        part.function_call.id
-                        for part in parts
-                        if part.function_call is not None and part.function_call.id
-                    ]
-                )
+                provider_call_ids([str_id for str_id in list_turn_ids if str_id])
             )
             # Early return after replaying the turn in the engine's shape.
             return
