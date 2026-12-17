@@ -9,6 +9,7 @@ Covers:
     - Provider stream call shape and chunk forwarding with mocked SDK clients
 """
 
+import asyncio
 import os
 from typing import Any
 from unittest.mock import Mock, patch
@@ -78,6 +79,35 @@ class _StreamingStubCompletions(_StubCompletions):
         yield "chunk-2"
 
 
+class _FakePiiMiddleware:
+    """PII middleware stand-in that redacts the name Olivia on input."""
+
+    def __init__(self, str_direction: str, *, bool_enabled: bool = True) -> None:
+        self.bool_enabled = bool_enabled
+        self.str_direction = str_direction
+
+    def process_input(self, str_text: str) -> str:
+        if self.bool_enabled and self.str_direction in ("input_only", "input_output"):
+            return str_text.replace("Olivia", "<PERSON>")
+        return str_text
+
+    def process_output(self, str_text: str) -> str:
+        return str_text
+
+
+class _RecordingStreamingStub(_StreamingStubCompletions):
+    """Streaming stub that records the prompt its engine hook received."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.list_prompts: list[str] = []
+
+    def _send_prompt_streaming_provider(self, prompt, *, other_params=None):
+        self.list_prompts.append(prompt)
+        yield "chunk-1"
+        yield "chunk-2"
+
+
 class TestStreamingCapabilityFlags:
     """supports_streaming values across capability descriptors."""
 
@@ -136,11 +166,36 @@ class TestBaseStreamingGates:
         with pytest.raises(ValueError, match="cannot be empty"):
             client.send_prompt_streaming("   ")
 
-    def test_pii_enabled_raises_configuration_error(self) -> None:
-        client = _StreamingStubCompletions()
-        client.pii_middleware.bool_enabled = True
-        with pytest.raises(AiProviderConfigurationError, match="PII redaction"):
-            client.send_prompt_streaming("hello")
+    @pytest.mark.parametrize("direction", ["output_only", "input_output"])
+    def test_output_redaction_raises_configuration_error(self, direction: str) -> None:
+        client = _RecordingStreamingStub()
+        client.pii_middleware = _FakePiiMiddleware(direction)
+        with pytest.raises(AiProviderConfigurationError, match="covers output"):
+            client.send_prompt_streaming("hello Olivia")
+        assert client.list_prompts == []
+
+    def test_input_redaction_streams_the_redacted_prompt(self) -> None:
+        client = _RecordingStreamingStub()
+        client.pii_middleware = _FakePiiMiddleware("input_only")
+        chunks = list(client.send_prompt_streaming("hello Olivia"))
+        assert chunks == ["chunk-1", "chunk-2"]
+        assert client.list_prompts == ["hello <PERSON>"]
+
+    def test_async_input_redaction_streams_the_redacted_prompt(self) -> None:
+        client = _RecordingStreamingStub()
+        client.pii_middleware = _FakePiiMiddleware("input_only")
+
+        async def _collect() -> list[str]:
+            return [chunk async for chunk in client.asend_prompt_streaming("hi Olivia")]
+
+        assert asyncio.run(_collect()) == ["chunk-1", "chunk-2"]
+        assert client.list_prompts == ["hi <PERSON>"]
+
+    def test_redaction_off_sends_the_prompt_unchanged(self) -> None:
+        client = _RecordingStreamingStub()
+        client.pii_middleware = _FakePiiMiddleware("input_only", bool_enabled=False)
+        list(client.send_prompt_streaming("hello Olivia"))
+        assert client.list_prompts == ["hello Olivia"]
 
     def test_streaming_stub_yields_chunks(self) -> None:
         client = _StreamingStubCompletions()

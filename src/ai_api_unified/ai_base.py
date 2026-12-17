@@ -5482,9 +5482,10 @@ class AIBaseCompletions(AIBase):
         Raises:
             AiProviderCapabilityUnsupportedError: When the configured model does
                 not support streaming completions.
-            AiProviderConfigurationError: When PII redaction middleware is
-                enabled; chunk-boundary redaction cannot be guaranteed for
-                streamed output.
+            AiProviderConfigurationError: When PII redaction covers output;
+                chunk-boundary redaction cannot be guaranteed for streamed
+                output. Input redaction alone streams, with the prompt
+                redacted first.
         """
         if not prompt or not prompt.strip():
             raise ValueError("Prompt cannot be empty or None")
@@ -5494,24 +5495,25 @@ class AIBaseCompletions(AIBase):
                 "streaming completions. Use send_prompt, or configure a model whose "
                 "capabilities include streaming."
             )
-        if self.pii_middleware.bool_enabled:
-            raise AiProviderConfigurationError(
-                "Streaming completions are unavailable while PII redaction "
-                "middleware is enabled: redaction cannot be guaranteed across "
-                "stream chunk boundaries. Use send_prompt, or disable the PII "
-                "redaction middleware profile."
-            )
+        self._refuse_stream_under_output_redaction(
+            str_what="Streaming completions", str_instead="send_prompt"
+        )
         tuple_builtin_tools: tuple[AIBuiltinTool, ...] = _prompt_builtin_tools(
             other_params
         )
         if tuple_builtin_tools:
             # Early return with the text pieces of a one-turn conversation,
-            # which is where every engine handles built-in tools.
+            # which is where every engine handles built-in tools. That path
+            # redacts the prompt itself.
             return self._send_prompt_streaming_with_builtin_tools(
                 prompt, tuple_builtin_tools, other_params=other_params
             )
+        # No engine's streaming hook redacts, so input redaction runs here.
+        str_prompt: str = self.pii_middleware.process_input(prompt)
         # Normal return with the provider-implemented streaming iterator.
-        return self._send_prompt_streaming_provider(prompt, other_params=other_params)
+        return self._send_prompt_streaming_provider(
+            str_prompt, other_params=other_params
+        )
 
     def asend_prompt_streaming(
         self,
@@ -6970,21 +6972,29 @@ class AIBaseCompletions(AIBase):
             DIRECTION_INPUT_OUTPUT,
         )
 
-    def _refuse_stream_under_output_redaction(self) -> None:
+    def _refuse_stream_under_output_redaction(
+        self,
+        str_what: str = "Streamed conversations",
+        str_instead: str = "send_conversation",
+    ) -> None:
         """
-        Refuses a streamed conversation when the PII middleware redacts
-        output, since redaction cannot be guaranteed across chunk
-        boundaries. Input redaction alone streams.
+        Refuses a stream when the PII middleware redacts output, since
+        redaction cannot be guaranteed across chunk boundaries. Input
+        redaction alone streams.
+
+        Args:
+            str_what: The streamed call, for the message.
+            str_instead: The non-streaming call to use instead.
 
         Raises:
             AiProviderConfigurationError: Output redaction is on.
         """
         if self._output_redaction_on():
             raise AiProviderConfigurationError(
-                "Streamed conversations are unavailable while PII redaction "
-                "covers output: redaction cannot be guaranteed across stream "
-                "chunk boundaries. Use send_conversation, or set the PII "
-                "redaction direction to input_only."
+                f"{str_what} are unavailable while PII redaction covers "
+                "output: redaction cannot be guaranteed across stream chunk "
+                f"boundaries. Use {str_instead}, or set the PII redaction "
+                "direction to input_only."
             )
         # Normal return: the stream may open.
         return None

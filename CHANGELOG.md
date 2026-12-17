@@ -13,6 +13,11 @@ version lives in `pyproject.toml` (see the README release section).
 
 ### Changed
 
+- `send_prompt_streaming` and `asend_prompt_streaming` now stream under
+  `input_only` PII redaction, with the prompt redacted before the stream
+  opens, the same as streamed conversations since 4.19.0. They used to raise
+  `AiProviderConfigurationError` whenever redaction was on. They still raise
+  when redaction covers output.
 - The `similarity_score` extra allows `numpy>=2.2.6,<3` instead of exactly
   2.2.6, which has no 3.14 wheel.
 - On Python 3.14 only, four dependencies start at a release with 3.14

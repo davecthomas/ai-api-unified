@@ -408,9 +408,10 @@ if client.capabilities.supports_streaming:
         print(chunk, end="", flush=True)
 ```
 
-Streaming is unavailable while the PII redaction middleware is enabled
-(`AiProviderConfigurationError`): redaction cannot be guaranteed across chunk
-boundaries, so use `send_prompt` in PII-redacting deployments.
+With PII redaction set to `input_only`, the library redacts the prompt
+before the stream opens. When redaction covers output, streaming raises
+`AiProviderConfigurationError`, because the library cannot redact safely
+across chunk boundaries; use `send_prompt` there.
 
 ### Token Counting
 
