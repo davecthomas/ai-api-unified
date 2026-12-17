@@ -159,8 +159,10 @@ Every extra installs on Python 3.14 from prebuilt wheels, and CI runs the
 mocked suite on 3.11 through 3.14. Dependency risks on 3.14:
 
 - **Older pins.** On 3.14 the library needs numpy 2.3.2, Pillow 11.3.0,
-  PyYAML 6.0.3, and spaCy 3.8.10 or later, the first releases with 3.14
-  wheels. A project that pins one of them lower cannot install on 3.14.
+  PyYAML 6.0.3, and spaCy 3.8.16 or later, so every install uses 3.14
+  wheels. spaCy 3.8.14, 3.8.15, and 3.8.20 shipped none, and the library
+  excludes 3.8.20. A project that pins one of them lower cannot install on
+  3.14.
 - **Audio (`voice`, `azure_tts`, `elevenlabs`).** pydub, which decodes
   audio, has had no release since 0.25.1 in March 2021, and it needs the
   `audioop` module that Python 3.13 removed. These extras install `audioop-lts` in its place. If pydub stops

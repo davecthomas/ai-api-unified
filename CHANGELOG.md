@@ -15,10 +15,10 @@ version lives in `pyproject.toml` (see the README release section).
 
 - The `similarity_score` extra allows `numpy>=2.2.6,<3` instead of exactly
   2.2.6, which has no 3.14 wheel.
-- On Python 3.14 only, four dependencies start at their first release with
-  3.14 wheels, so nothing compiles from source: numpy 2.3.2, Pillow 11.3.0,
-  PyYAML 6.0.3, and spaCy 3.8.10. Python 3.11 to 3.13 keep their old
-  minimums.
+- On Python 3.14 only, four dependencies start at a release with 3.14
+  wheels, so nothing compiles from source: numpy 2.3.2, Pillow 11.3.0,
+  PyYAML 6.0.3, and spaCy 3.8.16, excluding spaCy 3.8.20, which shipped no
+  3.14 wheels. Python 3.11 to 3.13 keep their old minimums.
 
 ## 4.19.0
 
