@@ -822,23 +822,32 @@ class AiFallbackCompletions(AIBaseCompletions):
         # Normal return from the engine token, or None for an unknown one.
         return DICT_ENGINE_FAMILY_BY_TOKEN.get(self._candidates[int_index].engine)
 
-    def _route_for_history(self, messages: list[dict[str, Any]]) -> int | None:
+    def _route_for_history(
+        self, messages: list[dict[str, Any]], *, bool_include_pins: bool = False
+    ) -> int | None:
         """
         Picks the candidate a conversation history can replay on.
 
         Args:
             messages: Caller-managed message history.
+            bool_include_pins: Also match pinned models built by earlier
+                calls, after the configured chain. For shaping tool results
+                only: a call starts on a pin through the pin itself, never
+                through history routing.
 
         Returns:
             None when the history is provider-neutral (any candidate will
             do), otherwise the first built candidate of the family that
             shaped it; a failure there may move to the family's later
-            candidates. Only a built candidate can have produced history. A
-            history that is not neutral but matches no known family (a key
-            a provider's SDK added that this module does not list) pins to
-            the candidate that served the most recent call, since that is
-            the engine most likely to have produced it; guessing the primary
-            would replay a foreign shape there.
+            candidates. When no built candidate is of that family, the
+            first configured one that is gets built: a fresh client, such
+            as one on another server, may be handed history that an
+            earlier client's fallback wrote. A history that is not neutral
+            but matches no known family (a key a provider's SDK added that
+            this module does not list) pins to the candidate that served the
+            most recent call, since that is the engine most likely to have
+            produced it; guessing the primary would replay a foreign shape
+            there.
         """
         if self._history_is_engine_neutral(messages):
             # Early return: neutral history.
@@ -849,12 +858,28 @@ class AiFallbackCompletions(AIBaseCompletions):
             # last call was served.
             return self._last_route_index
         # Loop over built candidates for one of the shaping family.
-        for int_index, client in self._built_clients():
+        for int_index, client in self._built_clients(
+            bool_include_pins=bool_include_pins
+        ):
             if engine_family_of(client) == str_family:
                 # Early return with the matching candidate.
                 return int_index
-        # Normal return: no built candidate matches; the primary will report
-        # the shape mismatch as its own error.
+        # Loop over the configured candidates not built yet, building one of
+        # the shaping family (or of a family only its client can name).
+        for int_index in range(self._int_configured):
+            if int_index in self._clients or self._candidate_family(int_index) not in (
+                str_family,
+                None,
+            ):
+                continue
+            client_built: AIBaseCompletions | None = self._client_at(int_index)
+            if client_built is not None and (
+                engine_family_of(client_built) == str_family
+            ):
+                # Early return with the newly built candidate of the family.
+                return int_index
+        # Normal return: no candidate is of the family; the primary will
+        # report the shape mismatch as its own error.
         return 0
 
     def _strip_reserved_options(
@@ -2147,11 +2172,14 @@ class AiFallbackCompletions(AIBaseCompletions):
             messages: Caller-managed message history.
 
         Returns:
-            The candidate of the shaping family; for neutral history, the
-            candidate that served the most recent call, since that is the
-            one whose turn the caller is about to append.
+            The candidate of the shaping family, a pinned model included;
+            for neutral history, the candidate that served the most recent
+            call, since that is the one whose turn the caller is about to
+            append.
         """
-        int_route: int | None = self._route_for_history(messages)
+        int_route: int | None = self._route_for_history(
+            messages, bool_include_pins=True
+        )
         if int_route is None:
             # Early return: the turn just served shapes what comes next.
             return self.last_route_client
