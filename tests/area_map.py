@@ -144,6 +144,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_anthropic_completions.py": ("completions", "engine_anthropic"),
     "test_completions_conversation_api.py": ("completions", "engine_anthropic"),
     "test_conversation_redaction.py": ("completions", "middleware", "engine_anthropic"),
+    "test_prompt_system_prompt_redaction.py": ("completions", "middleware"),
     "test_conversation_streaming.py": ("completions", "engine_anthropic"),
     "test_conversation_streaming_engines.py": (
         "completions",

@@ -4,8 +4,8 @@ PII redaction for conversation history: the caller's messages, in any
 engine's shape.
 
 A conversation sends the whole history on every turn. Each message the
-caller supplies is redacted before it reaches a provider: user messages,
-tool results in each engine's shape (Claude tool_result blocks, OpenAI
+caller supplies is redacted before it reaches a provider: user, system,
+and developer messages, tool results in each engine's shape (Claude tool_result blocks, OpenAI
 `tool` messages, every Responses `*_call_output` item plus
 `tool_search_output` and `mcp_approval_response`, Gemini functionResponse
 parts, Bedrock toolResult blocks), and the neutral text parts. The model's own earlier turns pass through unchanged: the model only
@@ -20,8 +20,13 @@ A tool result's own payload is redacted in full, its keys and fields like
 same text are numbered (`<PERSON>`, `<PERSON>#2`). Text files (neutral
 media parts, Claude text documents, OpenAI data-URL files, Bedrock text
 documents) are decoded, redacted with their names, and encoded again.
-Images, PDFs, audio, and screenshots pass through wherever they sit. Fields this module does not know are
-redacted, so a new shape fails toward redaction.
+A user, system, or developer message's `name` (the speaker) is redacted
+into the characters providers accept in it; a tool message's `name` stays.
+Images, PDFs, audio, and screenshots keep their bytes wherever they sit,
+and their titles, contexts, and file names are redacted; a Bedrock
+document's name is redacted into the characters Bedrock accepts. Fields
+this module does not know are redacted, so a new shape fails toward
+redaction.
 
 The caller's list is never changed: a redacted copy is returned.
 """
@@ -30,6 +35,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 from collections.abc import Callable
 from typing import Any, Final
 
@@ -41,7 +47,31 @@ from ai_api_unified.middleware.guardrails import (
 )
 
 # Roles whose messages the caller supplies.
-FROZENSET_CALLER_ROLES: Final[frozenset[str]] = frozenset({"user", "tool", "function"})
+FROZENSET_CALLER_ROLES: Final[frozenset[str]] = frozenset(
+    {"user", "tool", "function", "system", "developer"}
+)
+
+# Roles whose `name` names a speaker, a person maybe; a tool or function
+# message's `name` names the tool and stays.
+FROZENSET_SPEAKER_ROLES: Final[frozenset[str]] = frozenset(
+    {"user", "system", "developer"}
+)
+
+# Characters OpenAI accepts in a speaker's name; a redacted name keeps only
+# these, so "[REDACTED:NAME]" becomes "REDACTED_NAME".
+RE_SPEAKER_NAME_DISALLOWED: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9_-]+")
+
+# Characters Bedrock accepts in a document name (letters, digits, single
+# spaces, hyphens, parentheses, square brackets); a redacted name keeps only
+# these, so "[REDACTED:NAME] resume" becomes "[REDACTED NAME] resume".
+RE_BEDROCK_NAME_DISALLOWED: Final[re.Pattern[str]] = re.compile(
+    r"[^A-Za-z0-9\s\-()\[\]]+"
+)
+BEDROCK_DOCUMENT_NAME_FALLBACK: Final[str] = "document"
+
+# The text a media part carries beside its bytes: a title, a context note,
+# a file name.
+TUPLE_MEDIA_TEXT_FIELDS: Final[tuple[str, ...]] = ("title", "context", "filename")
 
 # Responses API input items, with no role, that carry the caller's data,
 # besides every `*_call_output` item (function, custom tool, shell, patch,
@@ -135,8 +165,8 @@ FROZENSET_PAYLOAD_KEYS: Final[frozenset[str]] = frozenset(
 
 def is_caller_message(message: Any) -> bool:
     """
-    True when the caller supplied this message: a user or tool message, or
-    a Responses API tool-output item.
+    True when the caller supplied this message: a user, system, developer,
+    or tool message, or a Responses API tool-output item.
 
     Args:
         message: One history entry.
@@ -219,6 +249,34 @@ def _redacted_names(
     return dict_out
 
 
+def _redacted_speaker_name(str_name: str, redact: Callable[[str], str]) -> str | None:
+    """
+    A speaker's name, redacted into the characters providers accept, or None
+    when nothing is left of it (the caller then drops the field).
+    """
+    str_redacted: str = redact(str_name)
+    if str_redacted == str_name:
+        # Early return: no PII found.
+        return str_name
+    str_safe: str = RE_SPEAKER_NAME_DISALLOWED.sub("_", str_redacted).strip("_")
+    # Normal return with the safe name, or None.
+    return str_safe or None
+
+
+def _redacted_bedrock_name(str_name: str, redact: Callable[[str], str]) -> str:
+    """A Bedrock document name, redacted into the characters Bedrock accepts."""
+    str_redacted: str = redact(str_name)
+    if str_redacted == str_name:
+        # Early return: no PII found.
+        return str_name
+    str_safe: str = RE_BEDROCK_NAME_DISALLOWED.sub(
+        " ", str_redacted.replace("<", "[").replace(">", "]").replace("_", " ")
+    )
+    str_safe = " ".join(str_safe.split())
+    # Normal return with the safe name, never empty.
+    return str_safe or BEDROCK_DOCUMENT_NAME_FALLBACK
+
+
 def _redacted_text_file(
     value: dict[str, Any], redact: Callable[[str], str]
 ) -> dict[str, Any] | None:
@@ -271,15 +329,18 @@ def _redacted_keyed_file(
         # Early return: not a file object.
         return None
     if str_key == "file" and isinstance(item.get("file_data"), str):
-        str_url: str | None = _redacted_data_url(item["file_data"], redact)
-        if str_url is None:
-            # Early return: an image or PDF file.
-            return None
         dict_out: dict[str, Any] = _redacted_names(item, redact, "filename")
-        dict_out["file_data"] = str_url
-        # Early return with the redacted Chat Completions text file.
+        str_url: str | None = _redacted_data_url(item["file_data"], redact)
+        if str_url is not None:
+            dict_out["file_data"] = str_url
+        # Early return with the Chat Completions file: its name redacted, and
+        # its text too when it is a text file.
         return dict_out
     source: Any = item.get("source")
+    if str_key == "document" and isinstance(item.get("name"), str):
+        # A Bedrock document of any format: its name is redacted into the
+        # characters Bedrock accepts, then a text document's bytes below.
+        item = {**item, "name": _redacted_bedrock_name(item["name"], redact)}
     if (
         str_key == "document"
         and str(item.get("format") or "").lower() in FROZENSET_BEDROCK_TEXT_FORMATS
@@ -295,10 +356,13 @@ def _redacted_keyed_file(
             dict_source["bytes"] = redact(str_text).encode("utf-8")
         if isinstance(source.get("text"), str):
             dict_source["text"] = redact(source["text"])
-        # Early return with the redacted Bedrock text document. Its name
-        # stays: Bedrock allows few characters in it.
+        # Early return with the redacted Bedrock text document.
         return {**item, "source": dict_source}
-    # Normal return: not a text file.
+    if str_key == "document" and isinstance(item.get("name"), str):
+        # Early return with a Bedrock PDF or other binary document, its name
+        # redacted and its bytes as given.
+        return item
+    # Normal return: not a file this module reads.
     return None
 
 
@@ -329,8 +393,9 @@ def _redacted(value: Any, redact: Callable[[str], str], bool_payload: bool) -> A
         # Early return: a text file, its text and name redacted.
         return dict_text_file
     if value.get("type") in FROZENSET_MEDIA_PART_TYPES:
-        # Early return: an image, file, or screenshot redaction cannot read.
-        return value
+        # Early return: an image, file, or screenshot, its bytes as given and
+        # its title, context, and file name redacted.
+        return _redacted_names(value, redact, *TUPLE_MEDIA_TEXT_FIELDS)
     dict_out: dict[str, Any] = {}
     for str_key, item in value.items():
         if bool_payload:
@@ -372,6 +437,26 @@ def redact_caller_messages(
     """
     # Normal return with caller messages redacted and model turns as given.
     return [
-        _redacted(message, redact, False) if is_caller_message(message) else message
+        (
+            _redacted_caller_message(message, redact)
+            if is_caller_message(message)
+            else message
+        )
         for message in messages
     ]
+
+
+def _redacted_caller_message(
+    message: dict[str, Any], redact: Callable[[str], str]
+) -> dict[str, Any]:
+    """One caller message redacted, its speaker's name included."""
+    dict_out: dict[str, Any] = _redacted(message, redact, False)
+    str_name: Any = message.get("name")
+    if message.get("role") in FROZENSET_SPEAKER_ROLES and isinstance(str_name, str):
+        str_safe: str | None = _redacted_speaker_name(str_name, redact)
+        if str_safe is None:
+            dict_out.pop("name", None)
+        else:
+            dict_out["name"] = str_safe
+    # Normal return with the redacted message.
+    return dict_out

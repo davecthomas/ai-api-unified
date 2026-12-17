@@ -408,9 +408,10 @@ if client.capabilities.supports_streaming:
         print(chunk, end="", flush=True)
 ```
 
-Streaming is unavailable while the PII redaction middleware is enabled
-(`AiProviderConfigurationError`): redaction cannot be guaranteed across chunk
-boundaries, so use `send_prompt` in PII-redacting deployments.
+With PII redaction set to `input_only`, the library redacts the prompt
+before the stream opens. When redaction covers output, streaming raises
+`AiProviderConfigurationError`, because the library cannot redact safely
+across chunk boundaries; use `send_prompt` there.
 
 ### Token Counting
 
@@ -4570,10 +4571,11 @@ Notes:
 
 - **Input** (`input_only` or `input_output`): the library redacts the
   system prompt and every message you supply before the call. That covers
-  user text, text files and their names, and tool results in each engine's
-  format. The model's own earlier turns go back unchanged: the model only
-  saw redacted text, and its provider checks the signatures on them. Images,
-  PDFs, and audio pass through unredacted.
+  user, system, and developer messages, a speaker's `name`, text files and
+  their names, and tool results in each engine's format. The model's own
+  earlier turns go back unchanged: the model only saw redacted text, and its
+  provider checks the signatures on them. Images, PDFs, and audio keep their
+  bytes, and the library redacts their titles and file names.
 - **Output** (`output_only` or `input_output`): the library redacts the
   turn's `text` and `thinking_text`. It leaves `raw_content` and
   `tool_calls` as the model wrote them, because `raw_content` goes back to
@@ -4584,6 +4586,15 @@ Notes:
   the library cannot redact text split across chunks.
 
 The library sends a redacted copy and leaves your history list unchanged.
+
+#### Prompts (from 4.20.0)
+
+Under input redaction, `send_prompt`, `asend_prompt`, `strict_schema_prompt`,
+`astrict_schema_prompt`, and `send_prompt_streaming` redact the system prompt
+as well as the prompt: both the `system_prompt` argument and
+`other_params.system_prompt`. Your parameters object stays unchanged.
+`send_prompt_streaming` runs under `input_only` and raises
+`AiProviderConfigurationError` when redaction covers output.
 
 See [`docs/pii_redaction_design.md`](docs/pii_redaction_design.md) for the fuller contract and deployment tradeoffs.
 
