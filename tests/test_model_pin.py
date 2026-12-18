@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 import asyncio
 import threading
+import time
 from unittest.mock import Mock, patch
 
 import pytest
@@ -350,3 +351,66 @@ class TestPinBuildOffLoop:
         with patch("asyncio.to_thread") as to_thread:
             assert asyncio.run(chain._apinned_start(0)) == (0, None)
         to_thread.assert_not_called()
+
+
+class TestCandidateBuildLock:
+    """A candidate is built once when a worker and the loop reach it together."""
+
+    def test_concurrent_builds_of_one_candidate_build_once(self) -> None:
+        a, b = _FakeEngine("a"), _FakeEngine("b")
+        chain = _chain([a, b])
+        builder_inner = chain._client_builder.side_effect
+
+        def _slow(candidate: AIFallbackCandidate) -> _FakeEngine:
+            # Holds the build open long enough for the other calls to arrive.
+            time.sleep(0.05)
+            return builder_inner(candidate)
+
+        chain._client_builder.side_effect = _slow
+        barrier = threading.Barrier(4)
+        list_clients: list[Any] = []
+
+        def _reach() -> None:
+            barrier.wait()
+            list_clients.append(chain._client_at(1))
+
+        list_threads = [threading.Thread(target=_reach) for _ in range(4)]
+        for each in list_threads:
+            each.start()
+        for each in list_threads:
+            each.join()
+        assert chain._client_builder.call_count == 1
+        assert list_clients == [b, b, b, b]
+
+    def test_a_pinned_start_and_a_chain_walk_share_one_build(self) -> None:
+        # The pin resolves on a worker while another call walks the chain.
+        a, b = _FakeEngine("a"), _FakeEngine("b")
+        chain = _chain([a, b])
+        builder_inner = chain._client_builder.side_effect
+
+        def _slow(candidate: AIFallbackCandidate) -> _FakeEngine:
+            time.sleep(0.05)
+            return builder_inner(candidate)
+
+        chain._client_builder.side_effect = _slow
+        pin = resolve_model_pin("claude:b", chain._known_pin_candidates())
+        barrier = threading.Barrier(2)
+
+        def _pinned() -> None:
+            barrier.wait()
+            chain._pin_index(pin)
+
+        def _walk() -> None:
+            barrier.wait()
+            chain._client_at(1)
+
+        list_threads = [
+            threading.Thread(target=_pinned),
+            threading.Thread(target=_walk),
+        ]
+        for each in list_threads:
+            each.start()
+        for each in list_threads:
+            each.join()
+        assert chain._client_builder.call_count == 1
+        assert chain._client_at(1) is b
