@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -1228,3 +1230,61 @@ class TestClassifierCost:
         with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
             self._build(self._pricing("openai", "gpt-6-luna") if cheap else None)
         assert "classifier_costly" not in _events(caplog)
+
+
+# ── Tier builds off the event loop ──────────────────────────────────────────
+
+
+class TestTierBuildOffLoop:
+    def test_async_call_builds_its_tier_on_a_worker_thread(self):
+        engines = _engines("e", "h")
+        router = _router(engines, classifier=_FakeClassifier("hard"))
+        list_threads: list[int] = []
+        builder_inner = router.builder.side_effect
+
+        def _recording(candidate: Any) -> _FakeEngine:
+            list_threads.append(threading.get_ident())
+            return builder_inner(candidate)
+
+        router.builder.side_effect = _recording
+
+        async def _scenario() -> tuple[str, int]:
+            str_out = await router.asend_prompt("Prove it")
+            return str_out, threading.get_ident()
+
+        str_out, int_loop_thread = asyncio.run(_scenario())
+        assert str_out == "h:ok"
+        assert list_threads and int_loop_thread not in list_threads
+
+    def test_a_built_tier_takes_no_thread(self):
+        engines = _engines("e", "h")
+        router = _router(engines, classifier=_FakeClassifier("hard"))
+        router._client_at(1)
+        with patch("asyncio.to_thread") as to_thread:
+            assert asyncio.run(router._aclient_at(1)) is router._tier_clients[1]
+            assert asyncio.run(router._aclient_at(None)) is router._default_client
+        to_thread.assert_not_called()
+
+    def test_calls_that_reach_an_unbuilt_tier_at_once_build_it_once(self):
+        engines = _engines("e", "h")
+        router = _router(engines)
+        builder_inner = router.builder.side_effect
+
+        def _slow(candidate: Any) -> _FakeEngine:
+            # Holds the build open long enough for the other calls to arrive.
+            time.sleep(0.05)
+            return builder_inner(candidate)
+
+        router.builder.side_effect = _slow
+        barrier = threading.Barrier(4)
+
+        def _reach() -> Any:
+            barrier.wait()
+            return router._tier_client(1)
+
+        list_threads = [threading.Thread(target=_reach) for _ in range(4)]
+        for each in list_threads:
+            each.start()
+        for each in list_threads:
+            each.join()
+        assert router.builder.call_count == 1

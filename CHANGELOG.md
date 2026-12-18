@@ -4,6 +4,26 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.20.1
+
+### Fixed
+
+- `UnifiedLlm` no longer blocks the event loop. It built its client on the
+  loop on the first call, about 1.6 seconds in a fresh process and 0.4
+  seconds for each new instance after that, during which every other
+  request on that loop waited. The build now runs on a worker thread.
+  Measured live, the longest freeze dropped from 1.6 s to 23 ms on a first
+  turn and from about 0.4 s to 16 ms on later ones.
+- An async call pinned to a model the fallback chain has not built yet
+  builds it on a worker thread, through a router or a single chain alike.
+- The async call path no longer looks up the provider organization on the
+  event loop. The lookup can be a network call (OpenAI's account API), made
+  once per client; it now runs on a worker thread, under a per-client lock so
+  calls that start together make one lookup.
+- The router's async calls no longer build a tier's client on the event
+  loop: the first call routed to a tier builds it on a worker thread. Two
+  calls that reach an unbuilt tier at once build it once.
+
 ## 4.20.0
 
 ### Added

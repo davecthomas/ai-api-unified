@@ -34,7 +34,9 @@ holds the pinned model, else on the default chain, with route method
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 import time
 import uuid
 from contextvars import ContextVar
@@ -271,6 +273,9 @@ class AiRouterCompletions(AIBaseCompletions):
         self._fallback_on: frozenset[AiFallbackReason] = frozenset(fallback_on)
         self._cooldown: AIFallbackCooldownPolicy | None = cooldown
         self._tier_clients: dict[int, AiFallbackCompletions | None] = {}
+        # Held while a tier's chain is built, so two calls that reach an
+        # unbuilt tier at once (one on a worker thread) build it once.
+        self._lock_tiers: threading.Lock = threading.Lock()
         self._last_tier_index: int | None = None
         self._last_route_client: AIBaseCompletions = default_client
         self._last_decision: AIClassificationResult | None = None
@@ -638,6 +643,15 @@ class AiRouterCompletions(AIBaseCompletions):
         if int_index in self._tier_clients:
             # Early return with the cached chain or its tombstone.
             return self._tier_clients[int_index]
+        with self._lock_tiers:
+            # Normal return with the chain this thread or another built.
+            return self._build_tier_client(int_index)
+
+    def _build_tier_client(self, int_index: int) -> AiFallbackCompletions | None:
+        """_tier_client's build, run with _lock_tiers held."""
+        if int_index in self._tier_clients:
+            # Early return: another call built it while this one waited.
+            return self._tier_clients[int_index]
         tier: AIRouterTier = self._config.tiers[int_index]
         try:
             primary: AIBaseCompletions = self._client_builder(tier.candidates[0])
@@ -684,6 +698,18 @@ class AiRouterCompletions(AIBaseCompletions):
             return self._default_client
         # Normal return with the tier's chain, or None if unbuildable.
         return self._tier_client(int_index)
+
+    async def _aclient_at(self, int_index: int | None) -> AIBaseCompletions | None:
+        """
+        Async twin of _client_at: a tier not built yet is built on a worker
+        thread, since a build can load a provider SDK and create its client,
+        and the event loop must keep running other calls meanwhile.
+        """
+        if int_index is None or int_index in self._tier_clients:
+            # Early return with the default chain or the tier's cached one.
+            return self._client_at(int_index)
+        # Normal return with the tier's chain, built off the event loop.
+        return await asyncio.to_thread(self._client_at, int_index)
 
     def _tier_label(self, int_index: int | None) -> str:
         # Normal return with the tier name or the default label.
@@ -1387,7 +1413,7 @@ class AiRouterCompletions(AIBaseCompletions):
         str_family: str | None = history_family_of(messages or [])
         int_current: int | None = int_index
         while True:
-            client: AIBaseCompletions | None = self._client_at(int_current)
+            client: AIBaseCompletions | None = await self._aclient_at(int_current)
             if str_method == ROUTE_METHOD_MODEL_PIN:
                 client = self._pin_client(client, int_current)
             if client is None:

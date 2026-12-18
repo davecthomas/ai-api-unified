@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
 from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from ai_api_unified import (
+    AIProviderOrgInfoBase,
     AIRequestCostReport,
     AiFallbackReason as R,
     AiProviderRequestError,
@@ -600,3 +603,58 @@ class TestEmission:
         ):
             assert engine.send_prompt("hi") == "e:ok"
         assert engine.last_request_cost is not None
+
+
+class _OrgEngine(_PricedEngine):
+    """A priced engine that records the thread its organization lookup ran on."""
+
+    def __init__(self) -> None:
+        super().__init__("o")
+        self.list_org_threads: list[int] = []
+
+    def _get_org_info_provider(self) -> AIProviderOrgInfoBase:
+        self.list_org_threads.append(threading.get_ident())
+        return AIProviderOrgInfoBase(org_id="org-1")
+
+
+class TestOrgLookupOffLoop:
+    """The async path looks up the provider organization on a worker thread."""
+
+    @staticmethod
+    async def _call(engine: _OrgEngine, int_calls: int = 1) -> int:
+        for _ in range(int_calls):
+            await engine.asend_prompt("hi")
+        return threading.get_ident()
+
+    def test_lookup_runs_on_a_worker_thread_once(self) -> None:
+        engine = _OrgEngine()
+        with request_cost_scope("unit"):
+            int_loop_thread = asyncio.run(self._call(engine, int_calls=2))
+        assert len(engine.list_org_threads) == 1
+        assert engine.list_org_threads[0] != int_loop_thread
+
+    def test_a_failed_lookup_is_not_retried(self) -> None:
+        engine = _OrgEngine()
+        engine._get_org_info_provider = Mock(side_effect=RuntimeError("down"))
+        with request_cost_scope("unit"):
+            asyncio.run(self._call(engine, int_calls=2))
+        assert engine._get_org_info_provider.call_count == 1
+
+
+class _SlowOrgEngine(_OrgEngine):
+    """An org lookup slow enough for concurrent first calls to overlap."""
+
+    def _get_org_info_provider(self) -> AIProviderOrgInfoBase:
+        time.sleep(0.05)
+        return super()._get_org_info_provider()
+
+
+def test_concurrent_first_calls_make_one_org_lookup() -> None:
+    engine = _SlowOrgEngine()
+
+    async def _scenario() -> None:
+        await asyncio.gather(*(engine.asend_prompt("hi") for _ in range(4)))
+
+    with request_cost_scope("unit"):
+        asyncio.run(_scenario())
+    assert len(engine.list_org_threads) == 1

@@ -24,10 +24,17 @@ Usage:
 `AIFactory.get_ai_completions_client()`. Pass `client=` to share a client
 across agents, or `factory_options=` for per-agent settings, such as a
 `config=` models document for an agent with its own model list.
+
+The build runs on a worker thread on the first call, so the event loop
+keeps serving other requests while provider SDKs load. Each instance builds
+its own client: a router or fallback chain remembers the route it last
+took, which must not cross from one agent's conversations to another's.
 """
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import AsyncGenerator
 from typing import Any, Final
 
@@ -83,6 +90,9 @@ class UnifiedLlm(BaseLlm):
     max_response_tokens: int | None = None
 
     _built_client: AIBaseCompletions | None = PrivateAttr(default=None)
+    # Held on a worker thread while the client is built, so calls that start
+    # together build it once.
+    _lock_build: threading.Lock = PrivateAttr(default_factory=threading.Lock)
 
     @classmethod
     def supported_models(cls) -> list[str]:
@@ -117,6 +127,34 @@ class UnifiedLlm(BaseLlm):
             )
         # Normal return with the built client.
         return self._built_client
+
+    async def _acompletions_client(self) -> AIBaseCompletions:
+        """
+        Async twin of completions_client: a client not built yet is built on
+        a worker thread, since a first build loads provider SDKs and reads
+        the config, which takes about a second.
+
+        Returns:
+            The ai-api-unified completions client.
+        """
+        if self.client is not None:
+            # Early return with the client the caller supplied.
+            return self.client
+        if self._built_client is not None:
+            # Early return with the client this instance already built.
+            return self._built_client
+        # Normal return with the client, built off the event loop.
+        return await asyncio.to_thread(self._build_client)
+
+    def _build_client(self) -> AIBaseCompletions:
+        """Runs on a worker thread: builds this instance's client once."""
+        with self._lock_build:
+            if self._built_client is None:
+                self._built_client = AIFactory.get_ai_completions_client(
+                    **self.factory_options
+                )
+            # Normal return with the instance's client.
+            return self._built_client
 
     def _pinned_model(self) -> str | None:
         """The `engine:model` every call is pinned to, or None."""
@@ -196,9 +234,14 @@ class UnifiedLlm(BaseLlm):
                 failed; its fallback_reason says why.
         """
         self._maybe_append_user_content(llm_request)
-        client: AIBaseCompletions = self.completions_client()
-        client_shape: AIBaseCompletions = self._shape_client(
-            client, self._pinned_model()
+        client: AIBaseCompletions = await self._acompletions_client()
+        str_pin: str | None = self._pinned_model()
+        # A pin's first call builds the pinned model, so shaping runs on a
+        # worker thread too; an unpinned call shapes nothing.
+        client_shape: AIBaseCompletions = (
+            client
+            if str_pin is None
+            else await asyncio.to_thread(self._shape_client, client, str_pin)
         )
         call: AdkCallInput = call_input(
             client_shape, llm_request.contents, llm_request.config
