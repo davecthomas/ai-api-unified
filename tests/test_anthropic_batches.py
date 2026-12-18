@@ -23,7 +23,10 @@ from ai_api_unified.ai_base import (
     AIBatchRequestItem,
     AIBatchStatus,
 )
-from ai_api_unified.ai_provider_exceptions import AiProviderCapabilityUnsupportedError
+from ai_api_unified.ai_provider_exceptions import (
+    AiProviderCapabilityUnsupportedError,
+    AiProviderRequestError,
+)
 from ai_api_unified.completions.ai_anthropic_completions import AiAnthropicCompletions
 
 
@@ -347,3 +350,44 @@ class TestRunBatch:
                     timeout_seconds=0.0,
                     poll_interval_seconds=0.01,
                 )
+
+
+class TestBatchErrors:
+    """A provider failure raises the library's typed error, as other calls do."""
+
+    @staticmethod
+    def _rate_limited() -> Exception:
+        import anthropic
+        import httpx
+
+        response = httpx.Response(
+            429,
+            request=httpx.Request("POST", "https://api.anthropic.com/v1/batches"),
+        )
+        return anthropic.RateLimitError("rate limited", response=response, body=None)
+
+    @pytest.mark.parametrize(
+        ("str_sdk_method", "str_call"),
+        [
+            ("create", "submit"),
+            ("retrieve", "get"),
+            ("results", "results"),
+            ("cancel", "cancel"),
+        ],
+    )
+    def test_sdk_error_is_mapped(self, str_sdk_method: str, str_call: str) -> None:
+        client = _build_client()
+        getattr(client.client.messages.batches, str_sdk_method).side_effect = (
+            self._rate_limited()
+        )
+        calls = {
+            "submit": lambda: client.submit_batch(
+                [AIBatchRequestItem(custom_id="a", prompt="Hi.")]
+            ),
+            "get": lambda: client.get_batch("msgbatch_1"),
+            "results": lambda: client.get_batch_results("msgbatch_1"),
+            "cancel": lambda: client.cancel_batch("msgbatch_1"),
+        }
+        with pytest.raises(AiProviderRequestError) as info:
+            calls[str_call]()
+        assert info.value.status_code == 429

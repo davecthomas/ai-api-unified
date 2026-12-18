@@ -21,7 +21,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from typing import Any, ClassVar, Type
 
@@ -3133,7 +3133,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             list_batch_requests.append(
                 {"custom_id": item.custom_id, "params": dict_params}
             )
-        batch = self.client.messages.batches.create(requests=list_batch_requests)
+        batch = self._mapped_batch_call(
+            lambda: self.client.messages.batches.create(requests=list_batch_requests)
+        )
         # Normal return with the submitted job and each request's thinking.
         return self._normalize_batch_job(batch).model_copy(
             update={"thinking": dict_thinking}
@@ -3141,30 +3143,49 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
     def _get_batch_provider(self, batch_id: str) -> AIBatchJob:
         """Retrieve current status for an Anthropic message batch."""
-        batch = self.client.messages.batches.retrieve(
-            self._to_provider_batch_id(batch_id)
+        str_provider_id: str = self._to_provider_batch_id(batch_id)
+        batch = self._mapped_batch_call(
+            lambda: self.client.messages.batches.retrieve(str_provider_id)
         )
         # Normal return with the refreshed batch job.
         return self._normalize_batch_job(batch)
 
     def _cancel_batch_provider(self, batch_id: str) -> AIBatchJob:
         """Request cancellation of an Anthropic message batch."""
-        batch = self.client.messages.batches.cancel(
-            self._to_provider_batch_id(batch_id)
+        str_provider_id: str = self._to_provider_batch_id(batch_id)
+        batch = self._mapped_batch_call(
+            lambda: self.client.messages.batches.cancel(str_provider_id)
         )
         # Normal return with the batch job after requesting cancellation.
         return self._normalize_batch_job(batch)
 
     def _get_batch_results_provider(self, batch_id: str) -> list[AIBatchResultItem]:
         """Stream and normalize results for an ended Anthropic message batch."""
-        list_results: list[AIBatchResultItem] = []
-        # Loop through the streamed result entries, keyed by custom_id.
-        for result in self.client.messages.batches.results(
-            self._to_provider_batch_id(batch_id)
-        ):
-            list_results.append(self._normalize_batch_result_item(result))
-        # Normal return with the per-request batch results.
-        return list_results
+        str_provider_id: str = self._to_provider_batch_id(batch_id)
+        # Normal return with the per-request batch results, read in full
+        # inside the mapped call, since the stream can fail mid-read.
+        return self._mapped_batch_call(
+            lambda: [
+                self._normalize_batch_result_item(result)
+                for result in self.client.messages.batches.results(str_provider_id)
+            ]
+        )
+
+    def _mapped_batch_call(self, callable_call: Callable[[], Any]) -> Any:
+        """
+        Runs one Message Batches SDK call, so a status, timeout, or
+        connection failure raises AiProviderRequestError as every other
+        Claude call does.
+
+        Raises:
+            AiProviderRequestError: The SDK reported the failure.
+        """
+        try:
+            # Normal return with the SDK's result.
+            return callable_call()
+        except Exception as exception:
+            self._raise_request_error(exception)
+            raise
 
 
 class _StreamedBlock(SimpleNamespace):
