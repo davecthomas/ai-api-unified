@@ -956,6 +956,7 @@ class AiRouterCompletions(AIBaseCompletions):
         if not str_text.strip():
             # Early return: nothing to classify.
             return self._int_default_tier_index, ROUTE_METHOD_DEFAULT, None
+        str_text = self._redacted_input_text(str_text)
         last_decision: AIClassificationResult | None = None
         # Loop over the classifiers in order until one gives a tier.
         for int_attempt, attempt in enumerate(self._classifier_attempts):
@@ -1197,6 +1198,7 @@ class AiRouterCompletions(AIBaseCompletions):
         if not self._classifier_attempts or not str_text.strip():
             # Early return: the default route.
             return self._int_default_tier_index, ROUTE_METHOD_DEFAULT, None
+        str_text = self._redacted_input_text(str_text)
         last_decision: AIClassificationResult | None = None
         # Loop over the classifiers in order until one gives a tier.
         for int_attempt, attempt in enumerate(self._classifier_attempts):

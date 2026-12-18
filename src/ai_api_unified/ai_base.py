@@ -7067,6 +7067,27 @@ class AIBaseCompletions(AIBase):
         # Normal return with the configured direction.
         return str(getattr(middleware, "str_direction", DIRECTION_NONE))
 
+    def _redacted_input_text(self, str_text: str) -> str:
+        """
+        Caller text redacted when the PII middleware redacts input, such as
+        the text a router hands its classifier.
+
+        Args:
+            str_text: The caller's text.
+
+        Returns:
+            The redacted text, or `str_text` itself when input is not
+            redacted or there is no text.
+        """
+        if not str_text or self._redaction_direction() not in (
+            DIRECTION_INPUT_ONLY,
+            DIRECTION_INPUT_OUTPUT,
+        ):
+            # Early return: nothing to redact.
+            return str_text
+        # Normal return with the redacted text.
+        return self.pii_middleware.process_input(str_text)
+
     def _output_redaction_on(self) -> bool:
         """True when the PII middleware redacts model output."""
         # Normal return with the output-direction check.

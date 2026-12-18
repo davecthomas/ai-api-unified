@@ -1288,3 +1288,65 @@ class TestTierBuildOffLoop:
         for each in list_threads:
             each.join()
         assert router.builder.call_count == 1
+
+
+# ── Input redaction reaches the classifier ──────────────────────────────────
+
+_NAME: str = "Olivia Carter"
+
+
+class _InputPii:
+    """Masks _NAME on input when the direction covers input."""
+
+    def __init__(self, str_direction: str) -> None:
+        self.bool_enabled: bool = True
+        self.str_direction: str = str_direction
+
+    def process_input(self, str_text: str) -> str:
+        if self.str_direction in ("input_only", "input_output"):
+            return str_text.replace(_NAME, "<PERSON>")
+        return str_text
+
+    def process_output(self, str_text: str) -> str:
+        return str_text
+
+
+class TestClassifierRedaction:
+    def _router(self, str_direction: str) -> tuple[AiRouterCompletions, Any]:
+        engines = _engines("e", "h")
+        classifier = _FakeClassifier("hard")
+        router = _router(engines, classifier=classifier)
+        router.pii_middleware = _InputPii(str_direction)
+        return router, classifier
+
+    @pytest.mark.parametrize("str_direction", ["input_only", "input_output"])
+    def test_prompt_reaches_classifier_redacted(self, str_direction: str) -> None:
+        router, classifier = self._router(str_direction)
+        router.send_prompt(f"Help {_NAME} with her taxes.")
+        assert classifier.calls[0]["text"] == "Help <PERSON> with her taxes."
+
+    def test_async_prompt_reaches_classifier_redacted(self) -> None:
+        router, classifier = self._router("input_only")
+        asyncio.run(router.asend_prompt(f"Help {_NAME} with her taxes."))
+        assert classifier.calls[0]["text"] == "Help <PERSON> with her taxes."
+
+    def test_conversation_reaches_classifier_redacted(self) -> None:
+        router, classifier = self._router("input_only")
+        router.send_conversation(
+            "sys", [{"role": "user", "content": f"Help {_NAME} with her taxes."}]
+        )
+        assert _NAME not in repr(classifier.calls)
+        assert "<PERSON>" in repr(classifier.calls)
+
+    def test_output_only_leaves_classifier_text(self) -> None:
+        router, classifier = self._router("output_only")
+        router.send_prompt(f"Help {_NAME} with her taxes.")
+        assert classifier.calls[0]["text"] == f"Help {_NAME} with her taxes."
+
+    def test_route_decision_reaches_classifier_redacted(self) -> None:
+        router, classifier = self._router("input_only")
+        asyncio.run(router.aclassify_route(f"Help {_NAME} with her taxes."))
+        router.classify_route(f"Help {_NAME} with her taxes.")
+        assert [call["text"] for call in classifier.calls] == [
+            "Help <PERSON> with her taxes."
+        ] * 2

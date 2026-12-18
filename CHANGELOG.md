@@ -4,6 +4,23 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.20.4
+
+### Fixed
+
+- With input PII redaction on, the router's classifier now gets the
+  redacted text. Before, it got the caller's original prompt or last
+  message, so the classifier's provider saw personal data the answering
+  model never did. This covers `send_prompt`, `send_conversation`, their
+  async versions, and `classify_route`.
+- `submit_batch` on Claude redacts each request's system prompt under input
+  PII redaction, as it already did the prompt. Before, a system prompt
+  that named a person reached Anthropic as written.
+- Claude batch calls (`submit_batch`, `get_batch`, `get_batch_results`,
+  `cancel_batch`) raise `AiProviderRequestError` with the provider's status
+  when the Anthropic SDK reports a failure, as every other Claude call
+  does. Before, they raised the SDK's own errors.
+
 ## 4.20.3
 
 ### Fixed
