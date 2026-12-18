@@ -491,8 +491,10 @@ class AIBuiltinToolCall(BaseModel):
     def redacted(self, redact: Callable[[str], str]) -> "AIBuiltinToolCall":
         """
         This use with its input, output, and files redacted, for PII output
-        redaction. The provider already ran the tool, so its input goes
-        nowhere else; id, kind, and ok stay.
+        redaction. The input is redacted as a tool result is on input:
+        every string and key, with keys that redact alike numbered. The
+        provider already ran the tool, so its input goes nowhere else; id,
+        kind, and ok stay.
 
         Args:
             redact: The middleware's output redaction.
@@ -500,29 +502,18 @@ class AIBuiltinToolCall(BaseModel):
         Returns:
             The redacted copy.
         """
+        # Imported here: conversation_redaction loads the middleware
+        # package, which imports this module.
+        from ai_api_unified.conversation_redaction import redact_payload
+
         # Normal return with the redacted copy.
         return self.model_copy(
             update={
-                "input": _redacted_strings(self.input, redact),
+                "input": redact_payload(self.input, redact),
                 "output": redact(self.output) if self.output else self.output,
                 "files": [each.redacted(redact) for each in self.files],
             }
         )
-
-
-def _redacted_strings(value: Any, redact: Callable[[str], str]) -> Any:
-    """`value` with every string in it redacted; keys and other values stay."""
-    if isinstance(value, str):
-        # Early return with the redacted string.
-        return redact(value)
-    if isinstance(value, Mapping):
-        # Early return with each value redacted under its key.
-        return {key: _redacted_strings(item, redact) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        # Early return with each item redacted, in the same kind of sequence.
-        return type(value)(_redacted_strings(item, redact) for item in value)
-    # Normal return: not text.
-    return value
 
 
 def kind_name(kind: Any) -> str:

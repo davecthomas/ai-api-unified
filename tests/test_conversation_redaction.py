@@ -746,6 +746,15 @@ class TestBuiltinToolResults:
         # A binary file keeps its bytes, as media does under input redaction.
         assert png_file.data == turn.builtin_tool_calls[1].files[1].data
 
+    def test_input_keys_are_redacted_and_collisions_kept(self):
+        call = AIBuiltinToolCall(
+            kind="mcp",
+            input={"contacts": {SECRET: "owner", MASK: "already masked"}},
+        )
+        assert call.redacted(_redact).input == {
+            "contacts": {MASK: "owner", f"{MASK}#2": "already masked"}
+        }
+
     @pytest.mark.parametrize(
         ("str_direction", "bool_redacted"),
         [("output_only", True), ("input_output", True), ("input_only", False)],

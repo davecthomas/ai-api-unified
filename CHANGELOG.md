@@ -12,10 +12,10 @@ version lives in `pyproject.toml` (see the README release section).
   under `output_only` or `input_output`, the library redacted only a turn's
   `text` and `thinking_text`, so a name in a search result, a fetched
   page's title, or a code run's output reached the caller. The library now
-  redacts each source's URL and title and each built-in tool call's input,
-  output, and file names, on the conversation turn and in the report
-  `send_prompt_with_result` returns. It redacts a text file's contents
-  too; images and other binary files keep their bytes, as media does under
+  redacts each source's URL and title and each built-in tool call's input
+  (keys included), output, and file names, on the conversation turn and in
+  the report `send_prompt_with_result` returns. It redacts a text file's
+  contents too; images and other binary files keep their bytes, as media does under
   input redaction. `builtin_tool_uses` holds only counts, so it is
   unchanged.
 
