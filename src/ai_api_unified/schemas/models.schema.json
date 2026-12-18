@@ -491,7 +491,7 @@
       "type": "object"
     },
     "AIEmbeddingsSelection": {
-      "description": "The `embeddings` section.",
+      "description": "The `embeddings` section: the default setup, plus optional named ones.\n\n`setups` holds extra setups a caller picks by name with\n`get_ai_embedding_client(setup=...)`, for a service that serves two\nvector sizes side by side. The fields beside it are the default setup,\nused when a call names none.",
       "properties": {
         "engine": {
           "anyOf": [
@@ -540,9 +540,75 @@
           ],
           "default": null,
           "title": "Task Type"
+        },
+        "setups": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/AIEmbeddingsSetup"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Setups"
         }
       },
       "title": "AIEmbeddingsSelection",
+      "type": "object"
+    },
+    "AIEmbeddingsSetup": {
+      "additionalProperties": false,
+      "description": "One named embeddings setup under `embeddings.setups`.\n\nSelf-contained: it inherits nothing from the default `embeddings` block,\nand the EMBEDDING_* environment overrides do not apply to it, so a call\nthat names a setup always gets exactly what the file says.",
+      "properties": {
+        "engine": {
+          "title": "Engine",
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "dimensions": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dimensions"
+        },
+        "task_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Type"
+        }
+      },
+      "required": [
+        "engine"
+      ],
+      "title": "AIEmbeddingsSetup",
       "type": "object"
     },
     "AIFallbackCandidate": {
