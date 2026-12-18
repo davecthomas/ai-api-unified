@@ -3105,7 +3105,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # Loop through request items so each prompt is redacted and shaped for the API.
         for item in requests:
             str_prompt: str = self.pii_middleware.process_input(item.prompt)
-            str_system_prompt: str = (
+            str_system_prompt: str = self._redacted_system_prompt(
                 item.system_prompt
                 if item.system_prompt is not None
                 else AICompletionsPromptParamsBase.DEFAULT_SYSTEM_PROMPT

@@ -189,6 +189,39 @@ class TestSubmit:
         sent = client.client.messages.batches.create.call_args.kwargs["requests"]
         assert sent[0]["params"]["messages"][0]["content"] == "[REDACTED]"
 
+    @pytest.mark.parametrize(
+        ("str_direction", "bool_redacted"),
+        [("input_only", True), ("input_output", True), ("output_only", False)],
+    )
+    def test_submit_redacts_system_prompts(
+        self, str_direction: str, bool_redacted: bool
+    ) -> None:
+        client = _build_client()
+        client.pii_middleware = SimpleNamespace(
+            bool_enabled=True,
+            str_direction=str_direction,
+            process_input=lambda text: (
+                text.replace("Olivia Carter", "<PERSON>") if bool_redacted else text
+            ),
+            process_output=lambda text: text,
+        )
+        client.client.messages.batches.create.return_value = _provider_batch()
+
+        client.submit_batch(
+            [
+                AIBatchRequestItem(
+                    custom_id="a",
+                    prompt="Summarize her account.",
+                    system_prompt="You assist Olivia Carter.",
+                )
+            ]
+        )
+
+        sent = client.client.messages.batches.create.call_args.kwargs["requests"]
+        str_system = repr(sent[0]["params"]["system"])
+        assert ("Olivia Carter" not in str_system) is bool_redacted
+        assert ("<PERSON>" in str_system) is bool_redacted
+
 
 class TestStatusAndCancel:
     def test_get_batch_strips_namespace(self) -> None:

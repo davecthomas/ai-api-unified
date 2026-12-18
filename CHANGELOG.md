@@ -13,6 +13,9 @@ version lives in `pyproject.toml` (see the README release section).
   message, so the classifier's provider saw personal data the answering
   model never did. This covers `send_prompt`, `send_conversation`, their
   async versions, and `classify_route`.
+- `submit_batch` on Claude redacts each request's system prompt under input
+  PII redaction, as it already did the prompt. Before, a system prompt
+  that named a person reached Anthropic as written.
 - Claude batch calls (`submit_batch`, `get_batch`, `get_batch_results`,
   `cancel_batch`) raise `AiProviderRequestError` with the provider's status
   when the Anthropic SDK reports a failure, as every other Claude call
