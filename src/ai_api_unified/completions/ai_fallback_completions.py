@@ -539,6 +539,11 @@ class AiFallbackCompletions(AIBaseCompletions):
         self._int_configured: int = len(self._candidates)
         self._lock_pins: threading.Lock = threading.Lock()
         self._clients: dict[int, Any] = {0: primary}
+        # One lock per candidate, held while it is built, so a pinned call's
+        # worker thread and a call on the event loop build it once; builds of
+        # different candidates do not wait on each other.
+        self._dict_build_locks: dict[int, threading.Lock] = {}
+        self._lock_build_locks: threading.Lock = threading.Lock()
         self._client_builder: Callable[[AIFallbackCandidate], AIBaseCompletions] = (
             client_builder
         )
@@ -693,6 +698,22 @@ class AiFallbackCompletions(AIBaseCompletions):
         if int_index in self._clients:
             cached: Any = self._clients[int_index]
             # Early return with the cached client, or None if unbuildable.
+            return None if cached is self._UNBUILDABLE else cached
+        with self._build_lock(int_index):
+            # Normal return with the client this call or another one built.
+            return self._build_client_at(int_index)
+
+    def _build_lock(self, int_index: int) -> threading.Lock:
+        """The lock one candidate's build holds, created on first use."""
+        with self._lock_build_locks:
+            # Normal return with the candidate's lock.
+            return self._dict_build_locks.setdefault(int_index, threading.Lock())
+
+    def _build_client_at(self, int_index: int) -> AIBaseCompletions | None:
+        """_client_at's build, run with the candidate's build lock held."""
+        if int_index in self._clients:
+            cached: Any = self._clients[int_index]
+            # Early return: another call built it, or failed to, meanwhile.
             return None if cached is self._UNBUILDABLE else cached
         candidate: AIFallbackCandidate = self._candidates[int_index]
         try:

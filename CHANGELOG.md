@@ -4,6 +4,19 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.20.2
+
+### Fixed
+
+- A fallback chain builds each model once when two calls reach it at the
+  same time. Since 4.20.1 a pinned async call builds its model on a worker
+  thread while the event loop keeps running other calls on the same chain,
+  so both could build it at once. If one of those builds failed after the
+  other succeeded, the chain marked the model as unbuildable and skipped it
+  for the rest of the process. Each model now has its own build lock;
+  builds of different models do not wait on each other, and a built model
+  takes no lock.
+
 ## 4.20.1
 
 ### Fixed
