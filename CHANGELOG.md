@@ -4,6 +4,19 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.21.0
+
+### Added
+
+- Named embeddings setups. `embeddings.setups` in `models.json` holds more
+  than one setup (`engine`, `model`, `dimensions`, `task_type`), and
+  `get_ai_embedding_client(setup="name")` builds the one you name. A service
+  that serves two vector sizes side by side no longer builds the config in
+  app code. The default `embeddings` block, and every `models.json` and
+  caller that does not use `setups`, behave as before. A named setup gets the
+  same `allow` / `deny` and model checks as the default, with no fallback
+  between setups; `models.schema.json` describes the new section.
+
 ## 4.20.4
 
 ### Fixed

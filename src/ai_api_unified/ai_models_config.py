@@ -211,8 +211,41 @@ class AIModelCheckSelection(BaseModel):
     timeout_seconds: float | None = None
 
 
+class AIEmbeddingsSetup(BaseModel):
+    """
+    One named embeddings setup under `embeddings.setups`.
+
+    Self-contained: it inherits nothing from the default `embeddings` block,
+    and the EMBEDDING_* environment overrides do not apply to it, so a call
+    that names a setup always gets exactly what the file says.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    engine: str
+    model: str | None = None
+    dimensions: int | None = None
+    # Gemini embeddings task type, sent as given (google-gemini only).
+    task_type: str | None = None
+
+    @field_validator("engine")
+    @classmethod
+    def _engine_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("an embeddings setup needs a non-blank engine")
+        # Normal return with the engine as written.
+        return value
+
+
 class AIEmbeddingsSelection(BaseModel):
-    """The `embeddings` section."""
+    """
+    The `embeddings` section: the default setup, plus optional named ones.
+
+    `setups` holds extra setups a caller picks by name with
+    `get_ai_embedding_client(setup=...)`, for a service that serves two
+    vector sizes side by side. The fields beside it are the default setup,
+    used when a call names none.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -221,6 +254,17 @@ class AIEmbeddingsSelection(BaseModel):
     dimensions: int | None = None
     # Gemini embeddings task type, sent as given (google-gemini only).
     task_type: str | None = None
+    setups: dict[str, AIEmbeddingsSetup] | None = None
+
+    @field_validator("setups")
+    @classmethod
+    def _setup_names_not_blank(
+        cls, value: dict[str, AIEmbeddingsSetup] | None
+    ) -> dict[str, AIEmbeddingsSetup] | None:
+        if value is not None and any(not str_name.strip() for str_name in value):
+            raise ValueError("embeddings.setups names must not be blank")
+        # Normal return with the setups as written.
+        return value
 
 
 class AIImagesSelection(BaseModel):

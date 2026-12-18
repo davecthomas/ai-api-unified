@@ -59,6 +59,7 @@ from .ai_models_config import (
     DICT_SETTING_FIELD_NAMES,
     MODEL_POLICY_EVENT_DENIED,
     AIModelPolicy,
+    AIEmbeddingsSetup,
     AIModelsConfig,
     model_label,
     parse_models_document,
@@ -2190,6 +2191,7 @@ class AIFactory:
         dict_identity_extra: dict[str, Any] | None = None,
         credentials: AICredentials | None = None,
         str_credential_id: str | None = None,
+        str_setting_path: str | None = None,
     ) -> None:
         """
         Checks a freshly built embeddings, images, or videos client's model
@@ -2212,6 +2214,7 @@ class AIFactory:
             str_engine=str_engine,
             str_model=str_model,
             credentials=credentials,
+            str_setting_path=str_setting_path,
         )
         AIFactory._stamp_capability_identity(
             client,
@@ -2233,6 +2236,7 @@ class AIFactory:
         str_model: str,
         credentials: AICredentials | None = None,
         base_url: str | None = None,
+        str_setting_path: str | None = None,
     ) -> None:
         """
         Verifies the configured model of an embeddings, images, videos, or
@@ -2283,7 +2287,7 @@ class AIFactory:
             ),
             credentials,
         )
-        str_setting: str = DICT_MODEL_SETTING_BY_CAPABILITY.get(
+        str_setting: str = str_setting_path or DICT_MODEL_SETTING_BY_CAPABILITY.get(
             str_capability, f"{str_capability}.model"
         )
         str_label: str = model_label(str_engine, str_model)
@@ -2348,6 +2352,7 @@ class AIFactory:
         config: AIModelsConfig | Mapping[str, Any] | str | None = None,
         api_keys: Mapping[str, Any] | None = None,
         credential_id: str | None = None,
+        setup: str | None = None,
     ) -> AIBaseEmbeddings:
         """
         Instantiates the configured embeddings client.
@@ -2357,6 +2362,14 @@ class AIFactory:
             model_name: Optional model override; falls back to the configured
                 model, or to the engine's default when the engine argument
                 names another engine than the configured one.
+            setup: Optional name of an `embeddings.setups` entry in
+                models.json. The setup supplies engine, model, dimensions and
+                task_type; the EMBEDDING_* environment overrides do not apply
+                to it, and `embedding_engine` / `model_name` still win over
+                its engine and model. None uses the default `embeddings`
+                block. An unknown name raises ValueError. The same policy and
+                model checks run for a named setup as for the default, and
+                there is no fallback from one setup to another.
             config: Optional models document for this call alone, as on
                 get_ai_completions_client.
             api_keys: Optional provider keys for this call alone; requires
@@ -2372,22 +2385,42 @@ class AIFactory:
         credentials, env_settings, str_credential_id = AIFactory._resolve_call(
             config, api_keys, credential_id
         )
-        str_engine: str = AIFactory._resolve_required_engine(
-            env_settings=env_settings,
-            str_engine_key=EMBEDDING_ENGINE_KEY,
-            str_engine_override=embedding_engine,
+        named_setup: AIEmbeddingsSetup | None = (
+            AIFactory._named_embedding_setup(env_settings, setup)
+            if setup is not None
+            else None
         )
-
+        str_engine: str
         str_model_name: str
-        if not model_name:
-            str_model_name = AIFactory._configured_model(
+        if named_setup is None:
+            str_engine = AIFactory._resolve_required_engine(
                 env_settings=env_settings,
-                str_engine=str_engine,
                 str_engine_key=EMBEDDING_ENGINE_KEY,
-                str_model_key=EMBEDDING_MODEL_NAME_KEY,
+                str_engine_override=embedding_engine,
             )
+            if not model_name:
+                str_model_name = AIFactory._configured_model(
+                    env_settings=env_settings,
+                    str_engine=str_engine,
+                    str_engine_key=EMBEDDING_ENGINE_KEY,
+                    str_model_key=EMBEDDING_MODEL_NAME_KEY,
+                )
+            else:
+                str_model_name = model_name
         else:
-            str_model_name = model_name
+            str_setup_engine: str = named_setup.engine.strip().lower()
+            str_engine = (
+                embedding_engine.strip().lower()
+                if embedding_engine is not None and embedding_engine.strip()
+                else str_setup_engine
+            )
+            if model_name:
+                str_model_name = model_name
+            elif AIFactory._engines_share_models(str_engine, str_setup_engine):
+                str_model_name = (named_setup.model or "").strip()
+            else:
+                # The setup's model belongs to its own engine.
+                str_model_name = ""
 
         AIFactory._require_allowed(
             AIFactory._model_policy(env_settings),
@@ -2395,8 +2428,12 @@ class AIFactory:
             str_model_name,
             "embeddings model",
         )
-        raw_embedding_dimensions: str | int | None = env_settings.get_setting(
-            EMBEDDING_DIMENSIONS_KEY, DEFAULT_EMBEDDING_DIMENSIONS
+        raw_embedding_dimensions: str | int | None = (
+            env_settings.get_setting(
+                EMBEDDING_DIMENSIONS_KEY, DEFAULT_EMBEDDING_DIMENSIONS
+            )
+            if named_setup is None
+            else named_setup.dimensions
         )
         int_dimensions: int = (
             0
@@ -2408,6 +2445,8 @@ class AIFactory:
         # process-wide settings.
         str_task_type: str = str(
             env_settings.get_setting(EMBEDDING_TASK_TYPE_KEY, "") or ""
+            if named_setup is None
+            else named_setup.task_type or ""
         ).strip()
 
         try:
@@ -2458,9 +2497,45 @@ class AIFactory:
             dict_identity_extra={"dimensions": int_dimensions},
             credentials=credentials,
             str_credential_id=str_credential_id,
+            str_setting_path=(
+                f"embeddings.setups.{setup}.model" if named_setup is not None else None
+            ),
         )
         # Normal return with configured embeddings provider client.
         return embeddings_client
+
+    @staticmethod
+    def _named_embedding_setup(
+        env_settings: EnvSettings, str_setup: str
+    ) -> AIEmbeddingsSetup:
+        """
+        The `embeddings.setups` entry a call named.
+
+        Args:
+            env_settings: Settings accessor for the call, which holds the
+                call's models document when it was given one.
+            str_setup: The setup name.
+
+        Returns:
+            The setup.
+
+        Raises:
+            ValueError: There is no models config, or it has no setup by
+                that name. The message lists the names it has.
+        """
+        config: AIModelsConfig | None = env_settings.get_models_config()
+        dict_setups: dict[str, AIEmbeddingsSetup] = (
+            (config.embeddings.setups or {}) if config is not None else {}
+        )
+        setup: AIEmbeddingsSetup | None = dict_setups.get(str_setup)
+        if setup is None:
+            raise ValueError(
+                f"Embeddings setup {str_setup!r} is not defined in "
+                "embeddings.setups in models.json; defined: "
+                f"{sorted(dict_setups) or 'none'}."
+            )
+        # Normal return with the named setup.
+        return setup
 
     @staticmethod
     def list_completion_models(client: AIBaseCompletions) -> list[str]:

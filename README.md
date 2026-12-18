@@ -1,4 +1,4 @@
-# ai-api-unified 4.20.4
+# ai-api-unified 4.21.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -1959,6 +1959,7 @@ Anthropic serves none.
   the `voyage` engine forwards it to the API; other engines ignore it.
 - Batching: `generate_embeddings_batch(texts)` accepts any list length; the
   `voyage` engine chunks internally at the provider's 128-text request cap.
+- Named setups: see [Named embeddings setups](#named-embeddings-setups).
 - Gemini `task_type`: `gemini-embedding-001` returns different vectors per
   task type, so a stored index stays valid only when you embed with the task
   type that built it. `gemini-embedding-2` accepts the field and returns the
@@ -1978,6 +1979,43 @@ Anthropic serves none.
   `AiProviderRequestError` carrying `status_code`, matching the completions
   clients.
 
+
+#### Named embeddings setups
+
+A service that serves two vector sizes side by side (for example 1536 and
+768 dimensions, chosen per request) lists them under `embeddings.setups` and
+picks one by name. The fields beside `setups` stay the default setup.
+
+```json
+"embeddings": {
+  "engine": "google-gemini", "model": "gemini-embedding-001", "dimensions": 1536,
+  "setups": {
+    "rag_large": {"engine": "google-gemini", "model": "gemini-embedding-001", "dimensions": 1536},
+    "rag_small": {"engine": "google-gemini", "model": "gemini-embedding-001",
+                  "dimensions": 768, "task_type": "RETRIEVAL_QUERY"}
+  }
+}
+```
+
+```python
+client = AIFactory.get_ai_embedding_client(setup="rag_small")
+```
+
+- `get_ai_embedding_client()` with no `setup` uses the default block, as
+  before. A `models.json` without `setups` needs no change.
+- A setup has `engine` (required), `model`, `dimensions` and `task_type`.
+  It inherits nothing from the default block, and the `EMBEDDING_*`
+  environment overrides do not apply to it.
+- `embedding_engine=` and `model_name=` on the call still win over the
+  setup's own. An engine argument for another provider drops the setup's
+  model, as it does for the default block.
+- An unknown name raises `ValueError` listing the defined names.
+- The `allow` / `deny` lists and the configured-model check apply to a
+  setup exactly as to the default; an error names
+  `embeddings.setups.<name>.model`. There is no fallback from one setup to
+  another: a setup whose model is missing or unreachable raises.
+- `config=` and `AI_MODELS_ENV` environments work with `setups` like any
+  other `embeddings` field.
 
 ### Classification
 
@@ -3636,7 +3674,7 @@ Every section of `models.json` is documented in
 | `classifier` | `engine`, `model`, `base_url`, `timeout_seconds`, `instructions`, `min_confidence` |
 | `router` | `tiers`, `classifier`, `default_tier`, `on_exhausted`, `followup`, `fallback_on` (see Model routing) |
 | `model_check` | `mode` (`prune`, `strict`, `off`), `timeout_seconds` (see Configured-model check) |
-| `embeddings` | `engine`, `model` (`gemini-embedding-2` enables multimodal embeddings), `dimensions` (`0` keeps the provider default), `task_type` (Gemini only; unset sends none) |
+| `embeddings` | `engine`, `model` (`gemini-embedding-2` enables multimodal embeddings), `dimensions` (`0` keeps the provider default), `task_type` (Gemini only; unset sends none); `setups` (named setups, see [Named embeddings setups](#named-embeddings-setups)) |
 | `images` | `engine`, `model` |
 | `videos` | `engine`, `model`, `output_dir`, `poll_interval_seconds`, `timeout_seconds`, `bedrock_output_s3_uri` (Nova Reel, unless a request names its own) |
 | `voice` | `engine`, `model` (see [Choosing the speech model](#choosing-the-speech-model)), `language`, `tts_model` (older, Google only; `model` wins) |
