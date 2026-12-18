@@ -4,6 +4,20 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.21.0
+
+### Added
+
+- Google Vertex settings fall back to the google-genai SDK's standard
+  variables when the library's own are unset: `GOOGLE_GENAI_USE_VERTEXAI`
+  (`true` or `1`) selects the Vertex service-account/ADC method,
+  `GOOGLE_CLOUD_PROJECT` gives the project, and `GOOGLE_CLOUD_LOCATION`
+  gives the location. `GOOGLE_AUTH_METHOD`, `GOOGLE_PROJECT_ID`,
+  `GOOGLE_LOCATION` and `providers.google.*` in `models.json` always win, so
+  existing deployments behave as before. This covers every Google engine
+  and the model-check probe, because they all read these settings through
+  `EnvSettings`.
+
 ## 4.20.4
 
 ### Fixed

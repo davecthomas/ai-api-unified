@@ -43,6 +43,11 @@ ANTHROPIC_ADMIN_KEY=
 GOOGLE_GEMINI_API_KEY=
 # Service-account / Vertex auth (providers.google.auth_method in models.json):
 # GOOGLE_APPLICATION_CREDENTIALS=credentials/<filename>.json
+# Google's standard Vertex variables (GKE Workload Identity) are read when the
+# library's own settings are unset:
+# GOOGLE_GENAI_USE_VERTEXAI=true
+# GOOGLE_CLOUD_PROJECT=<gcp-project-id>
+# GOOGLE_CLOUD_LOCATION=global
 
 
 ########################################################################

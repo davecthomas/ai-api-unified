@@ -1,4 +1,4 @@
-# ai-api-unified 4.20.4
+# ai-api-unified 4.21.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -3913,6 +3913,23 @@ The key path may sit in `.env`; the library loads the file itself, so it
 does not need to be exported.
 
 This auth policy applies across Google completions, embeddings, images, videos, and voice.
+
+##### Google's standard Vertex variables (from 4.21.0)
+
+Services on GKE Workload Identity set the google-genai SDK's own variables.
+The library reads them when its own setting is unset:
+
+| Standard variable | Fills | Rule |
+| ----------------- | ----- | ---- |
+| `GOOGLE_GENAI_USE_VERTEXAI` | `GOOGLE_AUTH_METHOD` | `true` or `1` (any case) selects `service_account`, the Vertex service-account/ADC method. Any other value changes nothing. |
+| `GOOGLE_CLOUD_PROJECT` | `GOOGLE_PROJECT_ID` | Vertex project. |
+| `GOOGLE_CLOUD_LOCATION` | `GOOGLE_LOCATION` | Vertex location; the default stays `global`. |
+
+Order of precedence for each setting: the library's own variable (process
+environment, then `.env`), then `models.json` (`providers.google.*`), then the
+standard variable, then the default. The standard variables may sit in the
+process environment or in `.env`. A deployment that sets only the standard
+variables needs no Google entry in `models.json`.
 
 ##### Google auth modes per capability
 
