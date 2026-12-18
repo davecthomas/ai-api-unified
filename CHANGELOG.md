@@ -18,7 +18,8 @@ version lives in `pyproject.toml` (see the README release section).
   builds it on a worker thread, through a router or a single chain alike.
 - The async call path no longer looks up the provider organization on the
   event loop. The lookup can be a network call (OpenAI's account API), made
-  once per client; it now runs on a worker thread.
+  once per client; it now runs on a worker thread, under a per-client lock so
+  calls that start together make one lookup.
 - The router's async calls no longer build a tier's client on the event
   loop: the first call routed to a tier builds it on a worker thread. Two
   calls that reach an unbuilt tier at once build it once.

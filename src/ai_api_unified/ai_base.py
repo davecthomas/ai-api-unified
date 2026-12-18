@@ -1483,6 +1483,10 @@ def wrap_prompt_stream_method(cls: type) -> None:
     return None
 
 
+# Held only while a client creates its organization-lookup lock.
+_LOCK_ORG_INFO_CREATE: threading.Lock = threading.Lock()
+
+
 class AIBase(ABC):
     """
     Abstract base class that defines methods for interacting with OpenAI
@@ -1926,7 +1930,29 @@ class AIBase(ABC):
         ):
             # Early return: nothing left to look up.
             return
-        await asyncio.to_thread(self._resolve_provider_organization)
+        await asyncio.to_thread(self._resolve_provider_organization_once)
+
+    def _resolve_provider_organization_once(self) -> None:
+        """
+        Runs on a worker thread: the lookup under this client's lock, so
+        calls that start together make one lookup. Each waiting call then
+        reads the cached result, or the failure mark, which the lookup
+        checks first.
+        """
+        with self._org_info_lock():
+            self._resolve_provider_organization()
+
+    def _org_info_lock(self) -> threading.Lock:
+        """This client's organization-lookup lock, created on first use."""
+        lock: threading.Lock | None = getattr(self, "_lock_org_info", None)
+        if lock is None:
+            with _LOCK_ORG_INFO_CREATE:
+                lock = getattr(self, "_lock_org_info", None)
+                if lock is None:
+                    lock = threading.Lock()
+                    self._lock_org_info = lock
+        # Normal return with the client's lock.
+        return lock
 
     def _typed_provider_call(
         self, capability: str, callable_execute: Callable[[], Any]

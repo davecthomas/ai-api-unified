@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
@@ -638,3 +639,22 @@ class TestOrgLookupOffLoop:
         with request_cost_scope("unit"):
             asyncio.run(self._call(engine, int_calls=2))
         assert engine._get_org_info_provider.call_count == 1
+
+
+class _SlowOrgEngine(_OrgEngine):
+    """An org lookup slow enough for concurrent first calls to overlap."""
+
+    def _get_org_info_provider(self) -> AIProviderOrgInfoBase:
+        time.sleep(0.05)
+        return super()._get_org_info_provider()
+
+
+def test_concurrent_first_calls_make_one_org_lookup() -> None:
+    engine = _SlowOrgEngine()
+
+    async def _scenario() -> None:
+        await asyncio.gather(*(engine.asend_prompt("hi") for _ in range(4)))
+
+    with request_cost_scope("unit"):
+        asyncio.run(_scenario())
+    assert len(engine.list_org_threads) == 1
