@@ -36,7 +36,7 @@ from contextvars import ContextVar
 from datetime import date
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from pydantic import (
     BaseModel,
@@ -48,6 +48,7 @@ from pydantic import (
 )
 
 from ai_api_unified.ai_provider_exceptions import AiProviderCapabilityUnsupportedError
+from ai_api_unified.conversation_media import is_text_mime
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -393,6 +394,25 @@ class AISource(BaseModel):
     url: str
     title: str | None = None
 
+    def redacted(self, redact: Callable[[str], str]) -> "AISource":
+        """
+        This source with its address and title redacted, for PII output
+        redaction.
+
+        Args:
+            redact: The middleware's output redaction.
+
+        Returns:
+            The redacted copy.
+        """
+        # Normal return with the redacted copy.
+        return self.model_copy(
+            update={
+                "url": redact(self.url),
+                "title": redact(self.title) if self.title else self.title,
+            }
+        )
+
 
 class AIBuiltinToolFile(BaseModel):
     """
@@ -419,6 +439,31 @@ class AIBuiltinToolFile(BaseModel):
     container_id: str | None = None
     name: str | None = None
 
+    def redacted(self, redact: Callable[[str], str]) -> "AIBuiltinToolFile":
+        """
+        This file with its name redacted, and its bytes too when they are
+        UTF-8 text. An image or other binary file keeps its bytes, as media
+        does under input redaction.
+
+        Args:
+            redact: The middleware's output redaction.
+
+        Returns:
+            The redacted copy, or this file when there is nothing to redact.
+        """
+        dict_update: dict[str, Any] = {}
+        if self.name:
+            dict_update["name"] = redact(self.name)
+        if self.data is not None and is_text_mime(self.mime_type):
+            try:
+                str_text: str = self.data.decode("utf-8")
+            except UnicodeDecodeError:
+                str_text = ""
+            if str_text:
+                dict_update["data"] = redact(str_text).encode("utf-8")
+        # Normal return with the redacted copy, or the file unchanged.
+        return self.model_copy(update=dict_update) if dict_update else self
+
 
 class AIBuiltinToolCall(BaseModel):
     """
@@ -442,6 +487,42 @@ class AIBuiltinToolCall(BaseModel):
     input: dict[str, Any] = Field(default_factory=dict)
     output: str | None = None
     files: list[AIBuiltinToolFile] = Field(default_factory=list)
+
+    def redacted(self, redact: Callable[[str], str]) -> "AIBuiltinToolCall":
+        """
+        This use with its input, output, and files redacted, for PII output
+        redaction. The provider already ran the tool, so its input goes
+        nowhere else; id, kind, and ok stay.
+
+        Args:
+            redact: The middleware's output redaction.
+
+        Returns:
+            The redacted copy.
+        """
+        # Normal return with the redacted copy.
+        return self.model_copy(
+            update={
+                "input": _redacted_strings(self.input, redact),
+                "output": redact(self.output) if self.output else self.output,
+                "files": [each.redacted(redact) for each in self.files],
+            }
+        )
+
+
+def _redacted_strings(value: Any, redact: Callable[[str], str]) -> Any:
+    """`value` with every string in it redacted; keys and other values stay."""
+    if isinstance(value, str):
+        # Early return with the redacted string.
+        return redact(value)
+    if isinstance(value, Mapping):
+        # Early return with each value redacted under its key.
+        return {key: _redacted_strings(item, redact) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        # Early return with each item redacted, in the same kind of sequence.
+        return type(value)(_redacted_strings(item, redact) for item in value)
+    # Normal return: not text.
+    return value
 
 
 def kind_name(kind: Any) -> str:

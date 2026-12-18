@@ -1,4 +1,4 @@
-# ai-api-unified 4.20.2
+# ai-api-unified 4.20.3
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -4592,10 +4592,13 @@ Notes:
   provider checks the signatures on them. Images, PDFs, and audio keep their
   bytes, and the library redacts their titles and file names.
 - **Output** (`output_only` or `input_output`): the library redacts the
-  turn's `text` and `thinking_text`. It leaves `raw_content` and
-  `tool_calls` as the model wrote them, because `raw_content` goes back to
-  the same provider on the next turn and a tool call's arguments are your
-  tool's input.
+  turn's `text` and `thinking_text`. From 4.20.3 it also redacts what
+  built-in tools returned, on the turn and on `send_prompt_with_result`:
+  each source's URL and title, and each tool call's input, output, and file
+  names. It redacts a text file's contents too; images and other binary
+  files keep their bytes. It leaves `raw_content` and `tool_calls` as the
+  model wrote them, because `raw_content` goes back to the same provider on
+  the next turn and a tool call's arguments are your tool's input.
 - **Streaming**: `send_conversation_streaming` runs under `input_only`. When
   redaction covers output it raises `AiProviderConfigurationError`, since
   the library cannot redact text split across chunks.

@@ -7,6 +7,7 @@ structure the live API returned on 2026-12-13.
 """
 
 import asyncio
+import json
 import os
 from collections.abc import Iterator
 from decimal import Decimal
@@ -26,6 +27,7 @@ from ai_api_unified import (
     AISource,
 )
 from ai_api_unified.ai_base import (
+    AICompletionsPromptParamsBase,
     AIFinishReason,
     AIStructuredPrompt,
     AITool,
@@ -1014,3 +1016,81 @@ def test_an_unchecked_tool_list_maps_the_same_way() -> None:
     )
     assert [tool["name"] for tool in request.tools] == ["web_search", "bash"]
     assert request.betas == [] and request.request_fields == {}
+
+
+# ── Output redaction ────────────────────────────────────────────────────────
+
+_NAME: str = "Olivia Carter"
+
+
+class _OutputPii:
+    """Redacts _NAME from output only, as PII redaction set to output_only."""
+
+    bool_enabled: bool = True
+    str_direction: str = "output_only"
+
+    def process_input(self, str_text: str) -> str:
+        return str_text
+
+    def process_output(self, str_text: str) -> str:
+        return str_text.replace(_NAME, "<PERSON>")
+
+
+def _blocks_naming_a_person() -> list[dict[str, Any]]:
+    """A Claude turn whose code run, fetched page, and citation hold _NAME."""
+    return [
+        _use("s1", "bash_code_execution", command=f"echo {_NAME}"),
+        _bash_result("s1", stdout=f"{_NAME}\n"),
+        _use("s2", "web_fetch", url="https://b.example/people"),
+        {
+            "type": "web_fetch_tool_result",
+            "tool_use_id": "s2",
+            "content": {
+                "type": "web_fetch_result",
+                "url": "https://b.example/people",
+                "content": {"type": "document", "title": f"{_NAME} profile"},
+            },
+        },
+        {
+            "type": "text",
+            "text": f"{_NAME} is listed.",
+            "citations": [{"url": "https://a.example", "title": _NAME}],
+        },
+    ]
+
+
+def _builtin_json(sources: list[AISource], calls: list[Any]) -> str:
+    return json.dumps(
+        {
+            "sources": [each.model_dump(mode="json") for each in sources],
+            "calls": [each.model_dump(mode="json") for each in calls],
+        }
+    )
+
+
+class TestOutputRedaction:
+    TOOLS: list[str] = ["code_execution", "web_fetch"]
+
+    def _client(self) -> AiAnthropicCompletions:
+        client = _client()
+        client.pii_middleware = _OutputPii()
+        client.client.messages.create.return_value = _response(
+            _blocks_naming_a_person()
+        )
+        return client
+
+    def test_conversation_turn_redacts_builtin_results(self) -> None:
+        turn = self._client().send_conversation("s", MESSAGES, builtin_tools=self.TOOLS)
+        assert turn.text == "<PERSON> is listed."
+        assert turn.sources and turn.builtin_tool_calls
+        assert _NAME not in _builtin_json(turn.sources, turn.builtin_tool_calls)
+        assert "<PERSON>" in _builtin_json(turn.sources, turn.builtin_tool_calls)
+        assert turn.builtin_tool_uses == {"code_execution": 1, "web_fetch": 1}
+
+    def test_prompt_result_redacts_builtin_results(self) -> None:
+        result = self._client().send_prompt_with_result(
+            "Hi.", other_params=AICompletionsPromptParamsBase(builtin_tools=self.TOOLS)
+        )
+        assert result.text == "<PERSON> is listed."
+        assert result.sources and result.builtin_tool_calls
+        assert _NAME not in _builtin_json(result.sources, result.builtin_tool_calls)

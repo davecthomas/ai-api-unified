@@ -19,8 +19,17 @@ import pytest
 
 anthropic = pytest.importorskip("anthropic")
 
+from ai_api_unified.ai_base import (  # noqa: E402
+    BUILTIN_TOOL_REPORT_SINK,
+    AITurnResult,
+)
 from ai_api_unified.ai_provider_exceptions import (  # noqa: E402
     AiProviderConfigurationError,
+)
+from ai_api_unified.builtin_tools import (  # noqa: E402
+    AIBuiltinToolCall,
+    AIBuiltinToolFile,
+    AISource,
 )
 from ai_api_unified.completions.ai_anthropic_completions import (  # noqa: E402
     AiAnthropicCompletions,
@@ -663,3 +672,117 @@ class TestConversationRedaction:
         client = _build_client("input_only")
         # The call returns a lazy iterator; opening it is enough here.
         assert client.send_conversation_streaming("sys", _history()) is not None
+
+
+# ── Built-in tool results under output redaction ────────────────────────────
+
+
+def _builtin_turn() -> AITurnResult:
+    """A turn whose provider-run tools returned SECRET in every text field."""
+    return AITurnResult(
+        text=f"I found {SECRET}.",
+        finish_reason="complete",
+        builtin_tool_uses={"web_search": 1, "code_execution": 1},
+        sources=[
+            AISource(
+                url=f"https://example.com/people?q={SECRET}", title=f"{SECRET} profile"
+            )
+        ],
+        builtin_tool_calls=[
+            AIBuiltinToolCall(
+                id="srv_1",
+                kind="web_search",
+                input={"query": f"who is {SECRET}", "filters": [SECRET, 3]},
+                output=f"Result: {SECRET} lives here.",
+            ),
+            AIBuiltinToolCall(
+                id="srv_2",
+                kind="code_execution",
+                input={"code": f"print('{SECRET}')"},
+                output=SECRET,
+                files=[
+                    AIBuiltinToolFile(
+                        mime_type="text/csv",
+                        data=f"name\n{SECRET}\n".encode("utf-8"),
+                        name=f"{SECRET}.csv",
+                    ),
+                    AIBuiltinToolFile(
+                        mime_type="image/png",
+                        data=b"\x89PNG" + SECRET.encode("utf-8"),
+                        name="chart.png",
+                    ),
+                ],
+            ),
+        ],
+    )
+
+
+def _builtin_fields(value: Any) -> str:
+    """The built-in tool fields of a turn or prompt result, as JSON text."""
+    return json.dumps(
+        {
+            "sources": [each.model_dump(mode="json") for each in value.sources],
+            "calls": [
+                each.model_dump(mode="json") for each in value.builtin_tool_calls
+            ],
+        }
+    )
+
+
+class TestBuiltinToolResults:
+    def test_models_redact_every_text_field(self):
+        turn = _builtin_turn()
+        source = turn.sources[0].redacted(_redact)
+        assert source.url == f"https://example.com/people?q={MASK}"
+        assert source.title == f"{MASK} profile"
+        search, code = (each.redacted(_redact) for each in turn.builtin_tool_calls)
+        assert search.input == {"query": f"who is {MASK}", "filters": [MASK, 3]}
+        assert search.output == f"Result: {MASK} lives here."
+        assert (search.id, search.kind, search.ok) == ("srv_1", "web_search", True)
+        assert code.input == {"code": f"print('{MASK}')"}
+        csv_file, png_file = code.files
+        assert csv_file.name == f"{MASK}.csv"
+        assert csv_file.data == f"name\n{MASK}\n".encode("utf-8")
+        # A binary file keeps its bytes, as media does under input redaction.
+        assert png_file.data == turn.builtin_tool_calls[1].files[1].data
+
+    @pytest.mark.parametrize(
+        ("str_direction", "bool_redacted"),
+        [("output_only", True), ("input_output", True), ("input_only", False)],
+    )
+    def test_conversation_turn_redacts_builtin_results(
+        self, str_direction, bool_redacted
+    ):
+        client = _build_client(str_direction)
+        turn = client._redacted_turn(_builtin_turn())
+        assert (SECRET in _builtin_fields(turn)) is not bool_redacted
+        assert turn.builtin_tool_uses == {"web_search": 1, "code_execution": 1}
+
+    def test_prompt_result_report_is_redacted(self):
+        client = _build_client("output_only")
+        list_sink: list[Any] = []
+        token = BUILTIN_TOOL_REPORT_SINK.set(list_sink)
+        try:
+            str_text = client._builtin_prompt_text(_builtin_turn())
+        finally:
+            BUILTIN_TOOL_REPORT_SINK.reset(token)
+        assert str_text == f"I found {MASK}."
+        report = list_sink[0]
+        assert SECRET not in json.dumps(
+            {
+                "sources": [each.model_dump(mode="json") for each in report.sources],
+                "calls": [each.model_dump(mode="json") for each in report.calls],
+            }
+        )
+        assert report.uses == {"web_search": 1, "code_execution": 1}
+
+    def test_prompt_result_report_is_unchanged_without_output_redaction(self):
+        client = _build_client("input_only")
+        list_sink: list[Any] = []
+        token = BUILTIN_TOOL_REPORT_SINK.set(list_sink)
+        try:
+            client._builtin_prompt_text(_builtin_turn())
+        finally:
+            BUILTIN_TOOL_REPORT_SINK.reset(token)
+        assert list_sink[0].sources == _builtin_turn().sources
+        assert list_sink[0].calls == _builtin_turn().builtin_tool_calls
