@@ -366,6 +366,22 @@ def _redacted_keyed_file(
     return None
 
 
+def redact_payload(value: Any, redact: Callable[[str], str]) -> Any:
+    """
+    `value` redacted as a tool result's payload: every string, and every
+    key, with keys that redact to the same text numbered (`<PERSON>#2`).
+
+    Args:
+        value: A tool's input or output, as JSON-like data.
+        redact: The text redactor.
+
+    Returns:
+        A redacted copy; scalars other than strings are returned as given.
+    """
+    # Normal return with the payload redacted in full.
+    return _redacted(value, redact, True)
+
+
 def _redacted(value: Any, redact: Callable[[str], str], bool_payload: bool) -> Any:
     """
     `value` with its strings redacted.

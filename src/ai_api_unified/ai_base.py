@@ -6672,7 +6672,12 @@ class AIBaseCompletions(AIBase):
         self._require_answered(turn)
         list_sink: list[AIBuiltinToolReport] | None = BUILTIN_TOOL_REPORT_SINK.get()
         if list_sink is not None:
-            list_sink.append(self._builtin_report_of(turn))
+            dict_update: dict[str, Any] = self._redacted_builtin_fields(turn)
+            list_sink.append(
+                self._builtin_report_of(
+                    turn.model_copy(update=dict_update) if dict_update else turn
+                )
+            )
         # Normal return with the answer text.
         return self.pii_middleware.process_output(turn.text or "")
 
@@ -7168,8 +7173,8 @@ class AIBaseCompletions(AIBase):
 
     def _redacted_turn(self, turn: AITurnResult) -> AITurnResult:
         """
-        A conversation turn with its text and thinking text redacted, when
-        the PII middleware redacts output.
+        A conversation turn with its text, thinking text, and built-in tool
+        results redacted, when the PII middleware redacts output.
 
         raw_content and tool_calls stay as the model wrote them: raw_content
         goes back to the same provider on the next turn, and a tool call's
@@ -7178,7 +7183,7 @@ class AIBaseCompletions(AIBase):
         if not self._output_redaction_on():
             # Early return: output is not redacted.
             return turn
-        dict_update: dict[str, Any] = {}
+        dict_update: dict[str, Any] = self._redacted_builtin_fields(turn)
         if turn.text:
             dict_update["text"] = self.pii_middleware.process_output(turn.text)
         if turn.thinking_text:
@@ -7187,6 +7192,26 @@ class AIBaseCompletions(AIBase):
             )
         # Normal return with the redacted copy, or the turn when it has no text.
         return turn.model_copy(update=dict_update) if dict_update else turn
+
+    def _redacted_builtin_fields(self, turn: AITurnResult) -> dict[str, Any]:
+        """
+        A turn's built-in tool sources and calls, redacted, as an update for
+        model_copy; empty when output is not redacted or the turn has none.
+        builtin_tool_uses holds only counts by kind, so it stays.
+        """
+        if not self._output_redaction_on():
+            # Early return: output is not redacted.
+            return {}
+        redact: Callable[[str], str] = self.pii_middleware.process_output
+        dict_update: dict[str, Any] = {}
+        if turn.sources:
+            dict_update["sources"] = [each.redacted(redact) for each in turn.sources]
+        if turn.builtin_tool_calls:
+            dict_update["builtin_tool_calls"] = [
+                each.redacted(redact) for each in turn.builtin_tool_calls
+            ]
+        # Normal return with the redacted fields, if any.
+        return dict_update
 
     def _validate_conversation_request(
         self,

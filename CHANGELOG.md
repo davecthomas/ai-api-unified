@@ -4,6 +4,21 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.20.3
+
+### Fixed
+
+- Output PII redaction now covers what built-in tools returned. Before,
+  under `output_only` or `input_output`, the library redacted only a turn's
+  `text` and `thinking_text`, so a name in a search result, a fetched
+  page's title, or a code run's output reached the caller. The library now
+  redacts each source's URL and title and each built-in tool call's input
+  (keys included), output, and file names, on the conversation turn and in
+  the report `send_prompt_with_result` returns. It redacts a text file's
+  contents too; images and other binary files keep their bytes, as media does under
+  input redaction. `builtin_tool_uses` holds only counts, so it is
+  unchanged.
+
 ## 4.20.2
 
 ### Fixed
