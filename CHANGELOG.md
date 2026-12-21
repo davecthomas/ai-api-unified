@@ -13,10 +13,17 @@ version lives in `pyproject.toml` (see the README release section).
   (`true` or `1`) selects the Vertex service-account/ADC method,
   `GOOGLE_CLOUD_PROJECT` gives the project, and `GOOGLE_CLOUD_LOCATION`
   gives the location. `GOOGLE_AUTH_METHOD`, `GOOGLE_PROJECT_ID`,
-  `GOOGLE_LOCATION` and `providers.google.*` in `models.json` always win, so
-  existing deployments behave as before. This covers every Google engine
-  and the model-check probe, because they all read these settings through
-  `EnvSettings`.
+  `GOOGLE_LOCATION` and `providers.google.*` in `models.json` always win.
+  This covers every Google engine and the model-check probe, because they
+  all read these settings through `EnvSettings`.
+
+### Upgrade note
+
+- A service that sets the standard variables but not the library's own can
+  change behavior on upgrade. With `GOOGLE_GENAI_USE_VERTEXAI=true` it moves
+  from the Gemini API key to Vertex. With `GOOGLE_CLOUD_LOCATION` set it uses
+  that region instead of the library default. Set `GOOGLE_AUTH_METHOD` and
+  `GOOGLE_LOCATION` before you upgrade to keep the old behavior.
 
 ## 4.20.4
 
