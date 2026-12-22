@@ -1709,7 +1709,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
     @classmethod
     def _raise_if_schema_failed(
-        cls, str_stop_reason: str | None, usage: AITokenUsage | None = None
+        cls,
+        str_stop_reason: str | None,
+        usage: AITokenUsage | None = None,
+        builtin_tool_uses: dict[str, int] | None = None,
     ) -> None:
         """
         Refuses an answer the API stopped because it never matched the schema.
@@ -1718,7 +1721,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
         Args:
             str_stop_reason: The provider's stop reason.
-            usage: Tokens the call was billed for, when it is not metered yet.
+            usage: Tokens the call was billed for.
+            builtin_tool_uses: Built-in tools that ran, which are billed too.
 
         Raises:
             StructuredOutputValidationError: The schema was not met.
@@ -1731,6 +1735,43 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             f"{str_stop_reason}). Discard it and retry.",
             usage=usage,
             provider_engine="claude",
+            builtin_tool_uses=builtin_tool_uses,
+        )
+
+    def _raise_if_turn_schema_failed(self, response: Any) -> None:
+        """
+        _raise_if_schema_failed for a conversation turn, with what it billed.
+
+        Runs before the turn is built, since a rejected tool call's input may
+        not be an object. Those calls bill nothing, so they are left out.
+
+        Args:
+            response: The Messages response, or a stream's rebuilt one.
+
+        Raises:
+            StructuredOutputValidationError: The schema was not met.
+        """
+        str_stop_reason: str | None = getattr(response, "stop_reason", None)
+        if str_stop_reason != self.STOP_REASON_SCHEMA_FAILED:
+            # Early return: the turn stopped for another reason.
+            return
+        report: AIBuiltinToolReport = AIToolAdapterAnthropic.report(
+            [
+                self._serialize_content_block(block)
+                for block in getattr(response, "content", None) or []
+                if getattr(block, "type", None) != "tool_use"
+            ],
+            offered_kinds=AIToolAdapterAnthropic.offered_kinds(
+                builtin_tools_for_call()
+            ),
+        )
+        self._raise_if_schema_failed(
+            str_stop_reason,
+            self._usage_from_tuple(
+                self._extract_anthropic_usage(response),
+                dict_cache_write=self._cache_write_kwargs(response),
+            ),
+            report.uses,
         )
 
     @staticmethod
@@ -1879,14 +1920,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 self._raise_request_error(exception)
                 raise
             dict_state["container"] = self._container_id(response)
-            observed_turn: AiApiObservedCompletionsResultModel[AITurnResult] = (
-                self._observed_turn_result(response)
-            )
-            self._raise_if_schema_failed(
-                observed_turn.finish_reason, observed_turn.return_value.usage
-            )
+            self._raise_if_turn_schema_failed(response)
             # Normal return with the observed conversation turn.
-            return observed_turn
+            return self._observed_turn_result(response)
 
         def _run_turns() -> list[AITurnResult]:
             list_parts: list[AITurnResult] = []
@@ -1979,14 +2015,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 self._raise_request_error(exception)
                 raise
             dict_state["container"] = self._container_id(response)
-            observed_turn: AiApiObservedCompletionsResultModel[AITurnResult] = (
-                self._observed_turn_result(response)
-            )
-            self._raise_if_schema_failed(
-                observed_turn.finish_reason, observed_turn.return_value.usage
-            )
+            self._raise_if_turn_schema_failed(response)
             # Normal return with the observed conversation turn.
-            return observed_turn
+            return self._observed_turn_result(response)
 
         async def _run_turns() -> list[AITurnResult]:
             list_parts: list[AITurnResult] = []
@@ -2138,6 +2169,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     provider_engine="claude",
                     fallback_reason=None,
                 )
+            self._raise_if_turn_schema_failed(accumulator.response())
             accumulator.bool_completed = True
 
         def _build_summary(provider_elapsed_ms: float) -> AiApiCallResultSummaryModel:
@@ -2172,9 +2204,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     ),
                 )
                 accumulator: _MessageStreamAccumulator = dict_state["accumulator"]
-                # A failed schema or a tool call cut off mid-input is refused
-                # after metering, so the tokens are still counted.
-                self._raise_if_schema_failed(accumulator.stop_reason)
+                # A tool call cut off mid-input is refused after metering, so
+                # the tokens are still counted.
                 accumulator.raise_if_incomplete()
                 list_turns.append(self._build_turn_result(accumulator.response()))
                 if not self._should_resume(list_turns):

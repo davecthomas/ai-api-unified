@@ -14,9 +14,13 @@ version lives in `pyproject.toml` (see the README release section).
   changes.
 - Both 5.6 models can stop with `schema_enforcement_failed` when the output
   never matched a structured output schema or a strict tool. The `claude`
-  engine raises `StructuredOutputValidationError` and hands over no text or
-  tool calls. The call is still metered, and a fallback chain that opts into
-  `INVALID_OUTPUT` tries its next model.
+  engine raises `StructuredOutputValidationError` and hands over no finished
+  turn or tool calls. The call is still metered, with the fee of any built-in
+  tool that ran. A fallback chain that opts into `INVALID_OUTPUT` tries its
+  next model.
+- A stream learns of the failure only at its end. Text and thinking pieces
+  already sent stay with the caller, who has to discard them, and a chain
+  does not switch models once a piece has gone out.
 
 ### Upgrade note
 

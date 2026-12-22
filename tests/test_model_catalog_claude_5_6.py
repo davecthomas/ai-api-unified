@@ -28,6 +28,8 @@ from ai_api_unified.thinking import (
 pytest.importorskip("anthropic")
 pytest.importorskip("boto3")
 
+from anthropic.types import ServerToolUseBlock, ToolUseBlock, WebSearchToolResultBlock
+
 from ai_api_unified.completions.ai_anthropic_completions import AiAnthropicCompletions
 from ai_api_unified.completions.ai_bedrock_completions import AiBedrockCompletions
 
@@ -80,7 +82,7 @@ def _usage() -> SimpleNamespace:
     )
 
 
-def _schema_failed(*blocks: SimpleNamespace) -> SimpleNamespace:
+def _schema_failed(*blocks: Any) -> SimpleNamespace:
     return SimpleNamespace(
         content=list(blocks), stop_reason="schema_enforcement_failed", usage=_usage()
     )
@@ -93,10 +95,33 @@ TOOL_BLOCK: SimpleNamespace = SimpleNamespace(
 TEXT_BLOCK: SimpleNamespace = SimpleNamespace(type="text", text="{}")
 
 
-def _assert_billed_once(client: AiAnthropicCompletions) -> None:
+# A web search that ran, then a tool call whose input is not even an object.
+SEARCH_THEN_BAD_INPUT: tuple[Any, ...] = (
+    ServerToolUseBlock.model_construct(
+        type="server_tool_use", id="srv_1", name="web_search", input={}
+    ),
+    WebSearchToolResultBlock.model_construct(
+        type="web_search_tool_result", tool_use_id="srv_1", content=[]
+    ),
+    ToolUseBlock.model_construct(
+        type="tool_use", id="toolu_1", name="save_note", input="po"
+    ),
+)
+
+
+def _assert_billed_once(
+    client: AiAnthropicCompletions, dict_uses: dict[str, int] | None = None
+) -> None:
+    """One failed call, with its tokens and the fee of each search it ran."""
     report: Any = client.last_request_cost
     assert report is not None
-    assert [(c.input_tokens, c.output_tokens) for c in report.calls] == [(40, 12)]
+    assert len(report.calls) == 1
+    call: Any = report.calls[0]
+    assert (call.input_tokens, call.output_tokens) == (40, 12)
+    assert (call.outcome, call.fallback_reason) == ("error", "invalid_output")
+    assert call.builtin_tool_uses == (dict_uses or {})
+    # 40 input and 12 output tokens at $4 and $20 per 1M, $0.01 a search.
+    assert call.usd_cost == Decimal("0.0004") + Decimal("0.01") * len(dict_uses or {})
 
 
 class TestCatalog:
@@ -204,12 +229,27 @@ class TestSchemaEnforcementFailed:
 
     def test_streamed_turn(self) -> None:
         ns: type[SimpleNamespace] = SimpleNamespace
+        search, result, _ = SEARCH_THEN_BAD_INPUT
         client: AiAnthropicCompletions = _client()
         client.client.messages.create.return_value = iter(
             [
                 ns(type="message_start", message=ns(usage=_usage())),
-                ns(type="content_block_start", index=0, content_block=TOOL_BLOCK),
+                ns(type="content_block_start", index=0, content_block=search),
                 ns(type="content_block_stop", index=0),
+                ns(type="content_block_start", index=1, content_block=result),
+                ns(type="content_block_stop", index=1),
+                ns(
+                    type="content_block_delta",
+                    index=2,
+                    delta=ns(type="text_delta", text="Saving"),
+                ),
+                ns(type="content_block_start", index=3, content_block=TOOL_BLOCK),
+                ns(
+                    type="content_block_delta",
+                    index=3,
+                    delta=ns(type="input_json_delta", partial_json='"po"'),
+                ),
+                ns(type="content_block_stop", index=3),
                 ns(
                     type="message_delta",
                     delta=ns(stop_reason="schema_enforcement_failed"),
@@ -218,11 +258,40 @@ class TestSchemaEnforcementFailed:
                 ns(type="message_stop"),
             ]
         )
+        list_events: list[Any] = []
         with pytest.raises(StructuredOutputValidationError, match="schema"):
-            list(
-                client.send_conversation_streaming("sys", MESSAGES, tools=[STRICT_TOOL])
-            )
-        _assert_billed_once(client)
+            # Loop over the stream, keeping what the caller had already seen.
+            for event in client.send_conversation_streaming(
+                "sys", MESSAGES, tools=[STRICT_TOOL]
+            ):
+                list_events.append(event)
+        # The text had gone out; no finished turn follows it.
+        assert [(e.text, e.turn) for e in list_events] == [("Saving", None)]
+        _assert_billed_once(client, {"web_search": 1})
+
+    def test_blocking_turn_bills_the_search_it_ran(self) -> None:
+        client: AiAnthropicCompletions = _client()
+        client.client.messages.create.return_value = _schema_failed(
+            *SEARCH_THEN_BAD_INPUT
+        )
+        with pytest.raises(StructuredOutputValidationError, match="schema"):
+            client.send_conversation("sys", MESSAGES, tools=[STRICT_TOOL])
+        _assert_billed_once(client, {"web_search": 1})
+
+    @pytest.mark.asyncio
+    async def test_async_turn_bills_the_search_it_ran(self) -> None:
+        client: AiAnthropicCompletions = _client()
+        with (
+            patch.object(
+                client,
+                "_acreate_message",
+                AsyncMock(return_value=_schema_failed(*SEARCH_THEN_BAD_INPUT)),
+            ),
+            patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}),
+        ):
+            with pytest.raises(StructuredOutputValidationError, match="schema"):
+                await client.asend_conversation("sys", MESSAGES, tools=[STRICT_TOOL])
+        _assert_billed_once(client, {"web_search": 1})
 
     def test_structured_output(self) -> None:
         client: AiAnthropicCompletions = _client()
