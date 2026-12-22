@@ -29,6 +29,7 @@ from anthropic import APIConnectionError, APIStatusError, APITimeoutError
 from pydantic import ValidationError
 
 from ..ai_anthropic_base import AIAnthropicBase
+from ..ai_completions_exceptions import StructuredOutputValidationError
 from ..ai_base import (
     register_stream_closer,
     stream_caller_left,
@@ -116,6 +117,8 @@ class AICompletionsCapabilitiesAnthropic(AICompletionsCapabilitiesBase):
 
     # Context window sizes (max input tokens each model can handle).
     DICT_ANTHROPIC_CONTEXT_WINDOWS: ClassVar[dict[str, int]] = {
+        "claude-opus-5-6": 1_000_000,
+        "claude-sonnet-5-6": 1_000_000,
         "claude-fable-5-2": 1_000_000,
         "claude-sonnet-5-5": 1_000_000,
         "claude-haiku-5-5": 1_000_000,
@@ -178,7 +181,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         {
             "claude-fable-5-2",
             "claude-fable-5-1",
+            "claude-opus-5-6",
             "claude-opus-5-5",
+            "claude-sonnet-5-6",
             "claude-sonnet-5-5",
         }
     )
@@ -257,6 +262,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # Normal return with the padded encoded length.
         return 4 * ((int_bytes + 2) // 3)
 
+    # Claude Opus 5.6 and Sonnet 5.6 stop here, on a 200, when the output never
+    # matched the call's schema (structured output or a strict tool).
+    STOP_REASON_SCHEMA_FAILED: ClassVar[str] = "schema_enforcement_failed"
     STOP_REASON_MAX_TOKENS: ClassVar[str] = "max_tokens"
     STOP_REASON_TOOL_USE: ClassVar[str] = "tool_use"
     # Above this response budget, non-streaming Messages requests risk the
@@ -384,13 +392,15 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # date-suffixed snapshots).
         return [
             "claude-fable-5-2",  # most capable, premium tier
-            "claude-opus-5-5",  # current Opus-tier flagship
-            "claude-sonnet-5-5",  # latest speed/intelligence balance
+            "claude-opus-5-6",  # current Opus-tier flagship
+            "claude-sonnet-5-6",  # latest speed/intelligence balance
+            "claude-opus-5-5",  # previous Opus-tier flagship
+            "claude-sonnet-5-5",  # previous-generation Sonnet
             "claude-haiku-5-5",  # fastest, most cost-effective
             "claude-fable-5-1",  # previous premium tier
             "claude-fable-5",  # older premium tier
-            "claude-opus-5",  # previous Opus-tier flagship (default)
-            "claude-sonnet-5",  # previous-generation Sonnet
+            "claude-opus-5",  # older Opus (default)
+            "claude-sonnet-5",  # older Sonnet
             "claude-opus-4-8",  # older Opus
             "claude-opus-4-7",  # previous-generation Opus
             "claude-opus-4-6",  # older Opus
@@ -1460,6 +1470,13 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     f"Anthropic declined the request for model "
                     f"'{self.completions_model}' (stop_reason=refusal)."
                 )
+            self._raise_if_schema_failed(
+                str_finish_reason,
+                self._usage_from_tuple(
+                    self._extract_anthropic_usage(response),
+                    dict_cache_write=self._cache_write_kwargs(response),
+                ),
+            )
             raw_output_text: str = self._extract_response_text(response)
             if str_finish_reason == self.STOP_REASON_MAX_TOKENS:
                 self._raise_structured_token_limit_error(
@@ -1690,6 +1707,32 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         # Normal return with scalar conversation metadata.
         return dict_metadata
 
+    @classmethod
+    def _raise_if_schema_failed(
+        cls, str_stop_reason: str | None, usage: AITokenUsage | None = None
+    ) -> None:
+        """
+        Refuses an answer the API stopped because it never matched the schema.
+
+        Its text and tool calls may be cut off, so none of it is handed over.
+
+        Args:
+            str_stop_reason: The provider's stop reason.
+            usage: Tokens the call was billed for, when it is not metered yet.
+
+        Raises:
+            StructuredOutputValidationError: The schema was not met.
+        """
+        if str_stop_reason != cls.STOP_REASON_SCHEMA_FAILED:
+            # Early return: the turn stopped for another reason.
+            return
+        raise StructuredOutputValidationError(
+            "Claude's output did not match the request's schema (stop_reason "
+            f"{str_stop_reason}). Discard it and retry.",
+            usage=usage,
+            provider_engine="claude",
+        )
+
     @staticmethod
     def _raise_if_tool_call_cut_off(turn: AITurnResult) -> None:
         """
@@ -1836,8 +1879,14 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 self._raise_request_error(exception)
                 raise
             dict_state["container"] = self._container_id(response)
+            observed_turn: AiApiObservedCompletionsResultModel[AITurnResult] = (
+                self._observed_turn_result(response)
+            )
+            self._raise_if_schema_failed(
+                observed_turn.finish_reason, observed_turn.return_value.usage
+            )
             # Normal return with the observed conversation turn.
-            return self._observed_turn_result(response)
+            return observed_turn
 
         def _run_turns() -> list[AITurnResult]:
             list_parts: list[AITurnResult] = []
@@ -1930,8 +1979,14 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 self._raise_request_error(exception)
                 raise
             dict_state["container"] = self._container_id(response)
+            observed_turn: AiApiObservedCompletionsResultModel[AITurnResult] = (
+                self._observed_turn_result(response)
+            )
+            self._raise_if_schema_failed(
+                observed_turn.finish_reason, observed_turn.return_value.usage
+            )
             # Normal return with the observed conversation turn.
-            return self._observed_turn_result(response)
+            return observed_turn
 
         async def _run_turns() -> list[AITurnResult]:
             list_parts: list[AITurnResult] = []
@@ -2117,8 +2172,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     ),
                 )
                 accumulator: _MessageStreamAccumulator = dict_state["accumulator"]
-                # A tool call cut off mid-input is refused after metering, so
-                # the tokens are still counted.
+                # A failed schema or a tool call cut off mid-input is refused
+                # after metering, so the tokens are still counted.
+                self._raise_if_schema_failed(accumulator.stop_reason)
                 accumulator.raise_if_incomplete()
                 list_turns.append(self._build_turn_result(accumulator.response()))
                 if not self._should_resume(list_turns):
@@ -2470,6 +2526,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         usage: AITokenUsage = self._usage_from_tuple(
             tuple_usage, dict_cache_write=dict_cache_write
         )
+        self._raise_if_schema_failed(str_stop_reason, usage)
         # Normal return with the parsed result, or a billed failure raised.
         return self._parse_structured_output_json(
             raw_output_text=raw_output_text,

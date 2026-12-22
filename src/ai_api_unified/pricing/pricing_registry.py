@@ -54,6 +54,8 @@ _EFFECTIVE_GEMINI_DECISIONS: date = date(2026, 11, 11)
 _EFFECTIVE_OPENAI_REALTIME: date = date(2026, 12, 9)
 # Rates from the 2026-12-14 provider sweep.
 _EFFECTIVE_DEC: date = date(2026, 12, 14)
+# Claude Opus 5.6 and Sonnet 5.6 rates, read from both price lists.
+_EFFECTIVE_CLAUDE_5_6: date = date(2026, 12, 22)
 _SRC_OPENAI_MODELS: str = "https://developers.openai.com/api/docs/models/"
 # gpt-transcribe, the input-transcription model the OpenAI Realtime engine
 # turns on: billed per minute of transcribed user audio.
@@ -1290,6 +1292,14 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                     ("11.00", "55.00", "0.275", "13.75", "22.00"),
                 ),
                 (
+                    "us.anthropic.claude-opus-5-6",
+                    ("4.40", "22.00", "0.22", "5.50", "8.80"),
+                ),
+                (
+                    "us.anthropic.claude-sonnet-5-6",
+                    ("2.20", "11.00", "0.11", "2.75", "4.40"),
+                ),
+                (
                     "us.anthropic.claude-opus-5-5",
                     ("4.40", "22.00", "0.22", "5.50", "8.80"),
                 ),
@@ -1449,9 +1459,37 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
         ),
         # ── Anthropic completions (native API; cached rate is the documented
         # 0.1x prompt-cache read multiplier except where an entry's note says
-        # otherwise (Fable 5.x and the 5.5 models read cheaper). Cache writes bill above base input
+        # otherwise (Fable 5.x and the 5.5 and 5.6 models read cheaper). Cache writes bill above base input
         # and are priced per cache lifetime: 1.25x for the 5-minute TTL and 2x
         # for the 1-hour TTL) ────────────────────────────────────────────────
+        _info(
+            PROVIDER_ANTHROPIC,
+            "claude-opus-5-6",
+            _tok(
+                "4.00",
+                "20.00",
+                "0.20",
+                _SRC_ANTHROPIC_PRICING,
+                effective=_EFFECTIVE_CLAUDE_5_6,
+                write_5m_r="5.00",
+                write_1h_r="8.00",
+                notes="Cache reads bill at 0.05x base input, not the usual 0.1x.",
+            ),
+        ),
+        _info(
+            PROVIDER_ANTHROPIC,
+            "claude-sonnet-5-6",
+            _tok(
+                "2.00",
+                "10.00",
+                "0.10",
+                _SRC_ANTHROPIC_PRICING,
+                effective=_EFFECTIVE_CLAUDE_5_6,
+                write_5m_r="2.50",
+                write_1h_r="4.00",
+                notes="Cache reads bill at 0.05x base input, not the usual 0.1x.",
+            ),
+        ),
         _info(
             PROVIDER_ANTHROPIC,
             "claude-fable-5-2",
