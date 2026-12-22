@@ -9,6 +9,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 # Selection keys already reported this process; one warning per key.
 _SET_WARNED_DEPRECATED_SELECTIONS: set[str] = set()
+# The google-genai SDK's own Vertex variables. They back the library's
+# GOOGLE_* settings when those are unset (GKE Workload Identity sets these).
+STR_GENAI_USE_VERTEXAI_KEY: str = "GOOGLE_GENAI_USE_VERTEXAI"
+DICT_GOOGLE_STANDARD_FALLBACKS: dict[str, str] = {
+    "GOOGLE_PROJECT_ID": "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_LOCATION": "GOOGLE_CLOUD_LOCATION",
+}
+TUPLE_TRUTHY_ENV_VALUES: tuple[str, ...] = ("true", "1")
+STR_VERTEX_AUTH_METHOD: str = "service_account"
 
 
 def reset_deprecated_selection_warnings() -> None:
@@ -85,8 +94,52 @@ class EnvSettings(BaseSettings):
         if str_from_file is not None:
             # Early return with the models-file value.
             return str_from_file
+        str_standard: str | None = self._google_standard_setting(setting)
+        if str_standard is not None:
+            # Early return: the library's own setting is unset everywhere, so
+            # Google's standard variable supplies it.
+            return str_standard
         # Normal return with the default.
         return default
+
+    def _google_standard_setting(self, setting: str) -> str | None:
+        """
+        The value Google's standard Vertex variables supply for a library
+        Google setting, consulted last so the library's own variables and
+        models.json always win.
+
+        GOOGLE_GENAI_USE_VERTEXAI true (true or 1, any case) selects the
+        Vertex service-account/ADC method for GOOGLE_AUTH_METHOD;
+        GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION supply the project
+        and the location. Blank values count as unset.
+
+        Args:
+            setting: A settings key.
+
+        Returns:
+            The standard variable's value, or None when the key has no
+            standard variable or that variable is unset.
+        """
+        if setting == "GOOGLE_AUTH_METHOD":
+            str_use_vertex: str | None = self._raw_setting(STR_GENAI_USE_VERTEXAI_KEY)
+            if (
+                str_use_vertex is not None
+                and str_use_vertex.strip().lower() in TUPLE_TRUTHY_ENV_VALUES
+            ):
+                # Early return: Vertex requested through the SDK's variable.
+                return STR_VERTEX_AUTH_METHOD
+            # Early return: not requested.
+            return None
+        str_standard_key: str | None = DICT_GOOGLE_STANDARD_FALLBACKS.get(setting)
+        if str_standard_key is None:
+            # Early return: no standard variable for this key.
+            return None
+        str_value: str | None = self._raw_setting(str_standard_key)
+        if str_value is None or not str_value.strip():
+            # Early return: unset or blank.
+            return None
+        # Normal return with the standard variable's value.
+        return str_value.strip()
 
     @staticmethod
     def _warn_deprecated_selection(setting: str, value: Any) -> None:
