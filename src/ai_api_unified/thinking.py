@@ -269,8 +269,8 @@ LIST_EFFORT_LEVELS_WITH_OFF: list[AIThinkingLevel] = [
 #
 # Model classes, by name prefix, from the Anthropic thinking table
 # (platform.claude.com, cached 2026-10):
-#   always_on: Fable 5 / 5.1 / 5.2, Mythos, Opus 5.5 — thinking cannot be turned
-#       off; `output_config.effort` is the only control.
+#   always_on: Fable 5 / 5.1 / 5.2, Mythos, Opus 5.5 / 5.6, Sonnet 5.6 —
+#       thinking cannot be turned off; `output_config.effort` is the only control.
 #   adaptive:  Opus 5, Haiku 5.5, Sonnet 5, Opus 4.6-4.8, Sonnet 4.6 —
 #       `thinking: {type: adaptive}` plus effort; `{type: disabled}` for off.
 #   between_tools: Sonnet 5.5 — `{type: disabled}` is rejected; off is
@@ -290,6 +290,8 @@ TUPLE_CLAUDE_ALWAYS_ON_MARKERS: tuple[str, ...] = (
     "claude-fable-",
     "claude-mythos-",
     "claude-opus-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
 )
 TUPLE_CLAUDE_BETWEEN_TOOLS_MARKERS: tuple[str, ...] = ("claude-sonnet-5-5",)
 TUPLE_CLAUDE_BUDGET_MARKERS: tuple[str, ...] = (

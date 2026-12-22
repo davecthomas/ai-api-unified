@@ -100,6 +100,8 @@ models split into input / cached-input / output.
 | Bedrock | zai.glm-5 | 1.00 | n/a | 3.20 | high |
 | Bedrock | zai.glm-4.7 | 0.60 | n/a | 2.20 | high |
 | Bedrock | zai.glm-4.7-flash | 0.07 | n/a | 0.40 | high |
+| Anthropic | claude-opus-5-6 | 4.00 | 0.20 | 20.00 | high |
+| Anthropic | claude-sonnet-5-6 | 2.00 | 0.10 | 10.00 | high |
 | Anthropic | claude-fable-5-1 | 10.00 | 0.25 | 50.00 | high |
 | Anthropic | claude-opus-5-5 | 4.00 | 0.20 | 20.00 | high |
 | Anthropic | claude-fable-5 | 10.00 | 1.00 | 50.00 | high |
@@ -134,7 +136,9 @@ canceled. Rows added 2026-12-14 (GPT-6.2 and 6.3, gemini-4-neon, GLM 5.3 and
 the provider pricing pages and the AWS Price List API. From GPT-5.6 on, OpenAI
 bills a cache write at 1.25x input for 30 minutes and 2.5x for 12 hours
 (`cache_write_30m_per_1m` / `cache_write_12h_per_1m`). claude-fable-5-1 reads cache at 0.025x base input and
-claude-opus-5-5 at 0.05x, not the usual 0.1x. gemini-3.1-pro-preview is the
+the Opus and Sonnet 5.5 and 5.6 models at 0.05x, not the usual 0.1x. Rows
+added 2026-12-22 (Claude Opus 5.6 and Sonnet 5.6) come from the Anthropic
+pricing page and, for Bedrock, the AWS Price List API. gemini-3.1-pro-preview is the
 latest pro tier served by the Gemini API (preview-only as of 2026-08).
 Anthropic rates are the native-API list (added 2026-07 with the `claude`
 engine); the cached-input column is the documented 0.1x prompt-cache read rate.

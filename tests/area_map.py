@@ -318,6 +318,12 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
         "engine_gemini",
         "engine_bedrock",
     ),
+    "test_model_catalog_claude_5_6.py": (
+        "pricing",
+        "completions",
+        "engine_anthropic",
+        "engine_bedrock",
+    ),
     "test_model_catalog_dec_2026.py": (
         "pricing",
         "completions",

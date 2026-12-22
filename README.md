@@ -1,4 +1,4 @@
-# ai-api-unified 4.21.0
+# ai-api-unified 4.22.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -52,11 +52,11 @@ models is a configuration change: set the capability's engine and model in
 | Capability | Provider | Engine (`<section>.engine`) | Models |
 | --- | --- | --- | --- |
 | Completions | OpenAI | `openai`, `openai-responses` | `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` (default), `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano` ⚠ until 2027-04-01, `gpt-5.2`, `gpt-4.1` ⚠ until 2027-01-14, `gpt-4.1-mini` ⚠ until 2027-01-14, `gpt-4o` ⚠ until 2027-01-14, `gpt-4o-mini` ⚠ until 2027-01-14 |
-| Completions | Anthropic | `claude` | `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5` (default), `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-haiku-4-5` |
+| Completions | Anthropic | `claude` | `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5` (default), `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-haiku-4-5` |
 | Completions | Google | `google-gemini` | `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-argon` ⚠ until 2026-12-15, `gemini-3.8-flash` (default), `gemini-3.7-flash` ⚠, `gemini-3.6-flash`, `gemini-3.5-flash` ⚠, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` ⚠ until 2027-05-07, `gemini-3.1-pro-preview`, `gemini-2.5-pro` ⚠ until 2026-12-01, `gemini-2.5-flash` ⚠ until 2026-12-01, `gemini-2.5-flash-lite` |
 | Completions | Amazon Bedrock: Amazon Nova | `bedrock`, `nova` | `us.amazon.nova-2-lite-v1:0`, `amazon.nova-micro-v1:0`, `amazon.nova-lite-v1:0` (default), `amazon.nova-pro-v1:0` |
 | Completions | Amazon Bedrock: Amazon Ergo | `bedrock` | `us.amazon.ergo-1.0`, `global.amazon.ergo-1.0` |
-| Completions | Amazon Bedrock: Anthropic Claude | `bedrock`, `anthropic` | `us.anthropic.claude-fable-5-2`, `us.anthropic.claude-fable-5-1`, `us.anthropic.claude-opus-5-5`, `us.anthropic.claude-sonnet-5-5`, `us.anthropic.claude-haiku-5-5`, `us.anthropic.claude-opus-5`, `us.anthropic.claude-sonnet-5` |
+| Completions | Amazon Bedrock: Anthropic Claude | `bedrock`, `anthropic` | `us.anthropic.claude-fable-5-2`, `us.anthropic.claude-fable-5-1`, `us.anthropic.claude-opus-5-6`, `us.anthropic.claude-sonnet-5-6`, `us.anthropic.claude-opus-5-5`, `us.anthropic.claude-sonnet-5-5`, `us.anthropic.claude-haiku-5-5`, `us.anthropic.claude-opus-5`, `us.anthropic.claude-sonnet-5` |
 | Completions | Amazon Bedrock: DeepSeek | `bedrock` | `deepseek.v3.2`, `us.deepseek.r1-v1:0` ⚠ until 2027-03-30 |
 | Completions | Amazon Bedrock: Qwen (Alibaba) | `bedrock` | `qwen.qwen3-next-80b-a3b`, `qwen.qwen3-235b-a22b-2507-v1:0`, `qwen.qwen3-coder-next`, `qwen.qwen3-32b-v1:0` |
 | Completions | Amazon Bedrock: GLM (Z.ai) | `bedrock` | `us.zai.glm-5.4`, `global.zai.glm-5.4`, `us.zai.glm-5.3`, `global.zai.glm-5.3`, `zai.glm-5`, `zai.glm-4.7`, `zai.glm-4.7-flash` |
@@ -547,6 +547,7 @@ ANTHROPIC_API_KEY=...
 ```
 
 Models cataloged for the `claude` engine (alias model IDs):
+`claude-opus-5-6`, `claude-sonnet-5-6`,
 `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`,
 `claude-haiku-5-5`, `claude-fable-5-1`, `claude-fable-5`, `claude-opus-5`
 (default), `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4-7`,
@@ -554,12 +555,12 @@ Models cataloged for the `claude` engine (alias model IDs):
 tokens except `claude-haiku-4-5` at 200K), streaming, provider-side token
 counting, image inputs, and registry pricing. Structured output uses the Messages API JSON-schema response format,
 so `strict_schema_prompt` works on every cataloged model. On
-`claude-fable-5`, `claude-fable-5-1`, `claude-fable-5-2`, and
-`claude-opus-5-5`, whose thinking
+`claude-fable-5`, `claude-fable-5-1`, `claude-fable-5-2`,
+`claude-opus-5-5`, `claude-opus-5-6`, and `claude-sonnet-5-6`, whose thinking
 is always on and counts against `max_tokens`, pass a `max_response_tokens`
 well above the 2048 default so the budget covers thinking plus the JSON body.
-`claude-fable-5-1`, `claude-fable-5-2`, `claude-opus-5-5`, and
-`claude-sonnet-5-5` reject a forced tool choice, named or
+`claude-fable-5-1`, `claude-fable-5-2`, `claude-opus-5-5`, `claude-opus-5-6`,
+`claude-sonnet-5-5`, and `claude-sonnet-5-6` reject a forced tool choice, named or
 `AI_TOOL_CHOICE_ANY`, so
 `send_conversation(..., tool_choice=...)` raises `ValueError` on those models
 before any request is sent; leave `tool_choice` unset and name the tool in
@@ -654,7 +655,7 @@ How each engine applies a level:
 
 | Engine | Models | `off` | `minimal` | `low` / `medium` / `high` / `max` |
 |---|---|---|---|---|
-| `claude`, Bedrock Claude | Fable 5 / 5.1, Opus 5.5 (always on) | nearest: `low` | nearest: `low` | `output_config.effort` |
+| `claude`, Bedrock Claude | Fable 5 / 5.1 / 5.2, Opus 5.5 / 5.6, Sonnet 5.6 (always on) | nearest: `low` | nearest: `low` | `output_config.effort` |
 | `claude`, Bedrock Claude | Opus 5, Haiku 5.5, Sonnet 5, Opus 4.6 to 4.8, Sonnet 4.6 | `thinking.type: disabled` | nearest: `off` | `thinking.type: adaptive` + `output_config.effort` |
 | `claude`, Bedrock Claude | Sonnet 5.5 | `thinking.type: between_tools` | nearest: `off` | `thinking.type: adaptive` + `output_config.effort` |
 | `claude`, Bedrock Claude | Haiku 4.5, Sonnet 4.5, Opus 4.5, Opus 4.1, Sonnet 4, Opus 4, 3.7 Sonnet | omit `thinking` | nearest: `off` | `thinking.budget_tokens` 1024 / 4096 / 16384 / 32768, capped at `max_tokens` less 1024 kept for the answer |

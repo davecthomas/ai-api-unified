@@ -35,7 +35,11 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ai_api_unified.builtin_tools import builtin_tool_cost, uses_from_metadata
+from ai_api_unified.builtin_tools import (
+    builtin_tool_cost,
+    uses_from_metadata,
+    uses_metadata,
+)
 from ai_api_unified.pricing.model_pricing import AIModelPricing
 from ai_api_unified.pricing.pricing_registry import get_model_pricing
 
@@ -722,7 +726,8 @@ def summary_from_exception_usage(
     Args:
         exception: The failure; its `usage` attribute, when present, is an
             AITokenUsage-shaped object (input_tokens, output_tokens, ...),
-            and its `reported_usd_cost` and `reported_cost_source`, when
+            its `builtin_tool_uses` counts the built-in tools that ran, and
+            its `reported_usd_cost` and `reported_cost_source`, when
             present, are the reported cost and who reported it.
         float_elapsed_ms: Wall-clock provider time for the call.
 
@@ -769,6 +774,9 @@ def summary_from_exception_usage(
         provider_cache_write_12h_tokens=tuple_counts[7],
         provider_reported_usd_cost=usd_reported,
         provider_reported_cost_source=str_reported_source,
+        dict_metadata=uses_metadata(
+            getattr(exception, "builtin_tool_uses", None) or {}
+        ),
     )
 
 

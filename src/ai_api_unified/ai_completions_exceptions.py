@@ -82,6 +82,8 @@ class StructuredOutputValidationError(AiProviderRequestError, ValueError):
             when the provider reported none.
         raw_text: The answer's text after output redaction, for diagnostics.
         finish_reason: The normalized finish reason of the answer, as a string.
+        builtin_tool_uses: How many times each built-in tool ran before the
+            failure, so the cost report adds their fees.
     """
 
     def __init__(
@@ -92,6 +94,7 @@ class StructuredOutputValidationError(AiProviderRequestError, ValueError):
         raw_text: str | None = None,
         finish_reason: str | None = None,
         provider_engine: str | None = None,
+        builtin_tool_uses: dict[str, int] | None = None,
     ) -> None:
         super().__init__(
             message,
@@ -103,5 +106,6 @@ class StructuredOutputValidationError(AiProviderRequestError, ValueError):
         self.usage: AITokenUsage | None = usage
         self.raw_text: str | None = raw_text
         self.finish_reason: str | None = finish_reason
+        self.builtin_tool_uses: dict[str, int] = dict(builtin_tool_uses or {})
         # Normal return after storing the discarded answer's metadata.
         return None

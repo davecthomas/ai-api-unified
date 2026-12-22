@@ -4,6 +4,31 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.22.0
+
+### Added
+
+- Models: `claude-opus-5-6` and `claude-sonnet-5-6`, and on Bedrock
+  `us.anthropic.claude-opus-5-6` and `us.anthropic.claude-sonnet-5-6`. They
+  cost the same as the 5.5 models, which stay available. No default model
+  changes.
+- Both 5.6 models can stop with `schema_enforcement_failed` when the output
+  never matched a structured output schema or a strict tool. The `claude`
+  engine raises `StructuredOutputValidationError` and hands over no finished
+  turn or tool calls. The call is still metered, with the fee of any built-in
+  tool that ran. A fallback chain that opts into `INVALID_OUTPUT` tries its
+  next model.
+- A stream learns of the failure only at its end. Text and thinking pieces
+  already sent stay with the caller, who has to discard them, and a chain
+  does not switch models once a piece has gone out.
+
+### Upgrade note
+
+- Thinking is always on for both 5.6 models, so `thinking="off"` runs at `low`.
+  On Sonnet 5.5, `off` still turns it off.
+- Claude Opus 5.6 needs 30-day data retention on the Anthropic account. Under
+  zero data retention, keep `claude-opus-5-5`.
+
 ## 4.21.0
 
 ### Added
