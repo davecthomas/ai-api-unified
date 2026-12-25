@@ -317,7 +317,8 @@ DEFAULT_OPENAI_STT_MODEL: str = "gpt-transcribe"
 DEFAULT_GEMINI_STT_MODEL: str = "gemini-3.5-flash-lite"
 # Google Cloud Speech-to-Text, used with a service account.
 GOOGLE_CLOUD_STT_MODEL: str = "cloud-speech-to-text"
-DEFAULT_ELEVENLABS_STT_MODEL: str = "scribe_v1"
+# ElevenLabs marks scribe_v1 deprecated and names scribe_v2 as its replacement.
+DEFAULT_ELEVENLABS_STT_MODEL: str = "scribe_v2"
 
 # ── Speech to speech ────────────────────────────────────────────────────────
 

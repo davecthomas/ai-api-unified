@@ -52,7 +52,8 @@ def fresh_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
         ("bedrock", "zai.glm-4.7", DEPRECATED, date(2027, 3, 30), "zai.glm-5"),
         ("bedrock", "zai.glm-4.7-flash", DEPRECATED, date(2027, 3, 30), None),
-        ("elevenlabs", "scribe_v1", DEPRECATED, None, None),
+        ("elevenlabs", "scribe_v2", ACTIVE, None, None),
+        ("elevenlabs", "scribe_v1", DEPRECATED, None, "scribe_v2"),
         (
             "google",
             "gemini-embedding-001",
@@ -190,20 +191,29 @@ class TestVoiceEngineSpeechToText:
         # Normal return with a bound call and the provider fake.
         return lambda: AIVoiceElevenLabs.speech_to_text(fake_self, b"audio"), convert
 
-    def test_elevenlabs_warns_and_transcribes(self) -> None:
+    def test_elevenlabs_sends_scribe_v2(self) -> None:
         call, convert = self._elevenlabs()
-        with pytest.warns(DeprecationWarning, match="scribe_v1"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             assert call() == "hello"
-        assert convert.called
+        assert convert.call_args.kwargs["model_id"] == "scribe_v2"
 
-    def test_strict_mode_refuses_elevenlabs(
+    def test_strict_mode_still_transcribes(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         call, convert = self._elevenlabs()
         monkeypatch.setenv("AI_STRICT_DEPRECATIONS", "true")
-        with pytest.raises(AiProviderConfigurationError, match="scribe_v1"):
-            call()
-        assert not convert.called
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert call() == "hello"
+        assert convert.called
+
+    def test_strict_mode_refuses_scribe_v1(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("AI_STRICT_DEPRECATIONS", "true")
+        with pytest.raises(AiProviderConfigurationError, match="scribe_v2"):
+            enforce_model_lifecycle("elevenlabs", "scribe_v1")
 
     def test_openai_voice_refuses_a_retired_transcriber(self) -> None:
         pytest.importorskip("openai")

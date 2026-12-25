@@ -4,6 +4,16 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.23.1
+
+### Fixed
+
+- ElevenLabs transcription sends `scribe_v2`. `scribe_v1` stays deprecated,
+  with no end date, and names `scribe_v2` as its replacement. Strict
+  deprecations no longer block ElevenLabs transcription.
+- The README lists both Google speech-to-text models: `gemini-3.5-flash-lite`
+  by default, and `cloud-speech-to-text` for a service account.
+
 ## 4.23.0
 
 ### Added

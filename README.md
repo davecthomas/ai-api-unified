@@ -1,4 +1,4 @@
-# ai-api-unified 4.23.0
+# ai-api-unified 4.23.1
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -81,8 +81,8 @@ models is a configuration change: set the capability's engine and model in
 | Text to speech | ElevenLabs | `elevenlabs` | `eleven_multilingual_v2` (default), `eleven_v3`, `eleven_flash_v2_5` |
 | Text to speech | Microsoft Azure | `azure` | `neural`, `neural_hd`, `openai_neural`, `openai_hd` voice families |
 | Speech to text | OpenAI | `openai` | `gpt-transcribe` |
-| Speech to text | Google | `google` | Google Cloud Speech-to-Text |
-| Speech to text | ElevenLabs | `elevenlabs` | `scribe_v1` ⚠ |
+| Speech to text | Google | `google` | `gemini-3.5-flash-lite` (default), `cloud-speech-to-text` |
+| Speech to text | ElevenLabs | `elevenlabs` | `scribe_v2` (default), `scribe_v1` ⚠ |
 | Speech to speech | Amazon Bedrock: Nova Sonic | `nova-sonic` | `amazon.nova-2-5-sonic` (default), `amazon.nova-2-sonic-v1:0` |
 | Speech to speech | OpenAI | `openai-realtime` | `gpt-realtime-2.1` (default), `gpt-realtime-2.1-mini`, `gpt-realtime-1.5`, `gpt-realtime-2` ⚠ until 2027-06-01, `gpt-realtime` ⚠ until 2027-01-20 |
 <!-- supported-models:end -->
@@ -1959,7 +1959,8 @@ document = catalog.model_dump_json()   # prices are strings, so none is rounded
 - Token prices are `None` when the registry has no price or the model is billed
   another way. `use.pricing` has the full price, with cached rates and
   long-prompt tiers. For text to speech, the input price is the text rate.
-- `elevenlabs` transcribes through its voice client.
+- `elevenlabs` transcribes through its voice client, which sends `scribe_v2`.
+  `scribe_v1` is deprecated and is not sent.
   `speech_to_text_with_fallback` takes only `openai` and `google`.
 - `has_known_models` is `False` for `openai-compatible` and `azure-openai`: the
   server or resource decides what they run.

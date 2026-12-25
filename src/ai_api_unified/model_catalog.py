@@ -347,6 +347,7 @@ _TUPLE_GOOGLE_VIDEOS_UNLISTED: tuple[str, ...] = (
 )
 _TUPLE_NOVA_REEL_UNLISTED: tuple[str, ...] = ("amazon.nova-reel-v1:0",)
 _TUPLE_NOVA_SONIC_UNLISTED: tuple[str, ...] = ("amazon.nova-sonic-v1:0",)
+_TUPLE_ELEVENLABS_STT_UNLISTED: tuple[str, ...] = ("scribe_v1",)
 
 # Every other name AiBedrockCompletions answers to. The token does not limit
 # the model: each of these runs any Bedrock model, with the same default.
@@ -613,14 +614,15 @@ _TUPLE_ENGINE_ENTRIES: tuple[_EngineEntry, ...] = (
         default_model=DEFAULT_GEMINI_STT_MODEL,
         models=(DEFAULT_GEMINI_STT_MODEL, GOOGLE_CLOUD_STT_MODEL),
     ),
-    # The ElevenLabs voice client transcribes. speech_to_text_with_fallback
-    # does not take this engine.
+    # The ElevenLabs voice client transcribes with scribe_v2.
+    # speech_to_text_with_fallback does not take this engine.
     _EngineEntry(
         capability=AIModelCapability.SPEECH_TO_TEXT,
         engine="elevenlabs",
         provider=PROVIDER_ELEVENLABS,
         default_model=DEFAULT_ELEVENLABS_STT_MODEL,
         models=(DEFAULT_ELEVENLABS_STT_MODEL,),
+        unlisted_models=_TUPLE_ELEVENLABS_STT_UNLISTED,
     ),
     _EngineEntry(
         capability=AIModelCapability.SPEECH_TO_SPEECH,
