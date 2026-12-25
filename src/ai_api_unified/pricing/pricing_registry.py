@@ -1939,12 +1939,17 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             replacement="amazon.nova-2-5-sonic",
         ),
         # ── ElevenLabs speech to text ───────────────────────────────────────
-        # ElevenLabs points to scribe_v2 and gives no end date. The engine
-        # always transcribes with this model, so there is none to switch to.
+        # ElevenLabs marks scribe_v1 deprecated, names scribe_v2 as its
+        # replacement, and gives no end date. The voice client sends scribe_v2.
+        _info(
+            PROVIDER_ELEVENLABS,
+            "scribe_v2",
+        ),
         _info(
             PROVIDER_ELEVENLABS,
             "scribe_v1",
             status=ModelLifecycleStatus.DEPRECATED,
+            replacement="scribe_v2",
         ),
         # ── Bedrock / Titan embeddings ──────────────────────────────────────
         _info(
