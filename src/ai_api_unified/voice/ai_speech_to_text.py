@@ -18,8 +18,8 @@ Engines:
 
 A failure moves to the next engine when it carries a fallback reason in
 `fallback_reasons` (by default: unavailable, rate limited, quota exhausted,
-auth rejected, model unavailable), or when the engine has no key or its SDK
-extra is not installed. Any other failure (a bad request, an audio format
+auth rejected, model unavailable), or when the engine has no key, its SDK
+extra is not installed, or its model is retired. Any other failure (a bad request, an audio format
 the provider rejects) stops the chain and is raised as it is. When every
 engine fails, AiSpeechToTextFallbackError names each attempt.
 
@@ -50,6 +50,11 @@ from ai_api_unified.engine_models import (
     DEFAULT_GEMINI_STT_MODEL,
     DEFAULT_OPENAI_STT_MODEL,
     GOOGLE_CLOUD_STT_MODEL,
+)
+from ai_api_unified.pricing.pricing_registry import (
+    PROVIDER_GOOGLE,
+    PROVIDER_OPENAI,
+    enforce_model_lifecycle,
 )
 from ai_api_unified.util.env_settings import EnvSettings
 from ai_api_unified.util.log_safety import describe_exception
@@ -370,6 +375,11 @@ def _transcribe_once(
     """One attempt on one engine; SDK failures come back typed."""
     from ai_api_unified.ai_provider_error_mapping import map_provider_exception
 
+    # A retired model fails here, and the chain moves to the next engine.
+    enforce_model_lifecycle(
+        PROVIDER_OPENAI if str_engine == STT_ENGINE_OPENAI else PROVIDER_GOOGLE,
+        str_model,
+    )
     callable_attempt: Callable[[], AISpeechToTextResult]
     if str_engine == STT_ENGINE_OPENAI:
         callable_attempt = lambda: _openai_transcribe(  # noqa: E731
@@ -537,7 +547,8 @@ def _moves_on(
         exception,
         (AiProviderConfigurationError, AiProviderDependencyUnavailableError),
     ):
-        # Early return: this engine has no key or no SDK; another may.
+        # Early return: this engine has no key, no SDK, or a retired model;
+        # another may work.
         return True
     if isinstance(exception, AiProviderRequestError):
         # Early return with the reason check.

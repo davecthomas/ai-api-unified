@@ -15,6 +15,7 @@ from pydantic import Field
 from requests import ConnectTimeout
 
 from ..engine_models import DEFAULT_ELEVENLABS_STT_MODEL
+from ..pricing.pricing_registry import PROVIDER_ELEVENLABS, enforce_model_lifecycle
 from ..util import EnvSettings, is_hex_enabled
 from .ai_voice_base import (
     AiApiObservedTtsResultModel,
@@ -523,6 +524,7 @@ class AIVoiceElevenLabs(AIVoiceBase):
 
     # ------------- speech-to-text ------------------------ --------------- #
     def speech_to_text(self, audio_bytes: bytes, language: str | None = None) -> str:
+        enforce_model_lifecycle(PROVIDER_ELEVENLABS, DEFAULT_ELEVENLABS_STT_MODEL)
         audio_buf: BytesIO = BytesIO(audio_bytes)
         result = self.client.speech_to_text.convert(
             file=audio_buf,

@@ -154,6 +154,8 @@ class TestEngines:
         with (
             _env(),
             patch("ai_api_unified.ai_bedrock_base.boto3") as boto3,
+            # Nova Reel is retired; this test is about whose keys are used.
+            patch("ai_api_unified.videos.ai_bedrock_videos.enforce_model_lifecycle"),
         ):
             AIFactory.get_ai_video_client(
                 video_engine="nova-reel",

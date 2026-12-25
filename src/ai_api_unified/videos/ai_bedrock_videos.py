@@ -19,6 +19,10 @@ from ai_api_unified.ai_base import (
 )
 from ai_api_unified.ai_bedrock_base import AIBedrockBase
 from ai_api_unified.engine_models import DEFAULT_NOVA_REEL_MODEL
+from ai_api_unified.pricing.pricing_registry import (
+    PROVIDER_BEDROCK,
+    enforce_model_lifecycle,
+)
 from ai_api_unified.util.env_settings import EnvSettings
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -98,6 +102,7 @@ class AINovaReelVideos(AIBedrockBase, AIBaseVideos):
             or self.DEFAULT_VIDEO_MODEL
         )
         resolved_model = resolved_model.strip() or self.DEFAULT_VIDEO_MODEL
+        enforce_model_lifecycle(PROVIDER_BEDROCK, resolved_model)
         AIBedrockBase.__init__(self, model=resolved_model, **kwargs)
         AIBaseVideos.__init__(self, model=resolved_model)
         self.video_model_name: str = resolved_model

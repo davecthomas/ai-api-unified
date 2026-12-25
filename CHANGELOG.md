@@ -17,8 +17,24 @@ version lives in `pyproject.toml` (see the README release section).
   imports no provider SDK. The lists and defaults are unchanged, and the names
   the engine modules export still import from there.
 
+### Changed
+
+- Bedrock image and video clients now fail at construction with
+  `AiProviderConfigurationError`. AWS ended Nova Canvas and Nova Reel on
+  2026-09-30 and names no replacement. Use the `openai` or `google-gemini`
+  image engine and the `google-gemini` video engine.
+- `zai.glm-4.7` and `zai.glm-4.7-flash` are deprecated: AWS ends both on
+  2027-03-30. ElevenLabs `scribe_v1` is deprecated with no end date. Each logs
+  a warning once per process. With strict deprecations on, each is refused, and
+  for `scribe_v1` that means all ElevenLabs transcription.
+- `gemini-embedding-001` stays active. Its record now carries 2028-05-14, the
+  earliest day Google may shut it down, and its replacement.
+
 ### Fixed
 
+- Retired and deprecated models are now caught on Bedrock images, Bedrock
+  video, Nova Sonic, and speech to text. A retired model in a speech-to-text
+  fallback chain moves the chain to the next engine.
 - `ai_api_unified.__version__` stays a string. Turning on OpenTelemetry
   instrumentation replaced it with the module of the same name.
 - The README said every Bedrock model except Nova can classify. Only Ergo,

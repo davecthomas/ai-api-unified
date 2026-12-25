@@ -95,6 +95,7 @@ from .pricing.model_pricing import (
 from .pricing.pricing_registry import (
     PROVIDER_ANTHROPIC,
     PROVIDER_BEDROCK,
+    PROVIDER_ELEVENLABS,
     PROVIDER_GOOGLE,
     PROVIDER_OPENAI,
     PROVIDER_TYPESAFE,
@@ -104,7 +105,6 @@ from .pricing.pricing_registry import (
 
 # Providers with engines but no entry in the pricing registry.
 PROVIDER_AZURE: str = "azure"
-PROVIDER_ELEVENLABS: str = "elevenlabs"
 PROVIDER_OPENAI_COMPATIBLE: str = "openai-compatible"
 
 
@@ -216,7 +216,8 @@ class AICatalogModel(BaseModel):
             record is active: no provider notice is recorded for it.
         sunset_date: The last day the provider serves it, or served it. A
             deprecated model can have a past date when the provider answers
-            its name with a newer model.
+            its name with a newer model. On an active model it is the
+            earliest day the provider may withdraw it, not a planned one.
         recommended_replacement: The model to move to, when one is recorded.
         uses: What it is used for, with the engines and price of each.
     """
@@ -329,6 +330,8 @@ _TUPLE_GOOGLE_VIDEOS_UNLISTED: tuple[str, ...] = (
     "veo-3.0-fast-generate-001",
     "veo-2.0-generate-001",
 )
+_TUPLE_NOVA_REEL_UNLISTED: tuple[str, ...] = ("amazon.nova-reel-v1:0",)
+_TUPLE_NOVA_SONIC_UNLISTED: tuple[str, ...] = ("amazon.nova-sonic-v1:0",)
 
 # Every other name AiBedrockCompletions answers to. The token does not limit
 # the model: each of these runs any Bedrock model, with the same default.
@@ -550,6 +553,7 @@ _TUPLE_ENGINE_ENTRIES: tuple[_EngineEntry, ...] = (
         provider=PROVIDER_BEDROCK,
         default_model=DEFAULT_NOVA_REEL_MODEL,
         models=(DEFAULT_NOVA_REEL_MODEL,),
+        unlisted_models=_TUPLE_NOVA_REEL_UNLISTED,
         aliases=("nova", "nova-reel"),
     ),
     _EngineEntry(
@@ -614,6 +618,7 @@ _TUPLE_ENGINE_ENTRIES: tuple[_EngineEntry, ...] = (
         provider=PROVIDER_BEDROCK,
         default_model=DEFAULT_NOVA_SONIC_MODEL,
         models=TUPLE_NOVA_SONIC_MODELS,
+        unlisted_models=_TUPLE_NOVA_SONIC_UNLISTED,
     ),
 )
 

@@ -271,6 +271,13 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     # Pricing registry
     "test_model_pricing.py": ("pricing",),
     "test_model_catalog.py": AREAS,
+    "test_lifecycle_checks_every_engine.py": (
+        "pricing",
+        "images",
+        "videos",
+        "voice",
+        "engine_bedrock",
+    ),
     "test_readme_supported_models.py": (
         "core",
         "completions",

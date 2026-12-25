@@ -95,6 +95,7 @@ PROVIDER_BEDROCK: str = "bedrock"
 PROVIDER_ANTHROPIC: str = "anthropic"
 PROVIDER_VOYAGE: str = "voyage"
 PROVIDER_TYPESAFE: str = "typesafe"
+PROVIDER_ELEVENLABS: str = "elevenlabs"
 
 
 def _tok(
@@ -1019,6 +1020,11 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             PROVIDER_GOOGLE,
             "gemini-embedding-001",
             _tok("0.15", None, None, _SRC_GOOGLE, notes="Batch $0.075/1M."),
+            # Active: Google lists it as a current model and gives this as the
+            # earliest day it may shut down. The two models' vectors do not
+            # mix, so moving means embedding stored text again.
+            sunset=date(2028, 5, 14),
+            replacement="gemini-embedding-2",
         ),
         _info(
             PROVIDER_GOOGLE,
@@ -1881,6 +1887,10 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 notes="Bedrock lists no prompt caching for this model, so no cache write "
                 "rate applies.",
             ),
+            status=ModelLifecycleStatus.DEPRECATED,
+            sunset=date(2027, 3, 30),
+            # AWS names no replacement; this is the next GLM it serves.
+            replacement="zai.glm-5",
         ),
         _info(
             PROVIDER_BEDROCK,
@@ -1894,6 +1904,46 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 notes="Bedrock lists no prompt caching for this model, so no cache write "
                 "rate applies.",
             ),
+            # No replacement: AWS names none, and every other GLM it serves
+            # costs many times more.
+            status=ModelLifecycleStatus.DEPRECATED,
+            sunset=date(2027, 3, 30),
+        ),
+        # ── Bedrock / Nova Canvas, Nova Reel, first Nova Sonic ──────────────
+        # AWS ended all four and names no replacement. Bedrock has no other
+        # image or video model this library runs.
+        _info(
+            PROVIDER_BEDROCK,
+            "amazon.nova-canvas-v1:0",
+            status=ModelLifecycleStatus.RETIRED,
+            sunset=date(2026, 9, 30),
+        ),
+        _info(
+            PROVIDER_BEDROCK,
+            "amazon.nova-reel-v1:0",
+            status=ModelLifecycleStatus.RETIRED,
+            sunset=date(2026, 9, 30),
+        ),
+        _info(
+            PROVIDER_BEDROCK,
+            "amazon.nova-reel-v1:1",
+            status=ModelLifecycleStatus.RETIRED,
+            sunset=date(2026, 9, 30),
+        ),
+        _info(
+            PROVIDER_BEDROCK,
+            "amazon.nova-sonic-v1:0",
+            status=ModelLifecycleStatus.RETIRED,
+            sunset=date(2026, 9, 14),
+            replacement="amazon.nova-2-5-sonic",
+        ),
+        # ── ElevenLabs speech to text ───────────────────────────────────────
+        # ElevenLabs points to scribe_v2 and gives no end date. The engine
+        # always transcribes with this model, so there is none to switch to.
+        _info(
+            PROVIDER_ELEVENLABS,
+            "scribe_v1",
+            status=ModelLifecycleStatus.DEPRECATED,
         ),
         # ── Bedrock / Titan embeddings ──────────────────────────────────────
         _info(

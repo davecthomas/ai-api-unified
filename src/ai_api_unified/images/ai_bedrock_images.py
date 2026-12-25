@@ -17,6 +17,7 @@ from ..ai_base import (
     AiApiObservedImagesResultModel,
 )
 from ..engine_models import DEFAULT_NOVA_CANVAS_MODEL
+from ..pricing.pricing_registry import PROVIDER_BEDROCK, enforce_model_lifecycle
 from ..util.env_settings import EnvSettings
 
 from ..ai_bedrock_base import AIBedrockBase
@@ -155,6 +156,7 @@ class AINovaCanvasImages(AIBedrockBase, AIBaseImages):
             or self.DEFAULT_MODEL_ID
         )
         resolved_model = resolved_model.strip() or self.DEFAULT_MODEL_ID
+        enforce_model_lifecycle(PROVIDER_BEDROCK, resolved_model)
         self.image_model_name: str = resolved_model
         AIBedrockBase.__init__(self, model=resolved_model, **kwargs)
         AIBaseImages.__init__(self, model=resolved_model)

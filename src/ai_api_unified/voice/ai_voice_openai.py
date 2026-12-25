@@ -27,7 +27,11 @@ from ai_api_unified.middleware.observability_runtime import (
     TOKEN_COUNT_SOURCE_PROVIDER,
 )
 from ai_api_unified.engine_models import DEFAULT_OPENAI_STT_MODEL
-from ai_api_unified.pricing.pricing_registry import PROVIDER_OPENAI, get_model_pricing
+from ai_api_unified.pricing.pricing_registry import (
+    PROVIDER_OPENAI,
+    enforce_model_lifecycle,
+    get_model_pricing,
+)
 from ai_api_unified.speech_to_speech.ai_speech_to_speech_base import (
     COST_SOURCE_SPEECH_TOKENS,
     AISpeechUsage,
@@ -911,6 +915,8 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         logger = logging.getLogger(__name__)
         chunk_length_s = 30
         overlap_s = 5
+
+        enforce_model_lifecycle(PROVIDER_OPENAI, self.STT_MODEL)
 
         # Load audio into a time-addressable segment
         try:

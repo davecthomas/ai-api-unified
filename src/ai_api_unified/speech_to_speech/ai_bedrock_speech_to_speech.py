@@ -43,7 +43,11 @@ from ..ai_bedrock_base import AIBedrockBase
 from ..ai_provider_exceptions import AiFallbackReason, AiProviderRequestError
 from ..engine_models import DEFAULT_NOVA_SONIC_MODEL, TUPLE_NOVA_SONIC_MODELS
 from ..pricing.model_pricing import AIModelPricing
-from ..pricing.pricing_registry import PROVIDER_BEDROCK, get_model_pricing
+from ..pricing.pricing_registry import (
+    PROVIDER_BEDROCK,
+    enforce_model_lifecycle,
+    get_model_pricing,
+)
 from .ai_speech_to_speech_base import (
     CLOSE_DRAIN_SECONDS,
     SESSION_END_IDLE,
@@ -982,6 +986,7 @@ class AINovaSonicSpeechToSpeech(AIBedrockBase, AIBaseSpeechToSpeech):
                 bedrock_client.
         """
         resolved_model: str = model or DEFAULT_NOVA_SONIC_MODEL
+        enforce_model_lifecycle(PROVIDER_BEDROCK, resolved_model)
         AIBedrockBase.__init__(self, model=resolved_model, **kwargs)
 
     def list_model_names(self) -> list[str]:
