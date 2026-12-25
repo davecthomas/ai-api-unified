@@ -12,8 +12,8 @@ version lives in `pyproject.toml` (see the README release section).
   such as "Text-to-speech model optimized for quality" for `tts-1-hd`.
   `description_source` is `published` when the text is quoted from the page in
   `description_url`, and `library` when nothing usable is published and the
-  text is this library's sentence for the capability. 161 of the 186 models
-  have a quoted description. Of the other 25, 24 are retired.
+  text is this library's sentence for the capability. 162 of the 186 models
+  have a quoted description. The other 24 are retired.
 - Each use has a `purpose`: what its capability is for, the same sentence for
   every model.
 - `descriptions_checked_on` on the catalog is the day the quotes were last

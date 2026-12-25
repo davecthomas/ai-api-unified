@@ -43,6 +43,10 @@ DATE_DESCRIPTIONS_CHECKED: date = date(2026, 12, 25)
 _URL_OPENAI_MODEL: str = "https://developers.openai.com/api/docs/models/"
 _URL_CLAUDE_MODELS: str = "https://platform.claude.com/docs/en/models/overview"
 _URL_GEMINI_MODELS: str = "https://ai.google.dev/gemini-api/docs/models"
+# Google Cloud's page for the three Veo 3.1 models that are still served.
+_URL_VEO_3_1: str = (
+    "https://docs.cloud.google.com/gemini/platform/models/veo/3-1-generate"
+)
 _URL_BEDROCK_CARDS: str = (
     "https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-"
 )
@@ -544,9 +548,9 @@ _DICT_GEMINI_PAGES: dict[str, tuple[str, str]] = {
         "Gemini Omni Flash is a high-performance model for fast, conversational "
         "video generation and editing.",
     ),
-    "veo-3.1-generate-001": ("veo-3.1-generate-preview", _STR_VEO_3_1),
+    # The preview pages open with a shutdown notice, so only the retired
+    # previews link to them. The active Veo models link to _URL_VEO_3_1.
     "veo-3.1-generate-preview": ("veo-3.1-generate-preview", _STR_VEO_3_1),
-    "veo-3.1-lite-generate-001": ("veo-3.1-lite-generate-preview", _STR_VEO_3_1_LITE),
     "veo-3.1-lite-generate-preview": (
         "veo-3.1-lite-generate-preview",
         _STR_VEO_3_1_LITE,
@@ -693,6 +697,16 @@ DICT_PUBLISHED_DESCRIPTIONS: dict[tuple[str, str], PublishedDescription] = {
         )
         for str_model, (str_page, str_text) in _DICT_GEMINI_PAGES.items()
     },
+    **{
+        (PROVIDER_GOOGLE, str_model): PublishedDescription(
+            "Veo 3.1 is our latest line of video generation models.", _URL_VEO_3_1
+        )
+        for str_model in (
+            "veo-3.1-generate-001",
+            "veo-3.1-fast-generate-001",
+            "veo-3.1-lite-generate-001",
+        )
+    },
     (PROVIDER_GOOGLE, "cloud-speech-to-text"): PublishedDescription(
         "Cloud Speech-to-Text is an API that lets you integrate Google's speech "
         "recognition technologies into your developer applications.",
@@ -738,7 +752,6 @@ FROZENSET_MODELS_WITHOUT_PUBLISHED_DESCRIPTION: frozenset[tuple[str, str]] = fro
         (PROVIDER_GOOGLE, "imagen-4.0-generate-001"),
         (PROVIDER_GOOGLE, "imagen-4.0-ultra-generate-001"),
         (PROVIDER_GOOGLE, "imagen-4.0-fast-generate-001"),
-        (PROVIDER_GOOGLE, "veo-3.1-fast-generate-001"),
         (PROVIDER_GOOGLE, "veo-3.1-fast-generate-preview"),
         (PROVIDER_GOOGLE, "veo-3.0-generate-001"),
         (PROVIDER_GOOGLE, "veo-3.0-fast-generate-001"),
