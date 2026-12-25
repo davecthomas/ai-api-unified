@@ -4,6 +4,16 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.23.1
+
+### Fixed
+
+- ElevenLabs transcription sends `scribe_v2`. `scribe_v1` stays deprecated,
+  with no end date, and names `scribe_v2` as its replacement. Strict
+  deprecations no longer block ElevenLabs transcription.
+- The README lists both Google speech-to-text models: `gemini-3.5-flash-lite`
+  by default, and `cloud-speech-to-text` for a service account.
+
 ## 4.23.0
 
 ### Added
@@ -24,11 +34,9 @@ version lives in `pyproject.toml` (see the README release section).
   2026-09-30 and names no replacement. Use the `openai` or `google-gemini`
   image engine and the `google-gemini` video engine.
 - `zai.glm-4.7` and `zai.glm-4.7-flash` are deprecated: AWS ends both on
-  2027-03-30. Each logs a warning once per process. With strict deprecations
-  on, each is refused.
-- ElevenLabs transcription sends `scribe_v2`. `scribe_v1` stays deprecated,
-  with no end date, and names `scribe_v2` as its replacement. The client no
-  longer sends `scribe_v1`, so strict deprecations do not block transcription.
+  2027-03-30. ElevenLabs `scribe_v1` is deprecated with no end date. Each logs
+  a warning once per process. With strict deprecations on, each is refused, and
+  for `scribe_v1` that means all ElevenLabs transcription.
 - `gemini-embedding-001` stays active. Its record now carries 2028-05-14, the
   earliest day Google may shut it down, and its replacement.
 
