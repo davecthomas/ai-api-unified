@@ -21,6 +21,7 @@ from ai_api_unified import (
     AICatalogEngine,
     AICatalogModel,
     AICatalogModelUse,
+    AIDescriptionSource,
     AIModelCapability,
     AIModelCatalog,
     ModelLifecycleStatus,
@@ -32,6 +33,12 @@ from ai_api_unified.ai_provider_registry import (
     DICT_TUPLE_AI_PROVIDER_REGISTRY,
 )
 from ai_api_unified.engine_models import DECISIONS_PRICING_MODEL_PREFIX
+from ai_api_unified.model_descriptions import (
+    DATE_DESCRIPTIONS_CHECKED,
+    DICT_PUBLISHED_DESCRIPTIONS,
+    FROZENSET_MODELS_WITHOUT_PUBLISHED_DESCRIPTION,
+    PublishedDescription,
+)
 from ai_api_unified.pricing import DICT_MODEL_INFO
 from ai_api_unified.voice.ai_speech_to_text import list_speech_to_text_engines
 
@@ -479,6 +486,121 @@ class TestLifecycleAndPricing:
         assert dict_model["capabilities"] == ["completions", "classification"]
         assert dict_model["uses"][0]["input_usd_per_1m_tokens"] == "0.10"
         assert AIModelCatalog.model_validate_json(str_json) == CATALOG
+
+
+class TestDescriptions:
+    def test_every_model_is_quoted_or_named_as_having_nothing_published(
+        self,
+    ) -> None:
+        set_library: set[tuple[str, str]] = {
+            key
+            for key, model in DICT_MODELS.items()
+            if model.description_source is AIDescriptionSource.LIBRARY
+        }
+        # A new model must get a quote, or be named as having none.
+        assert set_library == set(FROZENSET_MODELS_WITHOUT_PUBLISHED_DESCRIPTION)
+
+    def test_every_recorded_quote_belongs_to_a_catalog_model(self) -> None:
+        set_used: set[tuple[str, PublishedDescription]] = {
+            (model.provider, PublishedDescription(model.description, url))
+            for model in CATALOG.models
+            if (url := model.description_url) is not None
+        }
+        set_recorded: set[tuple[str, PublishedDescription]] = {
+            (str_provider, published)
+            for (str_provider, _), published in DICT_PUBLISHED_DESCRIPTIONS.items()
+        }
+        # A quote left behind by a removed model fails here.
+        assert set_recorded == set_used
+
+    def test_a_quoted_description_names_its_page_and_the_rest_name_none(
+        self,
+    ) -> None:
+        for model in CATALOG.models:
+            assert model.description, model.model
+            if model.description_source is AIDescriptionSource.PUBLISHED:
+                assert model.description_url is not None, model.model
+                assert model.description_url.startswith("https://"), model.model
+            else:
+                assert model.description_url is None, model.model
+                assert model.description == model.uses[0].purpose, model.model
+
+    def test_a_quote_is_one_plain_line(self) -> None:
+        for published in DICT_PUBLISHED_DESCRIPTIONS.values():
+            assert published.text == " ".join(published.text.split()), published.text
+            assert not set("*`[]<>") & set(published.text), published.text
+            assert 10 <= len(published.text) <= 400, published.text
+
+    def test_descriptions_say_what_the_provider_says(self) -> None:
+        def _description(str_provider: str, str_model: str) -> str:
+            return DICT_MODELS[(str_provider, str_model)].description
+
+        assert _description("openai", "tts-1-hd") == (
+            "Text-to-speech model optimized for quality"
+        )
+        assert _description("openai", "tts-1") == (
+            "Text-to-speech model optimized for speed"
+        )
+        assert "studio-grade voice fidelity" in _description(
+            "google", "gemini-3.8-flash-tts"
+        )
+        assert _description("elevenlabs", "eleven_flash_v2_5") == (
+            "Our fast, affordable speech synthesis model"
+        )
+        assert _description("azure", "openai_hd") == "Optimized for quality."
+        assert _description("voyage", "voyage-code-4") == (
+            "Optimized for code retrieval and coding agent use cases."
+        )
+
+    def test_a_bedrock_region_prefix_does_not_change_the_description(self) -> None:
+        us: AICatalogModel = DICT_MODELS[("bedrock", "us.zai.glm-5.4")]
+        everywhere: AICatalogModel = DICT_MODELS[("bedrock", "global.zai.glm-5.4")]
+        assert us.description == everywhere.description
+        assert us.description_source is AIDescriptionSource.PUBLISHED
+        assert us.description_url == everywhere.description_url
+
+    def test_a_model_with_nothing_published_gets_its_capability_sentence(
+        self,
+    ) -> None:
+        model: AICatalogModel = DICT_MODELS[("openai", "dall-e-3")]
+        assert model.description_source is AIDescriptionSource.LIBRARY
+        assert model.description == "Generates images from a text prompt."
+
+    def test_every_use_says_what_its_capability_is_for(self) -> None:
+        dict_purposes: dict[AIModelCapability, set[str]] = {}
+        for model in CATALOG.models:
+            for use in model.uses:
+                dict_purposes.setdefault(use.capability, set()).add(use.purpose)
+        assert set(dict_purposes) == set(AIModelCapability)
+        # One sentence per capability, and no two capabilities share one.
+        assert all(len(set_texts) == 1 for set_texts in dict_purposes.values())
+        assert len(set().union(*dict_purposes.values())) == len(AIModelCapability)
+
+    def test_each_default_model_still_served_has_a_quoted_description(self) -> None:
+        for engine in CATALOG.engines:
+            if engine.default_model is None:
+                continue
+            model: AICatalogModel = DICT_MODELS[(engine.provider, engine.default_model)]
+            if model.status is not ModelLifecycleStatus.RETIRED:
+                assert (
+                    model.description_source is AIDescriptionSource.PUBLISHED
+                ), engine.default_model
+
+    def test_the_json_carries_the_descriptions(self) -> None:
+        dict_document: dict[str, Any] = json.loads(CATALOG.model_dump_json())
+        assert dict_document["descriptions_checked_on"] == (
+            DATE_DESCRIPTIONS_CHECKED.isoformat()
+        )
+        dict_model: dict[str, Any] = next(
+            item for item in dict_document["models"] if item["model"] == "tts-1-hd"
+        )
+        assert dict_model["description_source"] == "published"
+        assert dict_model["description_url"] == (
+            "https://developers.openai.com/api/docs/models/tts-1-hd"
+        )
+        assert dict_model["uses"][0]["purpose"] == (
+            "Reads text aloud in a synthetic voice, for narration and spoken replies."
+        )
 
 
 # Run in a new interpreter with every provider SDK missing, no environment,

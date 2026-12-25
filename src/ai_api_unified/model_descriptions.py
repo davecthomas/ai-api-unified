@@ -195,8 +195,9 @@ _DICT_BEDROCK_CLAUDE_OLDER: dict[str, str] = {
         "across multi-day tasks."
     ),
     "claude-opus-5-5": (
-        "Better at coding, knowledge work, and long-running tasks. It's easier to "
-        "collaborate with and more cost efficient than ever."
+        "Claude Opus 5.5 is Anthropic's most capable Opus model. Better at coding, "
+        "knowledge work, and long-running tasks. It's easier to collaborate with "
+        "and more cost efficient than ever."
     ),
     "claude-opus-5": (
         "Claude Opus 5 is Anthropic's most advanced Opus model, powering "
@@ -462,8 +463,8 @@ _STR_VEO_3_1: str = (
     "consistency and artistic control."
 )
 _STR_VEO_3_1_LITE: str = (
-    "A high-efficiency, developer-first video model providing high-fidelity video "
-    "generation, editing, and cinematic control."
+    "Veo 3.1 Lite Preview is a high-efficiency, developer-first video model "
+    "providing high-fidelity video generation, editing, and cinematic control."
 )
 # Model id -> (page name, quote). A model on Google Cloud can have its page
 # under its older Gemini API name.
@@ -576,20 +577,9 @@ _DICT_GEMINI_PAGES: dict[str, tuple[str, str]] = {
 # ── Voice, embeddings, and classification providers ─────────────────────────
 
 _DICT_ELEVENLABS: dict[str, str] = {
-    "eleven_v3": (
-        "Eleven v3 is our previous generation speech synthesis model which "
-        "produces natural, life-like speech with high emotional range and "
-        "contextual understanding across multiple languages."
-    ),
-    "eleven_multilingual_v2": (
-        "It produces natural, lifelike speech with high emotional range and "
-        "contextual understanding across multiple languages."
-    ),
-    "eleven_flash_v2_5": (
-        "The model balances speed and quality, making it ideal for interactive "
-        "applications while maintaining natural-sounding output and consistent "
-        "voice characteristics across languages."
-    ),
+    "eleven_v3": "Our emotionally rich, expressive speech synthesis model",
+    "eleven_multilingual_v2": "Lifelike, consistent quality speech synthesis model",
+    "eleven_flash_v2_5": "Our fast, affordable speech synthesis model",
     "scribe_v2": (
         "It is designed for accurate transcription across 90+ languages. It "
         "provides precise word-level timestamps and advanced features like speaker "
@@ -654,7 +644,8 @@ _DICT_AZURE_SPEECH: dict[str, tuple[str, str]] = {
     "openai_hd": ("openai-voices", "Optimized for quality."),
 }
 
-_DICT_PUBLISHED: dict[tuple[str, str], PublishedDescription] = {
+# (provider, model id) -> quote and page. Bedrock ids carry no region prefix.
+DICT_PUBLISHED_DESCRIPTIONS: dict[tuple[str, str], PublishedDescription] = {
     **{
         (PROVIDER_OPENAI, str_model): PublishedDescription(
             str_text, f"{_URL_OPENAI_MODEL}{str_model}"
@@ -776,4 +767,4 @@ def get_published_description(
         for str_prefix in _TUPLE_BEDROCK_REGION_PREFIXES:
             str_model = str_model.removeprefix(str_prefix)
     # Normal return with the quote and its page, if any.
-    return _DICT_PUBLISHED.get((str_provider, str_model))
+    return DICT_PUBLISHED_DESCRIPTIONS.get((str_provider, str_model))
