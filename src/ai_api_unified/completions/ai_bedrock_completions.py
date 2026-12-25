@@ -87,6 +87,11 @@ from ..middleware.observability_runtime import (
     ObservabilityMetadataValue,
 )
 from ..middleware.stream_usage_estimate import request_char_count
+from ..engine_models import (
+    DEFAULT_BEDROCK_COMPLETIONS_MODEL,
+    TUPLE_BEDROCK_COMPLETIONS_MODELS,
+    TUPLE_BEDROCK_STRUCTURED_OUTPUT_MODEL_MARKERS,
+)
 from ..pricing.pricing_registry import (
     PROVIDER_BEDROCK,
     enforce_model_lifecycle,
@@ -126,18 +131,8 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         "qwen.qwen3",
         "zai.glm",
     )
-    # Models AWS lists as supporting native structured outputs
-    # (Converse outputConfig.textFormat); see
-    # https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
     TUPLE_STRUCTURED_OUTPUT_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
-        "claude-haiku-4-5",
-        "claude-sonnet-4-5",
-        "claude-opus-4-5",
-        "claude-opus-4-6",
-        "deepseek.v3",
-        "qwen.qwen3",
-        "zai.glm",
-        "amazon.ergo",
+        TUPLE_BEDROCK_STRUCTURED_OUTPUT_MODEL_MARKERS
     )
     # Open-weight families served on Bedrock: text-only input, and no
     # CountTokens support (both per the Bedrock model cards, and CountTokens
@@ -328,7 +323,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
     structured-output prompts.
     """
 
-    DEFAULT_COMPLETIONS_MODEL: ClassVar[str] = "amazon.nova-lite-v1:0"
+    DEFAULT_COMPLETIONS_MODEL: ClassVar[str] = DEFAULT_BEDROCK_COMPLETIONS_MODEL
     # The Claude thinking fields (and other families' reasoning switches)
     # ride in additionalModelRequestFields on Converse.
     TUPLE_NATIVE_THINKING_OPTION_PATHS: ClassVar[tuple[tuple[str, ...], ...]] = (
@@ -420,40 +415,8 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
 
     @property
     def list_model_names(self) -> list[str]:
-        # Verified against the Bedrock model cards on 2026-12-14.
-        return [
-            "us.amazon.ergo-1.0",
-            "global.amazon.ergo-1.0",
-            "us.amazon.nova-2-lite-v1:0",
-            "amazon.nova-micro-v1:0",
-            "amazon.nova-lite-v1:0",
-            "amazon.nova-pro-v1:0",
-            "us.anthropic.claude-fable-5-2",
-            "us.anthropic.claude-fable-5-1",
-            "us.anthropic.claude-opus-5-6",
-            "us.anthropic.claude-sonnet-5-6",
-            "us.anthropic.claude-opus-5-5",
-            "us.anthropic.claude-sonnet-5-5",
-            "us.anthropic.claude-haiku-5-5",
-            "us.anthropic.claude-opus-5",
-            "us.anthropic.claude-sonnet-5",
-            # Open-weight models hosted by AWS (text only). Qwen3 235B is
-            # served in us-east-2 and us-west-2, not us-east-1.
-            "deepseek.v3.2",
-            "us.deepseek.r1-v1:0",  # shuts down 2027-03-30
-            "qwen.qwen3-next-80b-a3b",
-            "qwen.qwen3-235b-a22b-2507-v1:0",
-            "qwen.qwen3-coder-next",
-            "qwen.qwen3-32b-v1:0",
-            # AWS limits GLM 5.3 and 5.4 to eligible accounts.
-            "us.zai.glm-5.4",
-            "global.zai.glm-5.4",
-            "us.zai.glm-5.3",
-            "global.zai.glm-5.3",
-            "zai.glm-5",
-            "zai.glm-4.7",
-            "zai.glm-4.7-flash",
-        ]
+        # Normal return with the engine's catalog.
+        return list(TUPLE_BEDROCK_COMPLETIONS_MODELS)
 
     # Converse's tool shapes and its catalog of built-in tools.
     TOOL_ADAPTER: ClassVar[type[AIToolAdapterBedrock]] = AIToolAdapterBedrock

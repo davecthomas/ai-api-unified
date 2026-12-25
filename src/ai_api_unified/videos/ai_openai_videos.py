@@ -19,6 +19,10 @@ from ai_api_unified.ai_base import (
     AiApiObservedVideosResultModel,
 )
 from ai_api_unified.ai_openai_base import AIOpenAIBase
+from ai_api_unified.engine_models import (
+    DEFAULT_OPENAI_VIDEOS_MODEL,
+    TUPLE_OPENAI_VIDEOS_MODELS,
+)
 from ai_api_unified.pricing.pricing_registry import (
     PROVIDER_OPENAI,
     enforce_model_lifecycle,
@@ -91,11 +95,11 @@ class AIOpenAIVideos(AIOpenAIBase, AIBaseVideos):
     prior hand-rolled HTTP client did not.
     """
 
-    DEFAULT_VIDEO_MODEL: ClassVar[str] = "sora-2"
+    DEFAULT_VIDEO_MODEL: ClassVar[str] = DEFAULT_OPENAI_VIDEOS_MODEL
     DEFAULT_DURATION_SECONDS: ClassVar[int] = 8
     DEFAULT_RESOLUTION: ClassVar[str] = "1280x720"
     DEFAULT_ASPECT_RATIO: ClassVar[str] = "16:9"
-    SUPPORTED_VIDEO_MODELS: ClassVar[list[str]] = ["sora-2", "sora-2-pro"]
+    SUPPORTED_VIDEO_MODELS: ClassVar[list[str]] = list(TUPLE_OPENAI_VIDEOS_MODELS)
     RESOLUTION_BY_ASPECT_RATIO: ClassVar[dict[str, str]] = {
         "16:9": "1280x720",
         "9:16": "720x1280",

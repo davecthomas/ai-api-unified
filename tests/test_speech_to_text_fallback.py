@@ -321,5 +321,5 @@ def test_a_missing_audio_tool_moves_on_to_the_next_engine(
     # Neither ffmpeg nor ffprobe is found.
     monkeypatch.setenv("PATH", "")
     with pytest.raises(AiProviderDependencyUnavailableError, match="ffprobe") as raised:
-        cls_voice.speech_to_text(None, AUDIO)
+        cls_voice.speech_to_text(cls_voice, AUDIO)
     assert stt._moves_on(raised.value, frozenset())

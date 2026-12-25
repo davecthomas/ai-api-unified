@@ -10,6 +10,10 @@ from typing import Any, ClassVar
 from openai import OpenAIError
 
 from ai_api_unified.ai_openai_base import AIOpenAIBase
+from ai_api_unified.engine_models import (
+    DEFAULT_OPENAI_IMAGES_MODEL,
+    TUPLE_OPENAI_IMAGES_MODELS,
+)
 from ai_api_unified.pricing.pricing_registry import (
     PROVIDER_OPENAI,
     enforce_model_lifecycle,
@@ -58,16 +62,8 @@ class AIOpenAIImageProperties(AIBaseImageProperties):
 
 
 class AIOpenAIImages(AIOpenAIBase, AIBaseImages):
-    DEFAULT_IMAGE_MODEL: ClassVar[str] = "gpt-image-2.5-sunburst"
-    # Verified against the live models.list catalog on 2026-11-15; the
-    # dall-e models and gpt-image-1 are no longer served.
-    SUPPORTED_IMAGE_MODELS: ClassVar[list[str]] = [
-        "gpt-image-2.6-sunburst",
-        "gpt-image-2.6-flare",
-        "gpt-image-2.5-sunburst",
-        "gpt-image-2.5-flare",
-        "gpt-image-2",  # shuts down 2027-02-10
-    ]
+    DEFAULT_IMAGE_MODEL: ClassVar[str] = DEFAULT_OPENAI_IMAGES_MODEL
+    SUPPORTED_IMAGE_MODELS: ClassVar[list[str]] = list(TUPLE_OPENAI_IMAGES_MODELS)
 
     def __init__(self, model: str | None = None, **kwargs: Any):
         """

@@ -62,6 +62,15 @@ def _configure(
     monkeypatch.setenv(f"{str_prefix}_MODEL_NAME", str_model)
 
 
+def _allow_retired_nova(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lets a retired Nova default build: these tests are about which model wins."""
+    for str_module in ("images.ai_bedrock_images", "videos.ai_bedrock_videos"):
+        monkeypatch.setattr(
+            f"ai_api_unified.{str_module}.enforce_model_lifecycle",
+            lambda *_: None,
+        )
+
+
 class TestSpeechToSpeech:
     CONFIG: dict[str, Any] = {
         "speech_to_speech": {"engine": "nova-sonic", "model": SONIC},
@@ -219,8 +228,9 @@ class TestPolicy:
             )
         assert info.value.model == DEFAULT_OPENAI_REALTIME_MODEL
 
-    def test_a_denied_video_default(self) -> None:
+    def test_a_denied_video_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Video clients expose model_name as a method, not a property."""
+        _allow_retired_nova(monkeypatch)
         with pytest.raises(AiModelDeniedError) as info:
             AIFactory.get_ai_video_client(
                 video_engine="bedrock",
@@ -231,6 +241,7 @@ class TestPolicy:
     def test_a_denied_image_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # A per-call config has no images section, so the engine is a setting.
         _configure(monkeypatch, "IMAGE", "bedrock", "")
+        _allow_retired_nova(monkeypatch)
         with pytest.raises(AiModelDeniedError) as info:
             AIFactory.get_ai_images_client(
                 config=self._config(deny=["bedrock:amazon.nova-canvas-v1:0"])
@@ -325,6 +336,7 @@ class TestVideos:
         _configure(
             monkeypatch, "VIDEO", "google-gemini", "veo-3.1-lite-generate-preview"
         )
+        _allow_retired_nova(monkeypatch)
         client = AIFactory.get_ai_video_client(video_engine="bedrock")
         assert client.video_model_name == AINovaReelVideos.DEFAULT_VIDEO_MODEL
 

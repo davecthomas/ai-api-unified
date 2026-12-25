@@ -25,6 +25,10 @@ from ai_api_unified.ai_base import (
 )
 from ai_api_unified.ai_google_base import AIGoogleBase
 from ai_api_unified.middleware.request_cost import PRICING_MODEL_METADATA_KEY
+from ai_api_unified.engine_models import (
+    DEFAULT_GOOGLE_VIDEOS_MODEL,
+    TUPLE_GOOGLE_VIDEOS_MODELS,
+)
 from ai_api_unified.pricing.pricing_registry import (
     PROVIDER_GOOGLE,
     enforce_model_lifecycle,
@@ -130,19 +134,14 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
     GOOGLE_AUTH_METHOD=service_account, in a Vertex region that serves them.
     """
 
-    DEFAULT_VIDEO_MODEL: ClassVar[str] = "gemini-omni-1.2-flash"
+    DEFAULT_VIDEO_MODEL: ClassVar[str] = DEFAULT_GOOGLE_VIDEOS_MODEL
     DEFAULT_ASPECT_RATIO: ClassVar[str] = "16:9"
     DEFAULT_RESOLUTION: ClassVar[str] = "720p"
     DEFAULT_TIMEOUT_SECONDS: ClassVar[int] = 900
     DEFAULT_POLL_INTERVAL_SECONDS: ClassVar[int] = 10
     DOWNLOAD_OPERATION_READY_TIMEOUT_SECONDS: ClassVar[int] = 30
     DOWNLOAD_OPERATION_READY_POLL_INTERVAL_SECONDS: ClassVar[int] = 2
-    SUPPORTED_VIDEO_MODELS: ClassVar[list[str]] = [
-        "gemini-omni-1.2-flash",
-        "veo-3.1-generate-001",
-        "veo-3.1-fast-generate-001",
-        "veo-3.1-lite-generate-001",
-    ]
+    SUPPORTED_VIDEO_MODELS: ClassVar[list[str]] = list(TUPLE_GOOGLE_VIDEOS_MODELS)
     STATUS_RUNNING: ClassVar[AIVideoGenerationStatus] = AIVideoGenerationStatus.RUNNING
     PROVIDER_METADATA_SUBMITTED_AT_UTC_KEY: ClassVar[str] = "job_submitted_at_utc"
     PROVIDER_METADATA_COMPLETED_AT_UTC_KEY: ClassVar[str] = "job_completed_at_utc"

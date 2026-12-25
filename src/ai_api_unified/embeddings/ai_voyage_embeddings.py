@@ -35,6 +35,10 @@ from ..ai_provider_exceptions import (
     AiProviderRequestError,
 )
 from ..middleware.observability_runtime import ObservabilityMetadataValue
+from ..engine_models import (
+    DEFAULT_VOYAGE_EMBEDDINGS_MODEL,
+    DICT_VOYAGE_MODEL_DIMENSIONS,
+)
 from ..pricing.pricing_registry import (
     PROVIDER_VOYAGE,
     enforce_model_lifecycle,
@@ -57,20 +61,7 @@ class AIEmbeddingsCapabilitiesVoyage(AIEmbeddingsCapabilitiesBase):
     dimensions, and context lengths).
     """
 
-    DICT_MODEL_DIMENSIONS: ClassVar[dict[str, int]] = {
-        "voyage-4-large": 1024,
-        "voyage-4": 1024,
-        "voyage-4-lite": 1024,
-        "voyage-code-4": 1024,
-        "voyage-3.5": 1024,
-        "voyage-3.5-lite": 1024,
-        "voyage-3-lite": 512,
-        "voyage-3": 1024,
-        "voyage-3-large": 1024,
-        "voyage-code-3": 1024,
-        "voyage-finance-2": 1024,
-        "voyage-law-2": 1024,
-    }
+    DICT_MODEL_DIMENSIONS: ClassVar[dict[str, int]] = DICT_VOYAGE_MODEL_DIMENSIONS
     DICT_MODEL_MAX_INPUT_TOKENS: ClassVar[dict[str, int]] = {
         "voyage-4-large": 32_000,
         "voyage-4": 32_000,
@@ -130,7 +121,7 @@ class AiVoyageEmbeddings(AIBaseEmbeddings):
     hints, and async variants.
     """
 
-    DEFAULT_EMBEDDING_MODEL: ClassVar[str] = "voyage-3"
+    DEFAULT_EMBEDDING_MODEL: ClassVar[str] = DEFAULT_VOYAGE_EMBEDDINGS_MODEL
     EMBEDDING_BATCH_MAX_SIZE: ClassVar[int] = (
         AIEmbeddingsCapabilitiesVoyage.MAX_BATCH_SIZE
     )

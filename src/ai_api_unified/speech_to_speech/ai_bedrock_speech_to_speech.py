@@ -41,8 +41,13 @@ from smithy_http.aio.crt import AWSCRTHTTPClient
 from ..ai_base import AIToolCall
 from ..ai_bedrock_base import AIBedrockBase
 from ..ai_provider_exceptions import AiFallbackReason, AiProviderRequestError
+from ..engine_models import DEFAULT_NOVA_SONIC_MODEL, TUPLE_NOVA_SONIC_MODELS
 from ..pricing.model_pricing import AIModelPricing
-from ..pricing.pricing_registry import PROVIDER_BEDROCK, get_model_pricing
+from ..pricing.pricing_registry import (
+    PROVIDER_BEDROCK,
+    enforce_model_lifecycle,
+    get_model_pricing,
+)
 from .ai_speech_to_speech_base import (
     CLOSE_DRAIN_SECONDS,
     SESSION_END_IDLE,
@@ -70,7 +75,6 @@ _LOGGER: logging.Logger = logging.getLogger(__name__)
 NOVA_SONIC_ENGINE_TOKEN: str = "nova-sonic"
 MODEL_NOVA_2_5_SONIC: str = "amazon.nova-2-5-sonic"
 MODEL_NOVA_2_SONIC: str = "amazon.nova-2-sonic-v1:0"
-DEFAULT_NOVA_SONIC_MODEL: str = MODEL_NOVA_2_5_SONIC
 DEFAULT_NOVA_SONIC_VOICE: str = "matthew"
 # maxTokens per response when the session sets no max_output_tokens.
 DEFAULT_NOVA_SONIC_MAX_TOKENS: int = 1024
@@ -971,8 +975,7 @@ class AINovaSonicSpeechToSpeech(AIBedrockBase, AIBaseSpeechToSpeech):
 
     PROVIDER_ENGINE_TOKEN: ClassVar[str] = NOVA_SONIC_ENGINE_TOKEN
     SUPPORTED_SPEECH_TO_SPEECH_MODELS: ClassVar[tuple[str, ...]] = (
-        MODEL_NOVA_2_5_SONIC,
-        MODEL_NOVA_2_SONIC,
+        TUPLE_NOVA_SONIC_MODELS
     )
 
     def __init__(self, model: str | None = None, **kwargs: Any) -> None:
@@ -983,6 +986,7 @@ class AINovaSonicSpeechToSpeech(AIBedrockBase, AIBaseSpeechToSpeech):
                 bedrock_client.
         """
         resolved_model: str = model or DEFAULT_NOVA_SONIC_MODEL
+        enforce_model_lifecycle(PROVIDER_BEDROCK, resolved_model)
         AIBedrockBase.__init__(self, model=resolved_model, **kwargs)
 
     def list_model_names(self) -> list[str]:

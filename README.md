@@ -1,4 +1,4 @@
-# ai-api-unified 4.22.0
+# ai-api-unified 4.23.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -59,7 +59,7 @@ models is a configuration change: set the capability's engine and model in
 | Completions | Amazon Bedrock: Anthropic Claude | `bedrock`, `anthropic` | `us.anthropic.claude-fable-5-2`, `us.anthropic.claude-fable-5-1`, `us.anthropic.claude-opus-5-6`, `us.anthropic.claude-sonnet-5-6`, `us.anthropic.claude-opus-5-5`, `us.anthropic.claude-sonnet-5-5`, `us.anthropic.claude-haiku-5-5`, `us.anthropic.claude-opus-5`, `us.anthropic.claude-sonnet-5` |
 | Completions | Amazon Bedrock: DeepSeek | `bedrock` | `deepseek.v3.2`, `us.deepseek.r1-v1:0` ⚠ until 2027-03-30 |
 | Completions | Amazon Bedrock: Qwen (Alibaba) | `bedrock` | `qwen.qwen3-next-80b-a3b`, `qwen.qwen3-235b-a22b-2507-v1:0`, `qwen.qwen3-coder-next`, `qwen.qwen3-32b-v1:0` |
-| Completions | Amazon Bedrock: GLM (Z.ai) | `bedrock` | `us.zai.glm-5.4`, `global.zai.glm-5.4`, `us.zai.glm-5.3`, `global.zai.glm-5.3`, `zai.glm-5`, `zai.glm-4.7`, `zai.glm-4.7-flash` |
+| Completions | Amazon Bedrock: GLM (Z.ai) | `bedrock` | `us.zai.glm-5.4`, `global.zai.glm-5.4`, `us.zai.glm-5.3`, `global.zai.glm-5.3`, `zai.glm-5`, `zai.glm-4.7` ⚠ until 2027-03-30, `zai.glm-4.7-flash` ⚠ until 2027-03-30 |
 | Completions | Any OpenAI-compatible server (vLLM, Ollama, LiteLLM, ...) | `openai-compatible` | any model the server hosts (`completions.model`) |
 | Completions | Azure OpenAI | `azure-openai` | any deployment on the resource (`completions.model` is the deployment name) |
 | Embeddings | OpenAI | `openai` | `text-embedding-3-small` (default), `text-embedding-3-large`, `text-embedding-ada-002` |
@@ -69,12 +69,12 @@ models is a configuration change: set the capability's engine and model in
 | Classification | OpenAI Decisions API | `openai-decisions` | `gpt-6-luna` (default) |
 | Classification | Google Gemini Decisions API | `google-gemini-decisions` | `gemini-decision-1` (default) |
 | Classification | TypeSafe Jev | `jev` | `jev-latest` (default), `jev-1.14.0`, `jev-1.13.0` |
-| Classification | Any completions engine with structured output | `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` | the engine's completions models above, except Nova |
+| Classification | Any completions engine with structured output | `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` | the engine's completions models above; on Bedrock, only Ergo, DeepSeek V3.2, Qwen, and GLM |
 | Images | OpenAI | `openai` | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst` (default), `gpt-image-2.5-flare`, `gpt-image-2` ⚠ until 2027-02-10 |
 | Images | Google | `google-gemini` | `gemini-nano-banana-3`, `gemini-nano-banana-2.1` (default), `gemini-3.1-flash-image` ⚠, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-2.5-flash-image` ⚠ until 2027-03-15 |
-| Images | Amazon Bedrock: Nova Canvas | `nova-canvas`, `bedrock`, `nova` | `amazon.nova-canvas-v1:0` (default) |
+| Images | Amazon Bedrock: Nova Canvas | `nova-canvas`, `bedrock`, `nova` | none: `amazon.nova-canvas-v1:0` retired 2026-09-30 |
 | Video | Google | `google-gemini` | `gemini-omni-1.2-flash` (default); with Vertex AI only: `veo-3.1-generate-001`, `veo-3.1-fast-generate-001`, `veo-3.1-lite-generate-001` |
-| Video | Amazon Bedrock: Nova Reel | `nova-reel`, `bedrock`, `nova` | `amazon.nova-reel-v1:1` (default) |
+| Video | Amazon Bedrock: Nova Reel | `nova-reel`, `bedrock`, `nova` | none: `amazon.nova-reel-v1:1` retired 2026-09-30 |
 | Video | OpenAI | `openai` | none: `sora-2` and `sora-2-pro` retired 2026-09-24 |
 | Text to speech | OpenAI | `openai` | `gpt-realtime-2.1-mini` (default), `gpt-realtime-2.1`, `tts-1-hd` ⚠ until 2027-01-06, `tts-1` ⚠ until 2027-01-06, `gpt-4o-mini-tts` ⚠ until 2027-01-06 |
 | Text to speech | Google | `google` | `gemini-3.8-flash-tts` (default), `gemini-3.8-flash-lite-tts`, `gemini-2.5-pro-tts` ⚠ until 2027-06-15, `gemini-2.5-flash-tts` ⚠ until 2027-06-15, `gemini-3.1-flash-tts-preview` ⚠ until 2026-12-18 |
@@ -82,7 +82,7 @@ models is a configuration change: set the capability's engine and model in
 | Text to speech | Microsoft Azure | `azure` | `neural`, `neural_hd`, `openai_neural`, `openai_hd` voice families |
 | Speech to text | OpenAI | `openai` | `gpt-transcribe` |
 | Speech to text | Google | `google` | Google Cloud Speech-to-Text |
-| Speech to text | ElevenLabs | `elevenlabs` | `scribe_v1` |
+| Speech to text | ElevenLabs | `elevenlabs` | `scribe_v1` ⚠ |
 | Speech to speech | Amazon Bedrock: Nova Sonic | `nova-sonic` | `amazon.nova-2-5-sonic` (default), `amazon.nova-2-sonic-v1:0` |
 | Speech to speech | OpenAI | `openai-realtime` | `gpt-realtime-2.1` (default), `gpt-realtime-2.1-mini`, `gpt-realtime-1.5`, `gpt-realtime-2` ⚠ until 2027-06-01, `gpt-realtime` ⚠ until 2027-01-20 |
 <!-- supported-models:end -->
@@ -1889,7 +1889,10 @@ Google Imagen 4, and Veo 2.0 / 3.0 are retired. As of 3.31.0, `o4-mini`,
 `gpt-image-1-mini` (2026-12-01), and `claude-sonnet-4-5` (2026-11-30) are
 retired. On Bedrock, so are `amazon.nova-premier-v1:0` and
 `us.anthropic.claude-3-5-haiku-20241022-v1:0`. As of 4.17.0, the
-`veo-3.1-*-preview` video models (2026-10-22) are retired. Azure sets its own
+`veo-3.1-*-preview` video models (2026-10-22) are retired. As of 4.23.0, so
+are Bedrock's image and video models, `amazon.nova-canvas-v1:0`,
+`amazon.nova-reel-v1:0`, and `amazon.nova-reel-v1:1` (2026-09-30, with no
+replacement), and `amazon.nova-sonic-v1:0` (2026-09-14). Azure sets its own
 dates, so a deployment mapped to a model OpenAI retired works until Azure
 retires it.
 
@@ -1905,18 +1908,69 @@ Deprecated models, with the last day each provider has announced:
 | 2027-01-22 | `claude-opus-4-5` |
 | 2027-02-10 | `gpt-image-2` |
 | 2027-03-15 | `gemini-2.5-flash-image` |
-| 2027-03-30 | `us.deepseek.r1-v1:0` |
+| 2027-03-30 | `us.deepseek.r1-v1:0`, `zai.glm-4.7`, `zai.glm-4.7-flash` |
 | 2027-04-01 | `gpt-5.1`, `gpt-5.3-codex`, `gpt-5.4-nano` |
 | 2027-05-07 | `gemini-3.1-flash-lite` |
 | 2027-06-01 | `gpt-realtime-2` |
 | 2027-06-15 | `gemini-2.5-pro-tts`, `gemini-2.5-flash-tts` |
-| None announced | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.1-flash-image` |
+| None announced | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.1-flash-image`, `scribe_v1` |
+
+`gemini-embedding-001` is active and gives no warning. Google says it may shut
+the model down on 2028-05-14 at the earliest, so its record carries that date
+and its replacement, `gemini-embedding-2`. The two models' vectors do not mix:
+to move, embed your stored text again.
 
 Google already answers some old names with a newer model, at the newer model's
 price: `gemini-2.5-pro` (last day 2026-12-01) and `gemini-3.7-flash` with
 Gemini 3.8 Flash, `gemini-2.5-flash` (2026-12-01) with Gemini 3.5 Flash-Lite,
 and `gemini-3.5-flash` with Gemini 3.6 Flash. The registry has those prices. An
 account that never used `gemini-2.5-pro` gets a 404.
+
+### Model catalog
+
+`get_model_catalog()` (from 4.23.0) returns every engine and model this
+library version supports, as data. It builds no client, reads no key, imports
+no provider SDK, and makes no network call, so it answers the same with no
+extras installed.
+
+```python
+from ai_api_unified import get_model_catalog
+
+catalog = get_model_catalog()
+for engine in catalog.engines:
+    print(engine.capability.value, engine.engine, engine.default_model, engine.has_known_models)
+for model in catalog.models:
+    for use in model.uses:
+        print(
+            model.provider, model.model, model.status.value,
+            use.capability.value, use.engines,
+            use.input_usd_per_1m_tokens, use.output_usd_per_1m_tokens,
+        )
+
+document = catalog.model_dump_json()   # prices are strings, so none is rounded
+```
+
+- `catalog.models` includes retired models, with `status`, `sunset_date`, and
+  `recommended_replacement`. A model with no lifecycle record is `active`.
+- Each model has one `use` per capability: `completions`, `embeddings`,
+  `classification`, `images`, `videos`, `text_to_speech`, `speech_to_text`, or
+  `speech_to_speech`. It has two for one capability when engines bill it
+  differently, as `openai-decisions` does with `gpt-6-luna`.
+- Token prices are `None` when the registry has no price or the model is billed
+  another way. `use.pricing` has the full price, with cached rates and
+  long-prompt tiers. For text to speech, the input price is the text rate.
+- `elevenlabs` transcribes through its voice client.
+  `speech_to_text_with_fallback` takes only `openai` and `google`.
+- `has_known_models` is `False` for `openai-compatible` and `azure-openai`: the
+  server or resource decides what they run.
+- `alias_of` marks a token that is another name for an engine. Every Bedrock
+  completions token runs any Bedrock model.
+
+The catalog says what the library supports. It does not say which models your
+account can reach or your allow and deny lists permit.
+
+To add a model, put its id in `engine_models.py`, which the engine and the
+catalog both read, and its price and lifecycle in the pricing registry.
 
 ### Embeddings
 
@@ -2136,7 +2190,7 @@ such as `us-central1`.
 OpenAI shut down Sora 2 and the Videos API on 2026-09-24 with no
 replacement. Both `sora-2` models are now retired, so constructing this
 client raises `AiProviderConfigurationError`. The example below is kept
-for reference only; use the `google-gemini` or `nova-reel` video engine.
+for reference only; use the `google-gemini` video engine.
 
 Environment:
 
@@ -2565,7 +2619,7 @@ bills every input token.
 | `openai`, `openai-responses`, `openai-compatible` | Structured output (a one-field enum schema) | Every model the engine lists |
 | `claude` | Structured output | Every model the engine lists |
 | `google-gemini` | Structured output | Every model the engine lists |
-| `bedrock`, `anthropic` | Structured output | Models whose capabilities include `supports_structured_output` (Claude, DeepSeek, Qwen, GLM); Nova cannot classify |
+| `bedrock`, `anthropic` | Structured output | Models whose capabilities include `supports_structured_output`. Of the models this README lists for Bedrock, those are Ergo, DeepSeek V3.2, Qwen, and GLM. Nova, DeepSeek R1, and the Claude 5 models cannot classify there. Bedrock's Claude 4.5 and Opus 4.6 ids can, though the library does not list them. The engine has no default that can classify, so name a model |
 
 Through structured output, a predicate answer is a hard yes or no
 (`probability` 1.0 or 0.0) and a score is the picked level's position on the
@@ -3851,8 +3905,8 @@ AWS_PROFILE=<your profile>
 | `us.zai.glm-5.4`, `global.zai.glm-5.4` | 1M | yes | reasoning; AWS limits access to eligible accounts |
 | `us.zai.glm-5.3`, `global.zai.glm-5.3` | 1M | yes | reasoning; AWS limits access to eligible accounts |
 | `zai.glm-5` | 200K | yes | |
-| `zai.glm-4.7` | 203K | yes | |
-| `zai.glm-4.7-flash` | 203K | yes | lowest cost |
+| `zai.glm-4.7` | 203K | yes | AWS ends it on 2027-03-30 |
+| `zai.glm-4.7-flash` | 203K | yes | AWS ends it on 2027-03-30; lowest cost |
 
 All are text-only, stream, and are priced in the registry. None supports
 `count_tokens`. Enable each model under **Model access** in the Bedrock

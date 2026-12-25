@@ -4,6 +4,43 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.23.0
+
+### Added
+
+- `get_model_catalog()` returns every engine and model the library supports,
+  retired models included. Engines carry their provider, default model, and
+  whether their models are known. Models carry their status, sunset date,
+  replacement, and, for each capability, the engines that run them and the
+  price. It needs no keys, no installed extras, and no network.
+- Each engine's model list and default now live in `engine_models.py`, which
+  imports no provider SDK. The lists and defaults are unchanged, and the names
+  the engine modules export still import from there.
+
+### Changed
+
+- Bedrock image and video clients now fail at construction with
+  `AiProviderConfigurationError`. AWS ended Nova Canvas and Nova Reel on
+  2026-09-30 and names no replacement. Use the `openai` or `google-gemini`
+  image engine and the `google-gemini` video engine.
+- `zai.glm-4.7` and `zai.glm-4.7-flash` are deprecated: AWS ends both on
+  2027-03-30. ElevenLabs `scribe_v1` is deprecated with no end date. Each logs
+  a warning once per process. With strict deprecations on, each is refused, and
+  for `scribe_v1` that means all ElevenLabs transcription.
+- `gemini-embedding-001` stays active. Its record now carries 2028-05-14, the
+  earliest day Google may shut it down, and its replacement.
+
+### Fixed
+
+- Retired and deprecated models are now caught on Bedrock images, Bedrock
+  video, Nova Sonic, and speech to text. A retired model in a speech-to-text
+  fallback chain moves the chain to the next engine.
+- `ai_api_unified.__version__` stays a string. Turning on OpenTelemetry
+  instrumentation replaced it with the module of the same name.
+- The README said every Bedrock model except Nova can classify. Of the models
+  the library lists for Bedrock, only Ergo, DeepSeek V3.2, Qwen, and GLM can.
+  The code is unchanged.
+
 ## 4.22.0
 
 ### Added

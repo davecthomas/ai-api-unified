@@ -58,6 +58,7 @@ from ..middleware.observability_runtime import (
     TOKEN_COUNT_SOURCE_ESTIMATED,
     TOKEN_COUNT_SOURCE_PROVIDER,
 )
+from ..engine_models import JEV_DEFAULT_MODEL, TUPLE_JEV_MODELS
 from ..pricing.pricing_registry import (
     PROVIDER_TYPESAFE,
     enforce_model_lifecycle,
@@ -66,18 +67,11 @@ from ..pricing.pricing_registry import (
 from ..util.env_settings import EnvSettings
 
 JEV_ENGINE_TOKEN: str = "jev"
-JEV_DEFAULT_MODEL: str = "jev-latest"
 JEV_DEFAULT_BASE_URL: str = "https://api.typesafe.ai"
 JEV_SYSTEM_ONE_PATH: str = "/v1/systemone"
 JEV_MODELS_PATH: str = "/v1/models"
 TYPESAFE_API_KEY_SETTING: str = "TYPESAFE_API_KEY"
 TYPESAFE_BASE_URL_OVERRIDE_SETTING: str = "TYPESAFE_BASE_URL_OVERRIDE"
-# Models TypeSafe lists as current (docs.typesafe.ai/models), plus aliases.
-TUPLE_JEV_MODELS: tuple[str, ...] = (
-    "jev-latest",
-    "jev-1.14.0",
-    "jev-1.13.0",
-)
 # A Choice question takes at most 255 options.
 JEV_MAX_CHOICES: int = 255
 # Used when no per-call timeout is given; TypeSafe's integrations use 3 s.

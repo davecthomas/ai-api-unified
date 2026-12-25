@@ -14,6 +14,8 @@ which is how the README title drifted to 2.5.0 while the package shipped 2.6.0.
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -76,3 +78,21 @@ def test_version_locations_agree() -> None:
 def test_version_is_semver_shaped() -> None:
     """The version must be plain MAJOR.MINOR.PATCH."""
     assert re.fullmatch(REGEX_SEMVER, _read_pyproject_version())
+
+
+def test_the_package_version_stays_a_string() -> None:
+    """Importing the `__version__` submodule must not replace the string."""
+    # A new interpreter, since the first import is the one that rebinds it.
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import ai_api_unified, importlib; "
+            "importlib.import_module('ai_api_unified.__version__'); "
+            "print(type(ai_api_unified.__version__).__name__)",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert completed.stdout.strip() == "str"

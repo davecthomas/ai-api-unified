@@ -15,6 +15,10 @@ from ..ai_base import (
     AIEmbeddingsCapabilitiesBase,
     AiApiObservedEmbeddingsResultModel,
 )
+from ..engine_models import (
+    DEFAULT_TITAN_EMBEDDINGS_MODEL,
+    TUPLE_TITAN_EMBEDDINGS_MODELS,
+)
 from ..pricing.pricing_registry import (
     PROVIDER_BEDROCK,
     enforce_model_lifecycle,
@@ -78,7 +82,7 @@ class AiTitanEmbeddings(AIBaseEmbeddings):
         """
         settings = EnvSettings()  # Load settings from the EnvSettings class
 
-        self.embedding_model = model if model else "amazon.titan-embed-text-v2:0"
+        self.embedding_model = model if model else DEFAULT_TITAN_EMBEDDINGS_MODEL
         enforce_model_lifecycle(PROVIDER_BEDROCK, self.embedding_model)
         self.dimensions = dimensions if dimensions else 1024
         self.region_name = (
@@ -130,11 +134,8 @@ class AiTitanEmbeddings(AIBaseEmbeddings):
 
     @property
     def list_model_names(self) -> list[str]:
-        # AWS Bedrock ‘Titan Text Embeddings’ models
-        return [
-            "amazon.titan-embed-text-v2:0",
-            "amazon.titan-embed-text-v1",
-        ]
+        # Normal return with the engine's catalog.
+        return list(TUPLE_TITAN_EMBEDDINGS_MODELS)
 
     def calculate_cost(self, num_tokens: int) -> float:
         """
