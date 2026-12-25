@@ -49,7 +49,7 @@ poetry run black .
 ```
 
 CI runs both, plus the full mocked suite and the version-sync test, on Python
-3.11, 3.12 and 3.13.
+3.13 and 3.14.
 
 ## Versioning
 
