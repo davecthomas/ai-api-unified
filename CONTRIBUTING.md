@@ -48,8 +48,8 @@ poetry run ruff check .
 poetry run black .
 ```
 
-CI runs both, plus the full mocked suite and the version-sync test, on Python
-3.11, 3.12 and 3.13.
+CI runs ruff and black on Python 3.13. It runs the full mocked suite and the
+version-sync test on Python 3.11 and 3.14.
 
 ## Versioning
 

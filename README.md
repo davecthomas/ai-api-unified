@@ -156,7 +156,7 @@ This package requires Python `>=3.11,<3.15`.
 #### Python 3.14 (from 4.20.0)
 
 Every extra installs on Python 3.14 from prebuilt wheels, and CI runs the
-mocked suite on 3.11 through 3.14. Dependency risks on 3.14:
+mocked suite on 3.11 and 3.14. Dependency risks on 3.14:
 
 - **Older pins.** On 3.14 the library needs numpy 2.3.2, Pillow 11.3.0,
   PyYAML 6.0.3, and spaCy 3.8.16 or later, so every install uses 3.14
