@@ -37,9 +37,9 @@ version lives in `pyproject.toml` (see the README release section).
   fallback chain moves the chain to the next engine.
 - `ai_api_unified.__version__` stays a string. Turning on OpenTelemetry
   instrumentation replaced it with the module of the same name.
-- The README said every Bedrock model except Nova can classify. Only Ergo,
-  DeepSeek V3.2, Qwen, GLM, Claude 4.5, and Claude Opus 4.6 can. The code is
-  unchanged.
+- The README said every Bedrock model except Nova can classify. Of the models
+  the library lists for Bedrock, only Ergo, DeepSeek V3.2, Qwen, and GLM can.
+  The code is unchanged.
 
 ## 4.22.0
 

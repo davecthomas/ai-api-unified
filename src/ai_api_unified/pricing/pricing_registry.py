@@ -841,6 +841,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 effective=_EFFECTIVE_AUG,
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
+                notes="One input rate for text, image, video, and audio.",
             ),
         ),
         _info(

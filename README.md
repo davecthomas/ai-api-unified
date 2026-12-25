@@ -1958,7 +1958,9 @@ document = catalog.model_dump_json()   # prices are strings, so none is rounded
   differently, as `openai-decisions` does with `gpt-6-luna`.
 - Token prices are `None` when the registry has no price or the model is billed
   another way. `use.pricing` has the full price, with cached rates and
-  long-prompt tiers.
+  long-prompt tiers. For text to speech, the input price is the text rate.
+- `elevenlabs` transcribes through its voice client.
+  `speech_to_text_with_fallback` takes only `openai` and `google`.
 - `has_known_models` is `False` for `openai-compatible` and `azure-openai`: the
   server or resource decides what they run.
 - `alias_of` marks a token that is another name for an engine. Every Bedrock
@@ -2617,7 +2619,7 @@ bills every input token.
 | `openai`, `openai-responses`, `openai-compatible` | Structured output (a one-field enum schema) | Every model the engine lists |
 | `claude` | Structured output | Every model the engine lists |
 | `google-gemini` | Structured output | Every model the engine lists |
-| `bedrock`, `anthropic` | Structured output | Models whose capabilities include `supports_structured_output`: Ergo, DeepSeek V3.2, Qwen, GLM, and Claude 4.5 and Opus 4.6. Nova, DeepSeek R1, and the Claude 5 models listed for Bedrock cannot classify there, and the engine has no default that can, so name a model |
+| `bedrock`, `anthropic` | Structured output | Models whose capabilities include `supports_structured_output`. Of the models this README lists for Bedrock, those are Ergo, DeepSeek V3.2, Qwen, and GLM. Nova, DeepSeek R1, and the Claude 5 models cannot classify there. Bedrock's Claude 4.5 and Opus 4.6 ids can, though the library does not list them. The engine has no default that can classify, so name a model |
 
 Through structured output, a predicate answer is a hard yes or no
 (`probability` 1.0 or 0.0) and a score is the picked level's position on the

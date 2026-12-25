@@ -190,9 +190,24 @@ class AICatalogModelUse(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def input_usd_per_1m_tokens(self) -> Decimal | None:
-        """Base input price; None when unpriced or not billed by the token."""
-        # Normal return with the base input rate, if any.
-        return self._token_rates.input_per_1m if self._token_rates else None
+        """
+        Base input price; None when unpriced or not billed by the token.
+
+        For text to speech it is the text rate. A Realtime model's base input
+        rate is for audio, and speech synthesis sends it text.
+        """
+        rates: AITokenRates | None = self._token_rates
+        if rates is None:
+            # Early return: unpriced, or billed by another unit.
+            return None
+        if self.capability is AIModelCapability.TEXT_TO_SPEECH:
+            # Loop over the tiers to find a separate rate for text.
+            for tier in self.pricing.tiers or []:
+                if tier.label == "text" and tier.token_rates is not None:
+                    # Early return with the text rate.
+                    return tier.token_rates.input_per_1m
+        # Normal return with the base input rate.
+        return rates.input_per_1m
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -598,6 +613,8 @@ _TUPLE_ENGINE_ENTRIES: tuple[_EngineEntry, ...] = (
         default_model=DEFAULT_GEMINI_STT_MODEL,
         models=(DEFAULT_GEMINI_STT_MODEL, GOOGLE_CLOUD_STT_MODEL),
     ),
+    # The ElevenLabs voice client transcribes. speech_to_text_with_fallback
+    # does not take this engine.
     _EngineEntry(
         capability=AIModelCapability.SPEECH_TO_TEXT,
         engine="elevenlabs",

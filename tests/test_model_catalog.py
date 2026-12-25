@@ -436,6 +436,28 @@ class TestLifecycleAndPricing:
             AIModelCapability.SPEECH_TO_SPEECH,
         }
 
+    @pytest.mark.parametrize(
+        ("model", "text_rate", "audio_rate"),
+        [
+            ("gpt-realtime-2.1-mini", "0.60", "10.00"),
+            ("gpt-realtime-2.1", "4.00", "32.00"),
+        ],
+    )
+    def test_speech_synthesis_input_is_priced_as_text(
+        self, model: str, text_rate: str, audio_rate: str
+    ) -> None:
+        dict_uses: dict[AIModelCapability, AICatalogModelUse] = {
+            use.capability: use for use in DICT_MODELS[("openai", model)].uses
+        }
+        synthesis = dict_uses[AIModelCapability.TEXT_TO_SPEECH]
+        conversation = dict_uses[AIModelCapability.SPEECH_TO_SPEECH]
+        assert synthesis.input_usd_per_1m_tokens == Decimal(text_rate)
+        assert conversation.input_usd_per_1m_tokens == Decimal(audio_rate)
+        # Both speak, so both bill audio output.
+        assert (
+            synthesis.output_usd_per_1m_tokens == conversation.output_usd_per_1m_tokens
+        )
+
     def test_token_prices_are_null_when_there_is_none(self) -> None:
         def _prices(str_provider: str, str_model: str) -> tuple[Any, Any]:
             use = DICT_MODELS[(str_provider, str_model)].uses[0]
