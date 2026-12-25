@@ -4,8 +4,8 @@
 Every engine and model this library knows, as data.
 
 `get_model_catalog` joins the engine model lists (engine_models.py), the
-engine registry (ai_provider_registry.py), and the pricing and lifecycle
-registry (pricing/pricing_registry.py). It builds no client, imports no
+engine registry (ai_provider_registry.py), the pricing and lifecycle registry
+(pricing/pricing_registry.py), and the descriptions (model_descriptions.py). It builds no client, imports no
 provider SDK, reads no setting, and makes no network call, so it answers the
 same with no keys and no extras installed.
 
@@ -85,6 +85,12 @@ from .engine_models import (
     TUPLE_OPENAI_VIDEOS_MODELS,
     TUPLE_TITAN_EMBEDDINGS_MODELS,
 )
+from .model_descriptions import (
+    DATE_DESCRIPTIONS_CHECKED,
+    PROVIDER_AZURE,
+    PublishedDescription,
+    get_published_description,
+)
 from .pricing.model_pricing import (
     AIModelInfo,
     AIModelPricing,
@@ -103,8 +109,8 @@ from .pricing.pricing_registry import (
     get_model_info,
 )
 
-# Providers with engines but no entry in the pricing registry.
-PROVIDER_AZURE: str = "azure"
+# A provider with engines but no entry in the pricing registry, like
+# PROVIDER_AZURE.
 PROVIDER_OPENAI_COMPATIBLE: str = "openai-compatible"
 
 
@@ -125,6 +131,43 @@ class AIModelCapability(str, Enum):
     TEXT_TO_SPEECH = "text_to_speech"
     SPEECH_TO_TEXT = "speech_to_text"
     SPEECH_TO_SPEECH = AI_PROVIDER_CAPABILITY_SPEECH_TO_SPEECH
+
+
+# What each capability is for, in this library's words.
+_DICT_CAPABILITY_PURPOSES: dict[AIModelCapability, str] = {
+    AIModelCapability.COMPLETIONS: (
+        "Writes text or structured data in reply to a prompt or conversation."
+    ),
+    AIModelCapability.EMBEDDINGS: (
+        "Turns text into vectors for semantic search, clustering, and "
+        "recommendations."
+    ),
+    AIModelCapability.CLASSIFICATION: (
+        "Picks a label from a fixed set, for routing, tagging, and moderation."
+    ),
+    AIModelCapability.IMAGES: "Generates images from a text prompt.",
+    AIModelCapability.VIDEOS: "Generates video from a text prompt.",
+    AIModelCapability.TEXT_TO_SPEECH: (
+        "Reads text aloud in a synthetic voice, for narration and spoken replies."
+    ),
+    AIModelCapability.SPEECH_TO_TEXT: "Transcribes recorded speech to text.",
+    AIModelCapability.SPEECH_TO_SPEECH: (
+        "Holds a live spoken conversation, with audio in and audio out."
+    ),
+}
+
+
+class AIDescriptionSource(str, Enum):
+    """
+    Who wrote a model's description.
+
+    PUBLISHED is quoted from the page in `description_url`. LIBRARY is this
+    library's general sentence for the capability, used when nothing usable is
+    published.
+    """
+
+    PUBLISHED = "published"
+    LIBRARY = "library"
 
 
 class AICatalogEngine(BaseModel):
@@ -177,6 +220,13 @@ class AICatalogModelUse(BaseModel):
     capability: AIModelCapability
     engines: tuple[str, ...]
     pricing: AIModelPricing | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def purpose(self) -> str:
+        """What the capability is for: the same sentence for every model."""
+        # Normal return with the capability's sentence.
+        return _DICT_CAPABILITY_PURPOSES[self.capability]
 
     @property
     def _token_rates(self) -> AITokenRates | None:
@@ -234,6 +284,12 @@ class AICatalogModel(BaseModel):
             its name with a newer model. On an active model it is the
             earliest day the provider may withdraw it, not a planned one.
         recommended_replacement: The model to move to, when one is recorded.
+        description: What the model is for or how good it is, for a person to
+            read. Do not parse it: the wording changes between versions.
+        description_source: Whether the description is quoted or this
+            library's own.
+        description_url: The page a quoted description comes from, else None.
+            Usually the provider's. For older Claude models it is AWS's.
         uses: What it is used for, with the engines and price of each.
     """
 
@@ -244,6 +300,9 @@ class AICatalogModel(BaseModel):
     status: ModelLifecycleStatus = ModelLifecycleStatus.ACTIVE
     sunset_date: date | None = None
     recommended_replacement: str | None = None
+    description: str = ""
+    description_source: AIDescriptionSource = AIDescriptionSource.LIBRARY
+    description_url: str | None = None
     uses: tuple[AICatalogModelUse, ...]
 
     @computed_field  # type: ignore[prop-decorator]
@@ -262,6 +321,8 @@ class AIModelCatalog(BaseModel):
         library_version: The ai-api-unified version that built it.
         engines: Every engine, by capability.
         models: Every model, retired ones included, by provider and id.
+        descriptions_checked_on: The day the quoted descriptions were last
+            compared with their pages.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -269,6 +330,7 @@ class AIModelCatalog(BaseModel):
     library_version: str
     engines: tuple[AICatalogEngine, ...]
     models: tuple[AICatalogModel, ...]
+    descriptions_checked_on: date | None = None
 
 
 @dataclass(frozen=True)
@@ -691,6 +753,9 @@ def _catalog_models() -> tuple[AICatalogModel, ...]:
                     pricing=priced.pricing if priced is not None else None,
                 )
             )
+        published: PublishedDescription | None = get_published_description(
+            str_provider, str_model
+        )
         list_models.append(
             AICatalogModel(
                 provider=str_provider,
@@ -700,6 +765,15 @@ def _catalog_models() -> tuple[AICatalogModel, ...]:
                 recommended_replacement=(
                     info.recommended_replacement if info is not None else None
                 ),
+                description=(
+                    published.text if published is not None else list_uses[0].purpose
+                ),
+                description_source=(
+                    AIDescriptionSource.PUBLISHED
+                    if published is not None
+                    else AIDescriptionSource.LIBRARY
+                ),
+                description_url=published.url if published is not None else None,
                 uses=tuple(list_uses),
             )
         )
@@ -722,4 +796,5 @@ def get_model_catalog() -> AIModelCatalog:
         library_version=__version__,
         engines=_catalog_engines(),
         models=_catalog_models(),
+        descriptions_checked_on=DATE_DESCRIPTIONS_CHECKED,
     )
