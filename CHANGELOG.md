@@ -4,6 +4,22 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.24.0
+
+### Added
+
+- Each model in `get_model_catalog()` has a `description` to show to a person,
+  such as "Text-to-speech model optimized for quality" for `tts-1-hd`.
+  `description_source` is `published` when the text is quoted from the page in
+  `description_url`, and `library` when nothing usable is published and the
+  text is this library's sentence for the capability. 162 of the 186 models
+  have a quoted description. The other 24 are retired.
+- Each use has a `purpose`: what its capability is for, the same sentence for
+  every model.
+- `descriptions_checked_on` on the catalog is the day the quotes were last
+  compared with their pages. `scripts/check_model_descriptions.py` does the
+  comparison.
+
 ## 4.23.1
 
 ### Fixed

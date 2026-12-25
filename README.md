@@ -1,4 +1,4 @@
-# ai-api-unified 4.23.1
+# ai-api-unified 4.24.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -1940,6 +1940,7 @@ catalog = get_model_catalog()
 for engine in catalog.engines:
     print(engine.capability.value, engine.engine, engine.default_model, engine.has_known_models)
 for model in catalog.models:
+    print(model.model, model.description, model.description_source.value, model.description_url)
     for use in model.uses:
         print(
             model.provider, model.model, model.status.value,
@@ -1952,6 +1953,17 @@ document = catalog.model_dump_json()   # prices are strings, so none is rounded
 
 - `catalog.models` includes retired models, with `status`, `sunset_date`, and
   `recommended_replacement`. A model with no lifecycle record is `active`.
+- `model.description` (from 4.24.0) says what the model is for, to show to a
+  person. For `tts-1-hd` it is "Text-to-speech model optimized for quality".
+  When `description_source` is `published`, the library quotes the text from the
+  page in `description_url`, so a claim such as "most capable" is the provider's
+  and may be older than its newest model. For older Claude models the page is
+  AWS's. When it is `library`, the provider publishes nothing usable, and the
+  text is this library's sentence for the model's capability. `use.purpose` has
+  the same sentence. Do not parse a description: the wording changes between
+  versions.
+  `catalog.descriptions_checked_on` is the day the quotes were last compared
+  with their pages.
 - Each model has one `use` per capability: `completions`, `embeddings`,
   `classification`, `images`, `videos`, `text_to_speech`, `speech_to_text`, or
   `speech_to_speech`. It has two for one capability when engines bill it
@@ -1971,7 +1983,10 @@ The catalog says what the library supports. It does not say which models your
 account can reach or your allow and deny lists permit.
 
 To add a model, put its id in `engine_models.py`, which the engine and the
-catalog both read, and its price and lifecycle in the pricing registry.
+catalog both read, and its price and lifecycle in the pricing registry. Quote
+its description from the provider's page in `model_descriptions.py`, then run
+`poetry run python scripts/check_model_descriptions.py`, which reads every page
+again and reports each quote that is gone.
 
 ### Embeddings
 

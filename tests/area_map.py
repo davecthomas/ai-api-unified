@@ -601,6 +601,7 @@ LIST_SOURCE_AREA_RULES: list[tuple[str, tuple[str, ...] | str]] = [
     ("src/ai_api_unified/middleware/", ("middleware",)),
     ("src/ai_api_unified/pricing/", ("pricing", "middleware", "completions")),
     ("src/ai_api_unified/model_catalog.py", ("pricing",)),
+    ("src/ai_api_unified/model_descriptions.py", ("pricing",)),
     # Every engine reads its model list from here.
     ("src/ai_api_unified/engine_models.py", ALL_AREAS),
     # Load-bearing shared modules: run everything.

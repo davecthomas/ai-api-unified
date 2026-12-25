@@ -69,3 +69,6 @@ The suite is large (483+ tests). Do not run all of it on every edit.
   run the full mocked suite before a release. Tests in `*_nonmock.py` files
   call live provider APIs when credentials are present in `.env`.
 - Lint and format: `poetry run ruff check .` and `poetry run black .`.
+- Any PR that adds, deprecates, or retires a model follows "Model catalog
+  updates" in `AGENTS.md`: it collects the provider's description of the model
+  and runs `poetry run python scripts/check_model_descriptions.py`.
