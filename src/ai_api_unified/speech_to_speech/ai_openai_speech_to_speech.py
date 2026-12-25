@@ -34,6 +34,10 @@ from typing import Any, ClassVar
 from ..ai_base import AI_TOOL_CHOICE_ANY, AIToolCall
 from ..ai_openai_base import AIOpenAIBase
 from ..ai_provider_exceptions import AiFallbackReason, AiProviderRequestError
+from ..engine_models import (
+    DEFAULT_OPENAI_REALTIME_MODEL,
+    TUPLE_OPENAI_REALTIME_MODELS,
+)
 from ..pricing.model_pricing import AIModelPricing
 from ..pricing.pricing_registry import (
     PROVIDER_OPENAI,
@@ -73,7 +77,6 @@ MODEL_GPT_REALTIME_2_1_MINI: str = "gpt-realtime-2.1-mini"
 MODEL_GPT_REALTIME_2: str = "gpt-realtime-2"
 MODEL_GPT_REALTIME_1_5: str = "gpt-realtime-1.5"
 MODEL_GPT_REALTIME: str = "gpt-realtime"
-DEFAULT_OPENAI_REALTIME_MODEL: str = MODEL_GPT_REALTIME_2_1
 # Context window and per-response output cap, from each model's page.
 DICT_LIMITS_BY_MODEL: dict[str, tuple[int, int]] = {
     MODEL_GPT_REALTIME_2_1: (128_000, 32_000),
@@ -1052,11 +1055,7 @@ class AIOpenAIRealtimeSpeechToSpeech(AIOpenAIBase, AIBaseSpeechToSpeech):
 
     PROVIDER_ENGINE_TOKEN: ClassVar[str] = OPENAI_REALTIME_ENGINE_TOKEN
     SUPPORTED_SPEECH_TO_SPEECH_MODELS: ClassVar[tuple[str, ...]] = (
-        MODEL_GPT_REALTIME_2_1,
-        MODEL_GPT_REALTIME_2_1_MINI,
-        MODEL_GPT_REALTIME_2,
-        MODEL_GPT_REALTIME_1_5,
-        MODEL_GPT_REALTIME,
+        TUPLE_OPENAI_REALTIME_MODELS
     )
 
     def __init__(self, model: str | None = None, **kwargs: Any) -> None:

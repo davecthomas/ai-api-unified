@@ -60,6 +60,10 @@ from ..middleware.observability_runtime import (
     ObservabilityMetadataValue,
 )
 from ..middleware.stream_usage_estimate import request_char_count
+from ..engine_models import (
+    DEFAULT_OPENAI_COMPLETIONS_MODEL,
+    TUPLE_OPENAI_COMPLETIONS_MODELS,
+)
 from ..pricing.pricing_registry import (
     PROVIDER_OPENAI,
     enforce_model_lifecycle,
@@ -336,7 +340,7 @@ def apply_openai_temperature(client: Any, dict_request_kwargs: dict[str, Any]) -
 
 class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
     # One generation behind the newest cataloged family (GPT-6).
-    DEFAULT_COMPLETIONS_MODEL: ClassVar[str] = "gpt-5.6-luna"
+    DEFAULT_COMPLETIONS_MODEL: ClassVar[str] = DEFAULT_OPENAI_COMPLETIONS_MODEL
     # Pricing and lifecycle registry label for this engine's models.
     PROVIDER_REGISTRY_LABEL: ClassVar[str] = PROVIDER_OPENAI
     # Vendor name used in error messages.
@@ -404,35 +408,8 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
 
     @property
     def list_model_names(self) -> list[str]:
-        # Verified against the live models.list catalog on 2026-12-14.
-        return [
-            # --- GPT-6 family (Sep-Dec 2026) ---
-            "gpt-6.3-astra",  # flagship, most capable
-            "gpt-6.2-astra",  # previous flagship
-            "gpt-6.2-sol",  # coding and agent workhorse
-            "gpt-6.1-sol",  # previous coding and agent workhorse
-            "gpt-6.1-terra",  # mid tier
-            "gpt-6-astra",  # first GPT-6 flagship
-            "gpt-6-sol",  # first GPT-6 workhorse
-            "gpt-6-luna",  # high-volume, lowest cost
-            # --- GPT-5.6 family ---
-            "gpt-5.6-sol",  # previous-generation flagship
-            "gpt-5.6-terra",  # previous-generation mid tier
-            "gpt-5.6-luna",  # previous-generation small tier (default)
-            # --- GPT-5.x earlier family ---
-            "gpt-5.5",  # Apr 2026 flagship
-            "gpt-5.4",  # earlier workhorse
-            "gpt-5.4-mini",  # smaller, cheaper 5.4 variant
-            "gpt-5.4-nano",  # lowest-cost 5.4 variant
-            "gpt-5.2",  # older 5.x generation, still served
-            # --- GPT-4.1 Family (still supported, introduced Apr 2025) ---
-            "gpt-4.1",  # high context (1M tokens), not deprecated yet
-            "gpt-4.1-mini",  # lower-cost variant
-            # --- GPT-4o Omni Series (superseded by GPT-5 but still available) ---
-            "gpt-4o",  # multimodal model (text, vision, audio)
-            "gpt-4o-mini",  # cheaper multimodal variant
-            # Note: OpenAI has not yet announced deprecation, but GPT-5 is the successor.
-        ]
+        # Normal return with the engine's catalog.
+        return list(TUPLE_OPENAI_COMPLETIONS_MODELS)
 
     @property
     def max_context_tokens(self) -> int:

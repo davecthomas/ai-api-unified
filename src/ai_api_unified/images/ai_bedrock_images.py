@@ -16,6 +16,7 @@ from ..ai_base import (
     AIBaseImages,
     AiApiObservedImagesResultModel,
 )
+from ..engine_models import DEFAULT_NOVA_CANVAS_MODEL
 from ..util.env_settings import EnvSettings
 
 from ..ai_bedrock_base import AIBedrockBase
@@ -134,7 +135,7 @@ class AINovaCanvasImages(AIBedrockBase, AIBaseImages):
     1
     """
 
-    DEFAULT_MODEL_ID: ClassVar[str] = "amazon.nova-canvas-v1:0"
+    DEFAULT_MODEL_ID: ClassVar[str] = DEFAULT_NOVA_CANVAS_MODEL
     QUALITY_MAPPING: ClassVar[dict[str, str]] = {
         "low": "draft",
         "medium": "standard",

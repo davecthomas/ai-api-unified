@@ -26,6 +26,7 @@ from ai_api_unified.middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     TOKEN_COUNT_SOURCE_PROVIDER,
 )
+from ai_api_unified.engine_models import DEFAULT_OPENAI_STT_MODEL
 from ai_api_unified.pricing.pricing_registry import PROVIDER_OPENAI, get_model_pricing
 from ai_api_unified.speech_to_speech.ai_speech_to_speech_base import (
     COST_SOURCE_SPEECH_TOKENS,
@@ -65,7 +66,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         "Speak in an energetic and clear way as if you are a radio advertisement broadcast"
     )
     # whisper-1 shuts down 2027-02-26; gpt-transcribe is its named successor.
-    STT_MODEL: ClassVar[str] = "gpt-transcribe"
+    STT_MODEL: ClassVar[str] = DEFAULT_OPENAI_STT_MODEL
     # The speech endpoint's range; every model there honors it.
     MIN_SPEED: ClassVar[float] = 0.25
     MAX_SPEED: ClassVar[float] = 4.0

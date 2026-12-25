@@ -18,6 +18,7 @@ from ai_api_unified.ai_base import (
     AiApiObservedVideosResultModel,
 )
 from ai_api_unified.ai_bedrock_base import AIBedrockBase
+from ai_api_unified.engine_models import DEFAULT_NOVA_REEL_MODEL
 from ai_api_unified.util.env_settings import EnvSettings
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -76,7 +77,7 @@ class AINovaReelVideoProperties(AIBaseVideoProperties):
 class AINovaReelVideos(AIBedrockBase, AIBaseVideos):
     """Amazon Bedrock Nova Reel video-generation provider."""
 
-    DEFAULT_VIDEO_MODEL: ClassVar[str] = "amazon.nova-reel-v1:1"
+    DEFAULT_VIDEO_MODEL: ClassVar[str] = DEFAULT_NOVA_REEL_MODEL
     DEFAULT_DURATION_SECONDS: ClassVar[int] = 6
     DEFAULT_RESOLUTION: ClassVar[str] = "1280x720"
     DEFAULT_FPS: ClassVar[int] = 24

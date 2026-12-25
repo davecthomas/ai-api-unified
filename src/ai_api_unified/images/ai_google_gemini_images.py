@@ -16,6 +16,10 @@ from ai_api_unified.ai_base import (
     AiApiObservedImagesResultModel,
 )
 from ai_api_unified.ai_google_base import AIGoogleBase
+from ai_api_unified.engine_models import (
+    DEFAULT_GOOGLE_IMAGES_MODEL,
+    TUPLE_GOOGLE_IMAGES_MODELS,
+)
 from ai_api_unified.pricing.pricing_registry import (
     PROVIDER_GOOGLE,
     enforce_model_lifecycle,
@@ -100,16 +104,8 @@ class AIGoogleGeminiImages(AIGoogleBase, AIBaseImages):
     from the Gemini API on 2026-08-17.
     """
 
-    DEFAULT_IMAGE_MODEL: ClassVar[str] = "gemini-nano-banana-2.1"
-    # Verified against the live models.list catalog on 2026-12-14.
-    SUPPORTED_IMAGE_MODELS: ClassVar[list[str]] = [
-        "gemini-nano-banana-3",  # Nano Banana 3
-        "gemini-nano-banana-2.1",  # Nano Banana 2.1
-        "gemini-3.1-flash-image",  # Nano Banana 2 (deprecated)
-        "gemini-3.1-flash-lite-image",  # Nano Banana 2 Lite
-        "gemini-3-pro-image",  # Nano Banana Pro
-        "gemini-2.5-flash-image",  # shuts down 2027-03-15
-    ]
+    DEFAULT_IMAGE_MODEL: ClassVar[str] = DEFAULT_GOOGLE_IMAGES_MODEL
+    SUPPORTED_IMAGE_MODELS: ClassVar[list[str]] = list(TUPLE_GOOGLE_IMAGES_MODELS)
 
     def __init__(
         self, model: str | None = None, *, api_key: str | None = None, **kwargs: Any

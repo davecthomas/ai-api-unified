@@ -19,6 +19,10 @@ from ..ai_base import (
     AIEmbeddingsCapabilitiesBase,
     AiApiObservedEmbeddingsResultModel,
 )
+from ..engine_models import (
+    DEFAULT_OPENAI_EMBEDDINGS_MODEL,
+    TUPLE_OPENAI_EMBEDDINGS_MODELS,
+)
 from ..pricing.pricing_registry import (
     PROVIDER_OPENAI,
     enforce_model_lifecycle,
@@ -84,7 +88,7 @@ class AiOpenAIEmbeddings(AIBaseEmbeddings, AIOpenAIBase):
         "text-embedding-3-large": {"dimensions": 3072},
     }
 
-    embedding_model_default = "text-embedding-3-small"
+    embedding_model_default = DEFAULT_OPENAI_EMBEDDINGS_MODEL
     EMBEDDING_BATCH_MAX_SIZE = 2048
     MODELS_SUPPORTING_CUSTOM_DIMENSIONS: set[str] = {
         "text-embedding-3-small",
@@ -93,16 +97,12 @@ class AiOpenAIEmbeddings(AIBaseEmbeddings, AIOpenAIBase):
 
     @property
     def list_model_names(self) -> list[str]:
-        # As of May 2025, aggregated from OpenAI docs and release notes:
-        return [
-            "text-embedding-ada-002",
-            "text-embedding-3-small",
-            "text-embedding-3-large",
-        ]
+        # Normal return with the engine's catalog.
+        return list(TUPLE_OPENAI_EMBEDDINGS_MODELS)
 
     def __init__(
         self,
-        model: str = "text-embedding-3-small",
+        model: str = DEFAULT_OPENAI_EMBEDDINGS_MODEL,
         dimensions: int = 512,
         api_key: str | None = None,
     ):

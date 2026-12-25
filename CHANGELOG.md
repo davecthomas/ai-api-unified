@@ -4,6 +4,27 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.23.0
+
+### Added
+
+- `get_model_catalog()` returns every engine and model the library supports,
+  retired models included. Engines carry their provider, default model, and
+  whether their models are known. Models carry their status, sunset date,
+  replacement, and, for each capability, the engines that run them and the
+  price. It needs no keys, no installed extras, and no network.
+- Each engine's model list and default now live in `engine_models.py`, which
+  imports no provider SDK. The lists and defaults are unchanged, and the names
+  the engine modules export still import from there.
+
+### Fixed
+
+- `ai_api_unified.__version__` stays a string. Turning on OpenTelemetry
+  instrumentation replaced it with the module of the same name.
+- The README said every Bedrock model except Nova can classify. Only Ergo,
+  DeepSeek V3.2, Qwen, GLM, Claude 4.5, and Claude Opus 4.6 can. The code is
+  unchanged.
+
 ## 4.22.0
 
 ### Added

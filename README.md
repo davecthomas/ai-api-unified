@@ -1,4 +1,4 @@
-# ai-api-unified 4.22.0
+# ai-api-unified 4.23.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -69,7 +69,7 @@ models is a configuration change: set the capability's engine and model in
 | Classification | OpenAI Decisions API | `openai-decisions` | `gpt-6-luna` (default) |
 | Classification | Google Gemini Decisions API | `google-gemini-decisions` | `gemini-decision-1` (default) |
 | Classification | TypeSafe Jev | `jev` | `jev-latest` (default), `jev-1.14.0`, `jev-1.13.0` |
-| Classification | Any completions engine with structured output | `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` | the engine's completions models above, except Nova |
+| Classification | Any completions engine with structured output | `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` | the engine's completions models above; on Bedrock, only Ergo, DeepSeek V3.2, Qwen, and GLM |
 | Images | OpenAI | `openai` | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst` (default), `gpt-image-2.5-flare`, `gpt-image-2` ⚠ until 2027-02-10 |
 | Images | Google | `google-gemini` | `gemini-nano-banana-3`, `gemini-nano-banana-2.1` (default), `gemini-3.1-flash-image` ⚠, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-2.5-flash-image` ⚠ until 2027-03-15 |
 | Images | Amazon Bedrock: Nova Canvas | `nova-canvas`, `bedrock`, `nova` | `amazon.nova-canvas-v1:0` (default) |
@@ -1918,6 +1918,50 @@ Gemini 3.8 Flash, `gemini-2.5-flash` (2026-12-01) with Gemini 3.5 Flash-Lite,
 and `gemini-3.5-flash` with Gemini 3.6 Flash. The registry has those prices. An
 account that never used `gemini-2.5-pro` gets a 404.
 
+### Model catalog
+
+`get_model_catalog()` (from 4.23.0) returns every engine and model this
+library version supports, as data. It builds no client, reads no key, imports
+no provider SDK, and makes no network call, so it answers the same with no
+extras installed.
+
+```python
+from ai_api_unified import get_model_catalog
+
+catalog = get_model_catalog()
+for engine in catalog.engines:
+    print(engine.capability.value, engine.engine, engine.default_model, engine.has_known_models)
+for model in catalog.models:
+    for use in model.uses:
+        print(
+            model.provider, model.model, model.status.value,
+            use.capability.value, use.engines,
+            use.input_usd_per_1m_tokens, use.output_usd_per_1m_tokens,
+        )
+
+document = catalog.model_dump_json()   # prices are strings, so none is rounded
+```
+
+- `catalog.models` includes retired models, with `status`, `sunset_date`, and
+  `recommended_replacement`. A model with no lifecycle record is `active`.
+- Each model has one `use` per capability: `completions`, `embeddings`,
+  `classification`, `images`, `videos`, `text_to_speech`, `speech_to_text`, or
+  `speech_to_speech`. It has two for one capability when engines bill it
+  differently, as `openai-decisions` does with `gpt-6-luna`.
+- Token prices are `None` when the registry has no price or the model is billed
+  another way. `use.pricing` has the full price, with cached rates and
+  long-prompt tiers.
+- `has_known_models` is `False` for `openai-compatible` and `azure-openai`: the
+  server or resource decides what they run.
+- `alias_of` marks a token that is another name for an engine. Every Bedrock
+  completions token runs any Bedrock model.
+
+The catalog says what the library supports. It does not say which models your
+account can reach or your allow and deny lists permit.
+
+To add a model, put its id in `engine_models.py`, which the engine and the
+catalog both read, and its price and lifecycle in the pricing registry.
+
 ### Embeddings
 
 Providers are interchangeable: the code below is identical for every
@@ -2565,7 +2609,7 @@ bills every input token.
 | `openai`, `openai-responses`, `openai-compatible` | Structured output (a one-field enum schema) | Every model the engine lists |
 | `claude` | Structured output | Every model the engine lists |
 | `google-gemini` | Structured output | Every model the engine lists |
-| `bedrock`, `anthropic` | Structured output | Models whose capabilities include `supports_structured_output` (Claude, DeepSeek, Qwen, GLM); Nova cannot classify |
+| `bedrock`, `anthropic` | Structured output | Models whose capabilities include `supports_structured_output`: Ergo, DeepSeek V3.2, Qwen, GLM, and Claude 4.5 and Opus 4.6. Nova, DeepSeek R1, and the Claude 5 models listed for Bedrock cannot classify there, and the engine has no default that can, so name a model |
 
 Through structured output, a predicate answer is a hard yes or no
 (`probability` 1.0 or 0.0) and a score is the picked level's position on the

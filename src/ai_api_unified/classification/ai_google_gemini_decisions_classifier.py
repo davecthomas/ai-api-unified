@@ -48,6 +48,10 @@ from ..middleware.observability_runtime import (
     TOKEN_COUNT_SOURCE_ESTIMATED,
     TOKEN_COUNT_SOURCE_PROVIDER,
 )
+from ..engine_models import (
+    FROZENSET_GEMINI_DECISIONS_MODELS,
+    GEMINI_DECISIONS_DEFAULT_MODEL,
+)
 from ..pricing.pricing_registry import (
     PROVIDER_GOOGLE,
     enforce_model_lifecycle,
@@ -56,11 +60,6 @@ from ..pricing.pricing_registry import (
 from ..util.env_settings import EnvSettings
 from ..util.sdk_http import TUPLE_HTTP_TIMEOUT_ERRORS, TUPLE_HTTP_TRANSPORT_ERRORS
 
-GEMINI_DECISIONS_DEFAULT_MODEL: str = "gemini-decision-1"
-# Models the Decisions API serves. One so far.
-FROZENSET_GEMINI_DECISIONS_MODELS: frozenset[str] = frozenset(
-    {GEMINI_DECISIONS_DEFAULT_MODEL}
-)
 # The API accepts 2 to 255 options per choice question.
 GEMINI_DECISIONS_MAX_CHOICES: int = 255
 # First google-genai release with client.decisions.

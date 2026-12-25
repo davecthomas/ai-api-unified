@@ -13,10 +13,14 @@ import logging as _logging
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 
+# Loaded before the name is set: a submodule's first import binds the module
+# object to its name here, so a later one would replace the version string.
+from .__version__ import __version__ as _source_version
+
 try:
     __version__: str = _pkg_version(__name__)
 except PackageNotFoundError:
-    from .__version__ import __version__
+    __version__ = _source_version
 
 from .conversation_media import media_part
 from .builtin_tools import (
@@ -140,6 +144,14 @@ from .middleware.request_cost import (
     AIRequestCostLineItem,
     AIRequestCostReport,
     request_cost_scope,
+)
+from .model_catalog import (
+    AICatalogEngine,
+    AICatalogModel,
+    AICatalogModelUse,
+    AIModelCapability,
+    AIModelCatalog,
+    get_model_catalog,
 )
 from .pricing import (
     AIModelInfo,
@@ -275,6 +287,12 @@ __all__: list[str] = [
     "request_cost_scope",
     "AIModelPricing",
     "AIModelInfo",
+    "AICatalogEngine",
+    "AICatalogModel",
+    "AICatalogModelUse",
+    "AIModelCapability",
+    "AIModelCatalog",
+    "get_model_catalog",
     "AITokenRates",
     "ModelLifecycleStatus",
     "PricingUnit",

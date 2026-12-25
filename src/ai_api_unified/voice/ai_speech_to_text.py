@@ -46,6 +46,11 @@ from ai_api_unified.ai_provider_exceptions import (
     AiProviderRequestError,
     AiProviderRuntimeError,
 )
+from ai_api_unified.engine_models import (
+    DEFAULT_GEMINI_STT_MODEL,
+    DEFAULT_OPENAI_STT_MODEL,
+    GOOGLE_CLOUD_STT_MODEL,
+)
 from ai_api_unified.util.env_settings import EnvSettings
 from ai_api_unified.util.log_safety import describe_exception
 
@@ -56,9 +61,6 @@ STT_ENGINE_GOOGLE: str = "google"
 # Order is the recommended default fallback order.
 TUPLE_SPEECH_TO_TEXT_ENGINES: tuple[str, ...] = (STT_ENGINE_OPENAI, STT_ENGINE_GOOGLE)
 
-DEFAULT_OPENAI_STT_MODEL: str = "gpt-transcribe"
-DEFAULT_GEMINI_STT_MODEL: str = "gemini-3.5-flash-lite"
-GOOGLE_CLOUD_STT_MODEL: str = "cloud-speech-to-text"
 OPENAI_STT_BASE_URL: str = "https://api.openai.com/v1"
 # Gemini caps a whole inline request at 20 MB; OpenAI caps a file at 25 MB.
 DEFAULT_STT_MAX_BYTES: int = 19 * 1024 * 1024

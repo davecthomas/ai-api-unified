@@ -107,6 +107,10 @@ from ..middleware.observability_runtime import (
     ObservabilityMetadataValue,
 )
 from ..middleware.stream_usage_estimate import request_char_count
+from ..engine_models import (
+    DEFAULT_GEMINI_COMPLETIONS_MODEL,
+    GEMINI_MODEL_SPECS,
+)
 from ..pricing.pricing_registry import PROVIDER_GOOGLE, enforce_model_lifecycle
 from ..util.env_settings import EnvSettings
 from ..util.sdk_http import TUPLE_HTTP_TIMEOUT_ERRORS, TUPLE_HTTP_TRANSPORT_ERRORS
@@ -121,7 +125,7 @@ GOOGLE_GENAI_ERRORS: object = gerr
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
 # Constants
-DEFAULT_COMPLETIONS_MODEL: str = "gemini-3.8-flash"
+DEFAULT_COMPLETIONS_MODEL: str = DEFAULT_GEMINI_COMPLETIONS_MODEL
 DEFAULT_FALLBACK_MODEL: str = "gemini-3.8-flash"
 MAX_RETRIES: int = 5
 INITIAL_BACKOFF_DELAY: float = 1.0
@@ -142,63 +146,8 @@ LIST_MODELS_MAX_RETRIES: int = 1
 LIST_MODELS_CACHE_TTL_SECONDS: float = 900.0
 LIST_MODELS_FAILURE_TTL_SECONDS: float = 60.0
 
-# Model specifications based on https://ai.google.dev/gemini-api/docs/models#model-variations
-# Pricing source: Vertex AI Generative AI pricing tables (online, <=200K input tokens tier).
-#  - Gemini 2.5 Pro: $1.25 / 1M input tokens  → 0.00125 / 1k
-#  - Gemini 2.5 Flash: $0.30 / 1M input tokens → 0.00030 / 1k
-#  - Gemini 2.5 Flash-Lite: $0.10 / 1M input tokens → 0.00010 / 1k
-# Context window and status only. Pricing now lives in the pricing registry
-# (single source of truth); lifecycle (deprecated/retired) is enforced there.
 # Context window assumed for a model GEMINI_MODEL_SPECS does not list.
 UNLISTED_MODEL_CONTEXT_TOKENS: int = 128_000
-
-GEMINI_MODEL_SPECS: dict[str, dict[str, Any]] = {
-    # Gemini 4 (GA Oct-Nov 2026): Carbon is the top reasoning tier, Neon the
-    # faster reasoning tier, Hydrogen the Flash-equivalent. One 1,048,576
-    # token window is shared by input and output (models.list 2026-12-14).
-    "gemini-4-carbon": {"max_context_tokens": 1_048_576, "status": "Latest Stable"},
-    "gemini-4-neon": {"max_context_tokens": 1_048_576, "status": "Latest Stable"},
-    # Requests for Argon route to Carbon from 2026-12-15.
-    "gemini-4-argon": {"max_context_tokens": 1_048_576, "status": "Deprecated"},
-    "gemini-4-hydrogen": {
-        "max_context_tokens": 1_048_576,
-        "status": "Latest Stable",
-    },
-    # Gemini 3.x generation; token limits confirmed via the models.get API
-    # 2026-08-03 and 2026-09-25: 1,048,576 in / 65,536 out.
-    "gemini-3.8-flash": {"max_context_tokens": 1_048_576, "status": "Stable"},
-    "gemini-3.7-flash": {"max_context_tokens": 1_048_576, "status": "Deprecated"},
-    "gemini-3.6-flash": {"max_context_tokens": 1_048_576, "status": "Stable"},
-    # Requests for 3.5 Flash route to 3.6 Flash.
-    "gemini-3.5-flash": {"max_context_tokens": 1_048_576, "status": "Deprecated"},
-    "gemini-3.5-flash-lite": {
-        "max_context_tokens": 1_048_576,
-        "status": "Latest Stable",
-    },
-    "gemini-3.1-flash-lite": {
-        "max_context_tokens": 1_048_576,
-        "status": "Deprecated",
-    },
-    # Latest pro tier is preview-only on the Gemini API as of 2026-08.
-    "gemini-3.1-pro-preview": {"max_context_tokens": 1_048_576, "status": "Preview"},
-    # Previous stable generation
-    # Since 2026-12-01, 3.8 Flash answers for 2.5 Pro and 3.5 Flash-Lite for
-    # 2.5 Flash.
-    "gemini-2.5-pro": {"max_context_tokens": 1_048_576, "status": "Deprecated"},
-    "gemini-2.5-flash": {"max_context_tokens": 1_048_576, "status": "Deprecated"},
-    "gemini-2.5-flash-lite": {
-        "max_context_tokens": 1_048_576,
-        "status": "Stable",
-    },
-    # The 2.0 family and gemini-1.5-*-002 were removed: all are retired by
-    # Google. models.list stopped naming the 2.0 models and generateContent
-    # answers 404 for each (probed 2026-08-26), matching the 1.5 pair. This
-    # list is also the fallback served when the live catalog cannot be
-    # reached, so a dead entry here would be advertised as callable on
-    # exactly the degraded path that cannot check it. The pricing registry
-    # keeps RETIRED lifecycle entries so a request for them fails fast with a
-    # clear error naming the replacement.
-}
 
 
 class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):

@@ -76,6 +76,10 @@ from ..ai_base import (
     AiApiObservedEmbeddingsResultModel,
     SupportedDataType,
 )
+from ..engine_models import (
+    DEFAULT_GOOGLE_EMBEDDINGS_MODEL,
+    TUPLE_GOOGLE_EMBEDDINGS_MODELS,
+)
 from ..pricing.pricing_registry import (
     PROVIDER_GOOGLE,
     enforce_model_lifecycle,
@@ -149,7 +153,7 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
 
     # Constants
     # Default Gemini embedding model identifier used by this provider.
-    DEFAULT_EMBEDDING_MODEL: str = "gemini-embedding-001"
+    DEFAULT_EMBEDDING_MODEL: str = DEFAULT_GOOGLE_EMBEDDINGS_MODEL
     # Default vector width returned when no output_dimensionality override is
     # provided. Per-model dimension limits live in AIEmbeddingsCapabilitiesGoogle.
     DEFAULT_EMBEDDING_DIMENSIONS: int = 3072
@@ -249,10 +253,7 @@ class GoogleGeminiEmbeddings(AIBaseEmbeddings, AIGoogleBase):
         This list documents the models this class is designed to target, not the
         full dynamic catalog returned by Google model listing endpoints.
         """
-        return [
-            "gemini-embedding-001",
-            "gemini-embedding-2",
-        ]
+        return list(TUPLE_GOOGLE_EMBEDDINGS_MODELS)
 
     @property
     def capabilities(self) -> AIEmbeddingsCapabilitiesGoogle:

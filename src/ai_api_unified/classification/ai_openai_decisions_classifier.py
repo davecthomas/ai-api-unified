@@ -42,6 +42,11 @@ from ..middleware.observability_runtime import (
     TOKEN_COUNT_SOURCE_ESTIMATED,
     TOKEN_COUNT_SOURCE_PROVIDER,
 )
+from ..engine_models import (
+    DECISIONS_DEFAULT_MODEL,
+    DECISIONS_PRICING_MODEL_PREFIX,
+    FROZENSET_DECISIONS_MODELS,
+)
 from ..pricing.pricing_registry import (
     PROVIDER_OPENAI,
     enforce_model_lifecycle,
@@ -49,12 +54,6 @@ from ..pricing.pricing_registry import (
 )
 
 DECISIONS_API_PATH: str = "/decisions"
-DECISIONS_DEFAULT_MODEL: str = "gpt-6-luna"
-# Models the Decisions API serves. Public beta: one model so far.
-FROZENSET_DECISIONS_MODELS: frozenset[str] = frozenset({DECISIONS_DEFAULT_MODEL})
-# Registry key prefix: Decisions bills input only, at its own rate, so it is
-# priced apart from the same model's chat rates.
-DECISIONS_PRICING_MODEL_PREFIX: str = "decisions/"
 # Rough tokens-per-character ratio for English text, used only when the
 # response carries no usage block.
 DECISIONS_CHARS_PER_TOKEN_ESTIMATE: int = 4

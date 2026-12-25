@@ -90,6 +90,10 @@ from ..middleware.observability_runtime import (
     ObservabilityMetadataValue,
 )
 from ..middleware.stream_usage_estimate import StreamCharCounts, request_char_count
+from ..engine_models import (
+    DEFAULT_CLAUDE_COMPLETIONS_MODEL,
+    TUPLE_CLAUDE_COMPLETIONS_MODELS,
+)
 from ..pricing.pricing_registry import (
     PROVIDER_ANTHROPIC,
     enforce_model_lifecycle,
@@ -174,7 +178,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     with structured-output prompts, streaming, and token counting.
     """
 
-    DEFAULT_COMPLETIONS_MODEL: ClassVar[str] = "claude-opus-5"
+    DEFAULT_COMPLETIONS_MODEL: ClassVar[str] = DEFAULT_CLAUDE_COMPLETIONS_MODEL
     # Models that reject a forced tool_choice ({"type": "tool"} or "any")
     # with a 400; tool use must run with tool_choice auto on these.
     SET_MODELS_WITHOUT_FORCED_TOOL_CHOICE: ClassVar[frozenset[str]] = frozenset(
@@ -388,25 +392,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
 
     @property
     def list_model_names(self) -> list[str]:
-        # Current Claude lineup on the native Anthropic API (aliases, not
-        # date-suffixed snapshots).
-        return [
-            "claude-fable-5-2",  # most capable, premium tier
-            "claude-opus-5-6",  # current Opus-tier flagship
-            "claude-sonnet-5-6",  # latest speed/intelligence balance
-            "claude-opus-5-5",  # previous Opus-tier flagship
-            "claude-sonnet-5-5",  # previous-generation Sonnet
-            "claude-haiku-5-5",  # fastest, most cost-effective
-            "claude-fable-5-1",  # previous premium tier
-            "claude-fable-5",  # older premium tier
-            "claude-opus-5",  # older Opus (default)
-            "claude-sonnet-5",  # older Sonnet
-            "claude-opus-4-8",  # older Opus
-            "claude-opus-4-7",  # previous-generation Opus
-            "claude-opus-4-6",  # older Opus
-            "claude-sonnet-4-6",  # older Sonnet
-            "claude-haiku-4-5",  # previous-generation Haiku
-        ]
+        # Normal return with the engine's catalog.
+        return list(TUPLE_CLAUDE_COMPLETIONS_MODELS)
 
     @property
     def max_context_tokens(self) -> int:

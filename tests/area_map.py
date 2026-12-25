@@ -270,6 +270,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     ),
     # Pricing registry
     "test_model_pricing.py": ("pricing",),
+    "test_model_catalog.py": AREAS,
     "test_readme_supported_models.py": (
         "core",
         "completions",
@@ -592,6 +593,9 @@ LIST_SOURCE_AREA_RULES: list[tuple[str, tuple[str, ...] | str]] = [
     ),
     ("src/ai_api_unified/middleware/", ("middleware",)),
     ("src/ai_api_unified/pricing/", ("pricing", "middleware", "completions")),
+    ("src/ai_api_unified/model_catalog.py", ("pricing",)),
+    # Every engine reads its model list from here.
+    ("src/ai_api_unified/engine_models.py", ALL_AREAS),
     # Load-bearing shared modules: run everything.
     ("src/ai_api_unified/ai_base.py", ALL_AREAS),
     ("src/ai_api_unified/ai_factory.py", ALL_AREAS),
