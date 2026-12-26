@@ -132,6 +132,9 @@ class ConverseTurnRebuilder(TurnStreamRebuilder):
         # ResponseMetadata of the opened stream (it holds the AWS request
         # id), set by the engine when it opens the stream.
         self.dict_response_metadata: dict[str, Any] = {}
+        # The model's own fields the request asked for, such as a Claude
+        # refusal's stop_details.
+        self.dict_model_fields: dict[str, Any] = {}
 
     @property
     def bool_cut_off(self) -> bool:
@@ -158,6 +161,9 @@ class ConverseTurnRebuilder(TurnStreamRebuilder):
             yield from self._add_delta(event["contentBlockDelta"])
         elif "messageStop" in event:
             self.stop_reason = str(event["messageStop"].get("stopReason") or "")
+            self.dict_model_fields = dict(
+                event["messageStop"].get("additionalModelResponseFields") or {}
+            )
             self.bool_ended = True
         elif "metadata" in event:
             # Comes after messageStop, with the turn's token counts.
@@ -222,6 +228,7 @@ class ConverseTurnRebuilder(TurnStreamRebuilder):
         return {
             "output": {"message": {"role": "assistant", "content": list_content}},
             "stopReason": self.stop_reason or "",
+            "additionalModelResponseFields": self.dict_model_fields,
             "usage": self.dict_usage,
             "ResponseMetadata": self.dict_response_metadata,
         }

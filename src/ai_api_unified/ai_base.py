@@ -508,6 +508,10 @@ class AIBatchResultItem(BaseModel):
     # batch submitted outside this library can offer them.
     builtin_tool_uses: dict[str, int] = Field(default_factory=dict)
     provider_metadata: dict[str, Any] = {}
+    # True on a succeeded request whose tokens the provider reports and does
+    # not bill: one Claude declined before any output, in a category that is
+    # not billed. Leave its tokens out of a cost worked out from the counts.
+    uncharged: bool = False
 
 
 RETRY_POLICY_DEFAULT: str = "default"
@@ -2395,6 +2399,10 @@ class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
     # reports them separately.
     provider_audio_input_tokens: int | None = None
     provider_cached_audio_input_tokens: int | None = None
+    # True when the provider reports tokens for this answer and does not
+    # charge for them: a Claude refusal before any output, in a category that
+    # is not billed. The call is then recorded with no cost.
+    uncharged: bool = False
 
 
 @dataclass(frozen=True)
@@ -5128,6 +5136,25 @@ class AIBaseCompletions(AIBase):
             if input_token_count is not None
             else TOKEN_COUNT_SOURCE_NONE
         )
+        if observed_result.uncharged:
+            # Early return: the provider bills none of these tokens. The call
+            # event still counts them; the provider_* counts, which a price is
+            # worked out from, stay empty.
+            return AiApiCallResultSummaryModel(
+                provider_elapsed_ms=provider_elapsed_ms,
+                input_token_count=input_token_count,
+                input_token_count_source=input_token_count_source,
+                output_token_count=output_token_count,
+                output_token_count_source=output_token_count_source,
+                finish_reason=observed_result.finish_reason,
+                dict_metadata={
+                    "output_char_count": len(observed_result.raw_output_text),
+                    **observed_result.dict_metadata,
+                },
+                provider_reported_model=observed_result.provider_reported_model,
+                provider_response_id=observed_result.provider_response_id,
+                uncharged=True,
+            )
         call_result_summary: AiApiCallResultSummaryModel = AiApiCallResultSummaryModel(
             provider_elapsed_ms=provider_elapsed_ms,
             input_token_count=input_token_count,
@@ -6281,8 +6308,8 @@ class AIBaseCompletions(AIBase):
 
         Returns:
             The summary the fetch's cost event and line item are priced from.
-            A batch with no succeeded request is uncharged. A succeeded one
-            that reported no usage keeps its place with no counts, so it is
+            A batch with no billed request is uncharged. A succeeded one that
+            reported no usage keeps its place with no counts, so it is
             unpriced rather than free.
         """
         list_usages: list[AiApiProviderRequestUsage] = [
@@ -6295,8 +6322,9 @@ class AIBaseCompletions(AIBase):
                 provider_reported_model=item.provider_reported_model,
             )
             for item in list_results
-            # A request that errored, expired, or was canceled is not billed.
-            if item.status is AIBatchItemStatus.SUCCEEDED
+            # A request that errored, expired, or was canceled is not billed,
+            # and neither is a succeeded one the engine marks uncharged.
+            if item.status is AIBatchItemStatus.SUCCEEDED and not item.uncharged
         ]
         if not list_usages:
             # Early return: the provider billed none of the batch's requests.
@@ -8845,6 +8873,9 @@ class AIBaseCompletions(AIBase):
         def _estimate_usage(
             summary: AiApiCallResultSummaryModel,
         ) -> AiApiCallResultSummaryModel:
+            if summary.uncharged:
+                # Early return: an estimate would price a call nobody bills.
+                return summary
             counts: StreamCharCounts
             if callable_char_counts is not None:
                 counts = callable_char_counts()
@@ -8921,6 +8952,7 @@ class AIBaseCompletions(AIBase):
                     provider_response_id=observed_result.provider_response_id,
                     provider_audio_input_tokens=observed_result.provider_audio_input_tokens,
                     provider_cached_audio_input_tokens=observed_result.provider_cached_audio_input_tokens,
+                    uncharged=observed_result.uncharged,
                 ),
                 provider_elapsed_ms=provider_elapsed_ms,
             )

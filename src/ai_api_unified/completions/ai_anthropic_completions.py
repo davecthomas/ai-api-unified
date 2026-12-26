@@ -68,6 +68,7 @@ from ..builtin_tools import (
 )
 from .ai_anthropic_tools import AIToolAdapterAnthropic
 from .ai_tool_adapter import AIToolRequest
+from .claude_refusals import is_unbilled_refusal
 from ..thinking import (
     CLAUDE_CLASS_ALWAYS_ON,
     THINKING_REASON_FORCED_TOOL_CHOICE,
@@ -87,7 +88,7 @@ from ..ai_provider_exceptions import (
 )
 from ..util.claude_output_schema import build_claude_output_schema
 from ..util.sdk_http import TUPLE_HTTP_TIMEOUT_ERRORS, TUPLE_HTTP_TRANSPORT_ERRORS
-from ..middleware.request_cost import resumed_turn_scope
+from ..middleware.request_cost import note_billed_answers, resumed_turn_scope
 from ..middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     ObservabilityMetadataValue,
@@ -1330,10 +1331,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 # Safety classifiers return HTTP 200 with an empty or partial
                 # body; surfacing that as a successful completion would be
                 # indistinguishable from a real answer.
-                raise AiProviderRefusalError(
-                    f"Anthropic declined the request for model "
-                    f"'{self.completions_model}' (stop_reason=refusal)."
-                )
+                raise self._refusal_error(response)
             raw_output_text: str = self._extract_response_text(response)
             if str_stop_reason == self.STOP_REASON_MAX_TOKENS:
                 _LOGGER.warning(
@@ -1465,13 +1463,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 ),
             )
             str_finish_reason: str = str(getattr(response, "stop_reason", "") or "")
+            if not self._is_unbilled_response(response):
+                list_answers.append(response)
             if str_finish_reason == self.STOP_REASON_REFUSAL:
-                raise AiProviderRefusalError(
-                    f"Anthropic declined the request for model "
-                    f"'{self.completions_model}' (stop_reason=refusal)."
-                )
-            # Noted after the refusal check: Anthropic bills only some refusals.
-            list_answers.append(response)
+                raise self._refusal_error(response)
             self._raise_if_schema_failed(str_finish_reason, _usage_of(response))
             raw_output_text: str = self._extract_response_text(response)
             if str_finish_reason == self.STOP_REASON_MAX_TOKENS:
@@ -1817,6 +1812,48 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             fallback_reason=None,
         )
 
+    @classmethod
+    def _is_unbilled_stop(
+        cls, stop_reason: Any, stop_details: Any, *, bool_had_output: bool
+    ) -> bool:
+        """Whether a message that stopped this way is a refusal nobody bills."""
+        # Normal return: only a refusal can be unbilled.
+        return stop_reason == cls.STOP_REASON_REFUSAL and is_unbilled_refusal(
+            stop_details, bool_had_output=bool_had_output
+        )
+
+    @classmethod
+    def _is_unbilled_response(cls, response: Any) -> bool:
+        """_is_unbilled_stop for a whole Messages response."""
+        # Normal return: content is empty on a refusal before any output.
+        return cls._is_unbilled_stop(
+            getattr(response, "stop_reason", None),
+            getattr(response, "stop_details", None),
+            bool_had_output=bool(getattr(response, "content", None)),
+        )
+
+    def _refusal_error(self, response: Any) -> AiProviderRefusalError:
+        """
+        The error for a prompt Claude declined, with the usage on it when
+        Anthropic bills the refusal, so the failed call is costed.
+        """
+        error: AiProviderRefusalError = AiProviderRefusalError(
+            f"Anthropic declined the request for model "
+            f"'{self.completions_model}' (stop_reason=refusal)."
+        )
+        if not self._is_unbilled_response(response):
+            note_billed_answers(
+                error,
+                [
+                    self._usage_from_tuple(
+                        self._extract_anthropic_usage(response),
+                        dict_cache_write=self._cache_write_kwargs(response),
+                    )
+                ],
+            )
+        # Normal return with the error to raise.
+        return error
+
     def _observed_turn_result(
         self, response: Any
     ) -> AiApiObservedCompletionsResultModel[AITurnResult]:
@@ -1841,6 +1878,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 **uses_metadata(turn_result.builtin_tool_uses),
             },
             **provider_reported_kwargs(response),
+            uncharged=self._is_unbilled_response(response),
         )
 
     def _sdk_option_method(self) -> tuple[Any, str] | None:
@@ -2374,7 +2412,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         str | None,
         tuple[int | None, int | None, int | None, int | None],
         dict[str, int | None],
-        dict[str, str | None],
+        dict[str, Any],
     ]:
         """
         Executes one structured request, streaming and accumulating when asked.
@@ -2384,7 +2422,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         accumulate; the caller still sees one blocking call.
 
         Returns:
-            Tuple of (raw output text, provider stop reason, usage tuple).
+            Tuple of (raw output text, provider stop reason, usage tuple,
+            cache-write counts, keyword arguments naming the answer's id and
+            model and whether it is uncharged).
         """
         if not bool_stream:
             try:
@@ -2398,7 +2438,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 getattr(response, "stop_reason", None),
                 self._extract_anthropic_usage(response),
                 self._cache_write_kwargs(response),
-                provider_reported_kwargs(response),
+                {
+                    **provider_reported_kwargs(response),
+                    "uncharged": self._is_unbilled_response(response),
+                },
             )
 
         list_text_parts: list[str] = []
@@ -2411,6 +2454,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             "provider_cache_write_1h_tokens": None,
         }
         dict_reported: dict[str, str | None] = provider_reported_kwargs(None)
+        stop_details: Any = None
+        bool_had_output: bool = False
         # The engine owns the transport choice: assignment (not a keyword
         # argument) deliberately wins over any caller-merged "stream" key.
         dict_request_kwargs["stream"] = True
@@ -2419,6 +2464,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             # Loop through stream events so long structured responses accumulate.
             for event in stream:
                 str_event_type: str = getattr(event, "type", "")
+                if str_event_type.startswith("content_block"):
+                    bool_had_output = True
                 if str_event_type == "content_block_delta":
                     delta = getattr(event, "delta", None)
                     if getattr(delta, "type", "") == "text_delta":
@@ -2437,6 +2484,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     raw_stop_reason = getattr(delta, "stop_reason", None)
                     if raw_stop_reason is not None:
                         str_stop_reason = str(raw_stop_reason)
+                        stop_details = getattr(delta, "stop_details", None)
                     usage = getattr(event, "usage", None)
                     raw_output_tokens = getattr(usage, "output_tokens", None)
                     if raw_output_tokens is not None:
@@ -2456,7 +2504,12 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             str_stop_reason,
             (int_prompt_tokens, int_output_tokens, int_total_tokens, int_cached_tokens),
             dict_cache_write,
-            dict_reported,
+            {
+                **dict_reported,
+                "uncharged": self._is_unbilled_stop(
+                    str_stop_reason, stop_details, bool_had_output=bool_had_output
+                ),
+            },
         )
 
     async def _aexecute_structured_request(
@@ -2470,7 +2523,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         str | None,
         tuple[int | None, int | None, int | None, int | None],
         dict[str, int | None],
-        dict[str, str | None],
+        dict[str, Any],
     ]:
         """
         Async twin of _execute_structured_request.
@@ -2487,7 +2540,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 getattr(response, "stop_reason", None),
                 self._extract_anthropic_usage(response),
                 self._cache_write_kwargs(response),
-                provider_reported_kwargs(response),
+                {
+                    **provider_reported_kwargs(response),
+                    "uncharged": self._is_unbilled_response(response),
+                },
             )
 
         list_text_parts: list[str] = []
@@ -2500,6 +2556,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             "provider_cache_write_1h_tokens": None,
         }
         dict_reported: dict[str, str | None] = provider_reported_kwargs(None)
+        stop_details: Any = None
+        bool_had_output: bool = False
         # The engine owns the transport choice: assignment (not a keyword
         # argument) deliberately wins over any caller-merged "stream" key.
         dict_request_kwargs["stream"] = True
@@ -2508,6 +2566,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             # Loop through stream events so long structured responses accumulate.
             async for event in stream:
                 str_event_type: str = getattr(event, "type", "")
+                if str_event_type.startswith("content_block"):
+                    bool_had_output = True
                 if str_event_type == "content_block_delta":
                     delta = getattr(event, "delta", None)
                     if getattr(delta, "type", "") == "text_delta":
@@ -2526,6 +2586,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     raw_stop_reason = getattr(delta, "stop_reason", None)
                     if raw_stop_reason is not None:
                         str_stop_reason = str(raw_stop_reason)
+                        stop_details = getattr(delta, "stop_details", None)
                     usage = getattr(event, "usage", None)
                     raw_output_tokens = getattr(usage, "output_tokens", None)
                     if raw_output_tokens is not None:
@@ -2545,7 +2606,12 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             str_stop_reason,
             (int_prompt_tokens, int_output_tokens, int_total_tokens, int_cached_tokens),
             dict_cache_write,
-            dict_reported,
+            {
+                **dict_reported,
+                "uncharged": self._is_unbilled_stop(
+                    str_stop_reason, stop_details, bool_had_output=bool_had_output
+                ),
+            },
         )
 
     def _build_structured_output_result(
@@ -2839,10 +2905,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 raise
             str_stop_reason: str = str(getattr(response, "stop_reason", "") or "")
             if str_stop_reason == self.STOP_REASON_REFUSAL:
-                raise AiProviderRefusalError(
-                    f"Anthropic declined the request for model "
-                    f"'{self.completions_model}' (stop_reason=refusal)."
-                )
+                raise self._refusal_error(response)
             raw_output_text: str = self._extract_response_text(response)
             prompt_tokens, completion_tokens, total_tokens, cached_tokens = (
                 self._extract_anthropic_usage(response)
@@ -2916,6 +2979,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             "list_text_parts": [],
             "int_chunk_count": 0,
             "finish_reason": None,
+            "stop_details": None,
+            "bool_had_output": False,
             "int_input_tokens": None,
             "int_cached_input_tokens": None,
             "dict_cache_write": {
@@ -2944,6 +3009,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             # Loop through Messages stream events so callers see text as it arrives.
             for event in stream:
                 str_event_type: str = getattr(event, "type", "")
+                if str_event_type.startswith("content_block"):
+                    dict_stream_state["bool_had_output"] = True
                 if str_event_type == "content_block_delta":
                     delta = getattr(event, "delta", None)
                     if getattr(delta, "type", "") == "text_delta":
@@ -2976,6 +3043,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     str_stop_reason: str | None = getattr(delta, "stop_reason", None)
                     if str_stop_reason is not None:
                         dict_stream_state["finish_reason"] = str(str_stop_reason)
+                        dict_stream_state["stop_details"] = getattr(
+                            delta, "stop_details", None
+                        )
                         if str(str_stop_reason) == self.STOP_REASON_REFUSAL:
                             _LOGGER.warning(
                                 "Anthropic declined mid-stream for model '%s' "
@@ -3013,6 +3083,11 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     **dict_stream_state["dict_cache_write"],
                     provider_total_tokens=int_total_tokens,
                     **dict_stream_state["dict_reported"],
+                    uncharged=self._is_unbilled_stop(
+                        dict_stream_state["finish_reason"],
+                        dict_stream_state["stop_details"],
+                        bool_had_output=dict_stream_state["bool_had_output"],
+                    ),
                 )
             )
             # Normal return with the streaming summary built from accumulated chunks.
@@ -3197,8 +3272,11 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         dict_cache_write: dict[str, int | None] = {}
         str_reported_model: str | None = None
         dict_tool_uses: dict[str, int] = {}
+        bool_uncharged: bool = False
         if item_status is AIBatchItemStatus.SUCCEEDED:
             message = getattr(inner, "message", None)
+            # A refused request is a succeeded result with a stop reason.
+            bool_uncharged = self._is_unbilled_response(message)
             dict_tool_uses = self._batch_tool_uses(message)
             # A batch id can be fetched by a client set to another model, so
             # the request is priced as the model its answer names.
@@ -3231,6 +3309,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             provider_cached_input_tokens=int_cached_tokens,
             provider_reported_model=str_reported_model,
             builtin_tool_uses=dict_tool_uses,
+            uncharged=bool_uncharged,
             **dict_cache_write,
         )
 
@@ -3371,6 +3450,8 @@ class _MessageStreamAccumulator:
         self.list_blocks: list[dict[str, Any]] = []
         self.dict_partial_json: dict[int, list[str]] = {}
         self.stop_reason: str | None = None
+        # On a refusal, its category: part of what decides if it is billed.
+        self.stop_details: Any = None
         self.start_usage: Any = None
         # Usage from message_delta: the turn's final counts. A turn that ran
         # built-in tools reads their results as input after message_start.
@@ -3496,6 +3577,7 @@ class _MessageStreamAccumulator:
             str_stop: Any = getattr(delta, "stop_reason", None)
             if str_stop is not None:
                 self.stop_reason = str(str_stop)
+                self.stop_details = getattr(delta, "stop_details", None)
             self.container = getattr(delta, "container", None) or self.container
             self.final_usage = getattr(event, "usage", None)
             int_output: Any = getattr(self.final_usage, "output_tokens", None)
@@ -3611,6 +3693,7 @@ class _MessageStreamAccumulator:
         return SimpleNamespace(
             content=[_StreamedBlock(**dict_block) for dict_block in self.list_blocks],
             stop_reason=self.stop_reason,
+            stop_details=self.stop_details,
             usage=usage,
             container=self.container,
             id=self.dict_reported["provider_response_id"],
