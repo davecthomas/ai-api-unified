@@ -72,6 +72,7 @@ from .request_cost import (
     RequestCallCapture,
     capture_request_calls,
     cost_on_late_errors,
+    current_request_cost_scope,
     current_request_id,
     note_request_report,
 )
@@ -463,9 +464,20 @@ def _hit_report(
         **dict(getattr(client, "_dict_config_tags", {}) or {}),
         **dict(context.tags),
     }
+    # With a caller's request id set, the hit has the id of the request it
+    # is part of: the open scope's (which is the caller's id unless the
+    # scope was given its own), else the caller's. With none set it keeps a
+    # generated id of its own, as before 4.27.0.
+    scope: Any = current_request_cost_scope()
+    str_caller_request_id: str | None = current_request_id()
+    str_request_id: str = uuid.uuid4().hex
+    if str_caller_request_id is not None:
+        str_request_id = (
+            scope.request_id if scope is not None else str_caller_request_id
+        )
     # Normal return with the zero-cost report.
     return AIRequestCostReport(
-        request_id=current_request_id() or uuid.uuid4().hex,
+        request_id=str_request_id,
         operation=str_operation,
         status=REQUEST_STATUS_OK,
         started_at_utc=datetime.now(timezone.utc),

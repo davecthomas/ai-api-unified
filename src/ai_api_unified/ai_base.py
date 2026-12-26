@@ -1606,7 +1606,7 @@ class AIBase(ABC):
         operation: str,
         callable_run: Callable[[], ProviderCallReturnType],
         *,
-        request_id: str | None = None,
+        default_request_id: str | None = None,
     ) -> ProviderCallReturnType:
         """
         Runs one public call inside a request-cost scope, opening it when
@@ -1615,7 +1615,9 @@ class AIBase(ABC):
         Args:
             operation: Public operation name for the report.
             callable_run: The call to charge to the request.
-            request_id: Correlation id for a new scope; generated when omitted.
+            default_request_id: Correlation id for a new scope when
+                `set_request_id` set none (a router's route id); generated
+                when omitted.
 
         Returns:
             Whatever `callable_run` returns.
@@ -1624,7 +1626,7 @@ class AIBase(ABC):
         try:
             with request_cost_scope(
                 operation,
-                request_id=request_id,
+                default_request_id=default_request_id,
                 dict_default_tags=self._dict_config_tags,
             ) as scope:
                 result: ProviderCallReturnType = callable_run()
@@ -1640,14 +1642,14 @@ class AIBase(ABC):
         operation: str,
         callable_run: Callable[[], Any],
         *,
-        request_id: str | None = None,
+        default_request_id: str | None = None,
     ) -> Any:
         """Async twin of _with_request_cost_scope; `callable_run` returns an awaitable."""
         scope: RequestCostScope | JoinedRequestCostScope | None = None
         try:
             with request_cost_scope(
                 operation,
-                request_id=request_id,
+                default_request_id=default_request_id,
                 dict_default_tags=self._dict_config_tags,
             ) as scope:
                 result: Any = await callable_run()
@@ -1663,7 +1665,7 @@ class AIBase(ABC):
         operation: str,
         callable_open_stream: Callable[[], Iterator[str]],
         *,
-        request_id: str | None = None,
+        default_request_id: str | None = None,
     ) -> Iterator[str]:
         """
         Streaming twin of _with_request_cost_scope: the scope spans the
@@ -1673,7 +1675,7 @@ class AIBase(ABC):
         try:
             with request_cost_scope(
                 operation,
-                request_id=request_id,
+                default_request_id=default_request_id,
                 dict_default_tags=self._dict_config_tags,
             ) as scope:
                 iterator: Iterator[Any] = callable_open_stream()

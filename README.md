@@ -4703,7 +4703,8 @@ report = list_reports[-1]                     # AIRequestCostReport
 ```
 
 The list gets one report per request, in the order the requests closed.
-Failed requests and response cache hits are in it. Use it for calls that
+Failed requests and response cache hits are in it. The list is complete
+when the block ends: a request that closes later adds nothing. Use it for calls that
 return no result envelope, such as embeddings, images, speech, and video.
 `client.last_request_cost` holds the same report, but another request on the
 same client can replace it.

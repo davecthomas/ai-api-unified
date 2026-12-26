@@ -23,6 +23,7 @@ other calls on the same client.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import uuid
 from collections.abc import Iterator, Mapping
@@ -808,15 +809,28 @@ class RequestCostScope:
         report: The finished report once the owner's scope has closed.
     """
 
-    def __init__(self, operation: str, request_id: str | None = None) -> None:
+    def __init__(
+        self,
+        operation: str,
+        request_id: str | None = None,
+        *,
+        default_request_id: str | None = None,
+    ) -> None:
         from ai_api_unified.middleware.observability_runtime import (
             get_observability_context,
         )
 
         context = get_observability_context()
         # An id passed here wins, then the one the service set for its
-        # caller's request, then a new one.
-        self.request_id: str = request_id or CALLER_REQUEST_ID.get() or uuid.uuid4().hex
+        # caller's request, then the opener's default (a router's route id),
+        # then a new one. Read here, when the request opens, so a stream made
+        # before the caller's id was set still uses it.
+        self.request_id: str = (
+            request_id
+            or CALLER_REQUEST_ID.get()
+            or default_request_id
+            or uuid.uuid4().hex
+        )
         self.operation: str = operation
         self.bool_owner: bool = True
         self.report: AIRequestCostReport | None = None
@@ -987,11 +1001,40 @@ CLOSED_REQUEST_REPORTS: ContextVar[tuple[list[AIRequestCostReport], ...]] = Cont
     "ai_api_unified_closed_request_reports", default=()
 )
 
+
 # The lists of the `collect_request_cost_reports` blocks open in this
 # context. Kept apart from the lists above: a response cache hit goes to
 # these and must not become the cost of a later exception.
-REQUEST_REPORT_COLLECTORS: ContextVar[tuple[list[AIRequestCostReport], ...]] = (
-    ContextVar("ai_api_unified_request_report_collectors", default=())
+class _ReportCollector:
+    """
+    The list of one `collect_request_cost_reports` block, closed when the
+    block ends. A task or a copied context started inside the block keeps a
+    reference to it, so the collector itself refuses reports once closed.
+    """
+
+    def __init__(self) -> None:
+        self.list_reports: list[AIRequestCostReport] = []
+        self._bool_open: bool = True
+        self._lock: threading.Lock = threading.Lock()
+
+    def add(self, report: AIRequestCostReport) -> None:
+        """Appends the report while the block is open."""
+        with self._lock:
+            if self._bool_open:
+                self.list_reports.append(report)
+        # Normal return, with or without the report kept.
+        return None
+
+    def close(self) -> None:
+        """Stops collecting; the list is complete from here on."""
+        with self._lock:
+            self._bool_open = False
+        # Normal return after closing.
+        return None
+
+
+REQUEST_REPORT_COLLECTORS: ContextVar[tuple[_ReportCollector, ...]] = ContextVar(
+    "ai_api_unified_request_report_collectors", default=()
 )
 
 
@@ -1271,7 +1314,8 @@ def collect_request_cost_reports() -> Iterator[list[AIRequestCostReport]]:
 
     Reports arrive in the order their requests closed, failed requests and
     response cache hits included. A request that closes on a worker thread
-    or task started inside the block is collected too.
+    or task started inside the block is collected too, while the block is
+    open; one that closes after the block ended is not.
     `client.last_request_cost` holds the same report, but belongs to
     whichever request on that client ended last.
 
@@ -1279,13 +1323,16 @@ def collect_request_cost_reports() -> Iterator[list[AIRequestCostReport]]:
         The list the reports are appended to. Read it after the calls
         return; it is complete when the block ends.
     """
-    list_reports: list[AIRequestCostReport] = []
-    token: Token[tuple[list[AIRequestCostReport], ...]] = REQUEST_REPORT_COLLECTORS.set(
-        (*REQUEST_REPORT_COLLECTORS.get(), list_reports)
+    collector: _ReportCollector = _ReportCollector()
+    token: Token[tuple[_ReportCollector, ...]] = REQUEST_REPORT_COLLECTORS.set(
+        (*REQUEST_REPORT_COLLECTORS.get(), collector)
     )
     try:
-        yield list_reports
+        yield collector.list_reports
     finally:
+        # Closed before the reset: a task or copied context started inside
+        # the block still holds this collector and must add nothing more.
+        collector.close()
         REQUEST_REPORT_COLLECTORS.reset(token)
 
 
@@ -1295,8 +1342,8 @@ def note_request_report(report: AIRequestCostReport) -> None:
     block open in this context. A closing request scope calls it, and so
     does a response cache hit, which opens no scope.
     """
-    for list_reports in REQUEST_REPORT_COLLECTORS.get():
-        list_reports.append(report)
+    for collector in REQUEST_REPORT_COLLECTORS.get():
+        collector.add(report)
     # Normal return after handing the report on.
     return None
 
@@ -1372,6 +1419,7 @@ def request_cost_scope(
     operation: str,
     *,
     request_id: str | None = None,
+    default_request_id: str | None = None,
     dict_default_tags: Mapping[str, str] | None = None,
 ) -> Iterator[RequestCostScope | JoinedRequestCostScope]:
     """
@@ -1392,9 +1440,11 @@ def request_cost_scope(
     Args:
         operation: Label for the request, such as the public method name or
             a workflow step.
-        request_id: Correlation id. When omitted, the id set with
-            `set_request_id` is used, and one is generated when none is set.
-            A router passes its `route_id` unless `set_request_id` set one.
+        request_id: Correlation id; it wins over every other source. When
+            omitted, the request uses the id set with `set_request_id`, then
+            `default_request_id`, then a generated one.
+        default_request_id: The id to use when none was passed and
+            `set_request_id` set none. A router passes its `route_id`.
         dict_default_tags: Tags the request carries unless the caller's own
             observability tags set the same key (a client passes its
             config_id and config_version). Ignored when joining.
@@ -1416,7 +1466,9 @@ def request_cost_scope(
         # Early yield: join the outer request; its owner closes it.
         yield JoinedRequestCostScope(existing)
         return
-    scope: RequestCostScope = RequestCostScope(operation, request_id=request_id)
+    scope: RequestCostScope = RequestCostScope(
+        operation, request_id=request_id, default_request_id=default_request_id
+    )
     if dict_default_tags:
         scope._tags = {**dict(dict_default_tags), **scope._tags}
     token_scope: Token[RequestCostScope | None] = REQUEST_COST_SCOPE.set(scope)

@@ -302,6 +302,32 @@ class TestHitsAndMisses:
         assert list_reports[0] is engine.last_request_cost
         assert list_reports[0].request_id == "caller-req-1"
 
+    def test_a_hit_inside_a_scope_with_its_own_id_uses_that_id(
+        self, cache_on: Any
+    ) -> None:
+        cache_on()
+        engine = _PricedEngine("p")
+        engine.send_prompt("hi")
+        token = set_request_id("caller-req-1")
+        try:
+            with collect_request_cost_reports() as list_reports:
+                with request_cost_scope("step", request_id="explicit"):
+                    engine.send_prompt("hi")
+        finally:
+            reset_request_id(token)
+        assert [report.cache_hit for report in list_reports] == [True, False]
+        assert {report.request_id for report in list_reports} == {"explicit"}
+
+    def test_a_hit_with_no_callers_id_keeps_a_generated_id(self, cache_on: Any) -> None:
+        cache_on()
+        engine = _PricedEngine("p")
+        engine.send_prompt("hi")
+        with collect_request_cost_reports() as list_reports:
+            with request_cost_scope("step", request_id="explicit"):
+                engine.send_prompt("hi")
+        assert list_reports[0].cache_hit
+        assert list_reports[0].request_id != "explicit"
+
     def test_async_twin(self, cache_on: Any) -> None:
         cache_on()
         engine = _PricedEngine("p")

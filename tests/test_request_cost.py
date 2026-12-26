@@ -9,6 +9,7 @@ AIRequestCostReport, exposes it as `client.last_request_cost`, and emits one
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import threading
 import time
@@ -619,6 +620,16 @@ class TestCallerRequestId:
             reset_request_id(token)
         assert router.last_request_cost.request_id == "caller-req-3"
 
+    def test_a_stream_reads_the_id_when_it_is_first_read(self) -> None:
+        router, _ = TestRouter()._example_router()
+        stream = router.send_prompt_streaming("x")
+        token = set_request_id("set-after-the-stream-was-made")
+        try:
+            list(stream)
+        finally:
+            reset_request_id(token)
+        assert router.last_request_cost.request_id == "set-after-the-stream-was-made"
+
     def test_an_id_passed_to_the_scope_wins(self, caller_request_id: str) -> None:
         with request_cost_scope("step", request_id="explicit") as scope:
             pass
@@ -686,6 +697,15 @@ class TestCollectRequestCostReports:
         with collect_request_cost_reports() as list_reports:
             pass
         engine.send_prompt("a")
+        assert list_reports == []
+
+    def test_a_context_copied_inside_the_block_stops_collecting_at_its_end(
+        self,
+    ) -> None:
+        engine = _PricedEngine("e")
+        with collect_request_cost_reports() as list_reports:
+            context_copied = contextvars.copy_context()
+        context_copied.run(engine.send_prompt, "a")
         assert list_reports == []
 
     def test_nested_blocks_each_get_the_report(self) -> None:
