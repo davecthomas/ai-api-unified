@@ -337,6 +337,9 @@ class AiProviderRefusalError(AiProviderRuntimeError):
     A RuntimeError, the type the engines raised for it before, so existing
     handlers keep working. Not an AiProviderRequestError: a fallback chain
     does not move a refused request to another model.
+
+    When Anthropic bills a prompt that Claude declined, the error has a
+    `usage` attribute with the tokens, and the failed call is costed.
     """
 
 
