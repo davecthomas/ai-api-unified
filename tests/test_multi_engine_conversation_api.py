@@ -828,6 +828,8 @@ def _build_bedrock_client(model: str = "amazon.nova-lite-v1:0", **kwargs):
     with patch("ai_api_unified.ai_bedrock_base.boto3"):
         client = AiBedrockCompletions(model=model, **kwargs)
     client.client = Mock()
+    # Structured output waits longer, on a client of its own.
+    client._create_runtime_client = Mock(return_value=client.client)
     client.backoff_delays = [0.0]
     client._sleep_with_backoff = lambda base_delay: None
     return client

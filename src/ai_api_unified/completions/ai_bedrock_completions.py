@@ -144,6 +144,14 @@ class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
         "zai.glm",
         "amazon.ergo",
     )
+    # Models whose strict_schema_prompt goes through native structured output,
+    # when they have it. The Claude 5 models have it too but keep the plain
+    # request, because this route takes no images, drops the call's thinking
+    # level, and holds the schema to AWS's limits.
+    TUPLE_NATIVE_STRICT_SCHEMA_MODEL_MARKERS: ClassVar[tuple[str, ...]] = (
+        *TUPLE_OPEN_WEIGHT_MODEL_MARKERS,
+        "claude-opus-4-6",
+    )
     # Models that reject an assistant prefill (the last turn must be the
     # user's). "claude-opus-5" also matches opus-5-5 and 5-6,
     # "claude-sonnet-5" sonnet-5-5 and 5-6, and "claude-fable-5" fable-5-1
@@ -770,6 +778,29 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         # Normal return with a client that waits for a long answer.
         return self._client_for_call(self.FLOAT_NOVA_HIGH_READ_TIMEOUT_SECONDS)
 
+    # AWS can take about 90 seconds to prepare a schema it has not seen, and
+    # recommends a read timeout of at least 120. This leaves the answer the 60
+    # seconds the SDK allows by default.
+    FLOAT_STRUCTURED_OUTPUT_READ_TIMEOUT_SECONDS: ClassVar[float] = 150.0
+
+    def _client_for_structured_output(
+        self, request_timeout_seconds: float | None
+    ) -> Any:
+        """
+        The client for a native structured output request, which waits long
+        enough for a new schema unless the caller set a timeout or supplied
+        the client.
+        """
+        if request_timeout_seconds is None and not getattr(
+            self, "_bool_injected_client", False
+        ):
+            # Early return with a client that waits for a new schema.
+            return self._client_for_call(
+                self.FLOAT_STRUCTURED_OUTPUT_READ_TIMEOUT_SECONDS
+            )
+        # Normal return with the caller's timeout or client.
+        return self._client_for_call(request_timeout_seconds)
+
     def strict_schema_prompt(
         self,
         prompt: str,
@@ -785,12 +816,15 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         The default request prefills the assistant turn with a JSON fence
         and stops at the closing fence. Models that reject that shape route
         elsewhere:
-        - the open-weight families (DeepSeek, Qwen, GLM) reject the stop
-          sequence, and Claude 4.6 and later reject the prefill. Those with
-          native structured output use Converse outputConfig;
-        - the rest (DeepSeek R1, and Claude 4.6+ models without native
-          structured output on Bedrock) send a plain request with no prefill
-          and no stop sequence, and the JSON is extracted from the reply.
+        - the open-weight families (DeepSeek, Qwen, GLM, Ergo) reject the stop
+          sequence, and Claude Opus 4.6 rejects the prefill. They use Converse
+          outputConfig;
+        - the rest (DeepSeek R1, Claude Sonnet 4.6, and Claude 4.7 and later)
+          send a plain request with no prefill and no stop sequence, and the
+          JSON is extracted from the reply. That request takes images, the
+          call's thinking level, and schemas past AWS's limits for structured
+          output. Use send_structured_output to have Claude 5 held to the
+          schema.
         Claude 4.7 and later also reject a non-default temperature, so it is
         omitted for them.
         """
@@ -808,7 +842,11 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             marker in str_model_lower
             for marker in AICompletionsCapabilitiesBedrock.TUPLE_NO_PREFILL_MODEL_MARKERS
         )
-        if not bool_prefill and self.capabilities.supports_structured_output:
+        bool_native_route: bool = any(
+            marker in str_model_lower
+            for marker in AICompletionsCapabilitiesBedrock.TUPLE_NATIVE_STRICT_SCHEMA_MODEL_MARKERS
+        )
+        if bool_native_route and self.capabilities.supports_structured_output:
             # Early return through native structured output.
             return self._strict_schema_via_structured_output(
                 prompt,
@@ -2895,7 +2933,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         Reachable only on models whose capabilities flag structured-output
         support (AWS's supported-model list; see the capabilities class).
         """
-        call_client: Any = self._client_for_call(request_timeout_seconds)
+        call_client: Any = self._client_for_structured_output(request_timeout_seconds)
         dict_merge_options, str_retry_override = self._split_provider_options(
             provider_options
         )

@@ -166,6 +166,10 @@ TUPLE_BEDROCK_STRUCTURED_OUTPUT_MODEL_MARKERS: tuple[str, ...] = (
     "claude-sonnet-4-5",
     "claude-opus-4-5",
     "claude-opus-4-6",
+    "claude-opus-5",  # also matches opus-5-5 and 5-6
+    "claude-sonnet-5",  # also matches sonnet-5-5 and 5-6
+    "claude-haiku-5",  # matches haiku-5-5
+    "claude-fable-5",  # also matches fable-5-1 and 5-2
     "deepseek.v3",
     "qwen.qwen3",
     "zai.glm",
