@@ -906,6 +906,8 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             str_force_off_reason="assistant_prefill" if bool_prefill else None,
         )
 
+        list_answers: list[Any] = []
+
         def _execute_structured_prompt() -> (
             AiApiObservedCompletionsResultModel[AIStructuredPrompt]
         ):
@@ -924,6 +926,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                         inferenceConfig=inference_config,
                         **dict_thinking_kwargs,
                     )
+                    list_answers.append(resp)
                     str_stop_reason: str = (
                         str(resp.get("stopReason", "")).strip().lower()
                     )
@@ -1072,7 +1075,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 capability=self.CLIENT_TYPE_COMPLETIONS,
                 operation="strict_schema_prompt",
                 dict_input_metadata=dict_input_metadata,
-                callable_execute=_execute_structured_prompt,
+                callable_execute=lambda: self._bill_every_answer(
+                    list_answers, self._usage_from_converse, _execute_structured_prompt
+                ),
                 callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
                     observed_result=result,
                     provider_elapsed_ms=provider_elapsed_ms,

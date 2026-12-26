@@ -272,6 +272,9 @@ class TestEngineApiKeyArgument:
             _env(GOOGLE_AUTH_METHOD="service_account"),
             patch.object(module, "genai") as mock_genai,
             patch.object(module, "gerr"),
+            # The client copies both names there, so restore them there too.
+            patch.object(module.ai_google_base_module, "genai"),
+            patch.object(module.ai_google_base_module, "gerr"),
         ):
             module.GoogleGeminiCompletions(
                 model="gemini-3.5-flash-lite", api_key=USER_GEMINI_KEY

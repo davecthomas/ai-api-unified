@@ -39,6 +39,12 @@ version lives in `pyproject.toml` (see the README release section).
   Google bills as output.
 - Speech call events left out the caller's tags and the `request_id` that ties
   them to the request cost record.
+- `strict_schema_prompt()` and `send_structured_prompt()` recorded an answer
+  they could not use as free, though the provider bills it: one cut off at the
+  token limit, or one that is not the JSON asked for. The failed call now
+  carries its tokens and cost, and the error carries them as `usage`. On OpenAI
+  Chat Completions and Bedrock, which ask again after invalid JSON, the cost
+  covers every answer.
 
 Where `emit_cost` is on, each speech call and transcription now also emits an
 `ai_api_request_cost` event, so dashboards will show more requests.

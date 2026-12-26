@@ -1438,6 +1438,15 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         )
         dict_output_config.update(dict_thinking_kwargs.pop("output_config", {}))
 
+        list_answers: list[Any] = []
+
+        def _usage_of(response: Any) -> AITokenUsage:
+            # Normal return with one response's usage, cache writes included.
+            return self._usage_from_tuple(
+                self._extract_anthropic_usage(response),
+                dict_cache_write=self._cache_write_kwargs(response),
+            )
+
         def _generate_structured() -> (
             AiApiObservedCompletionsResultModel[AIStructuredPrompt]
         ):
@@ -1461,13 +1470,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     f"Anthropic declined the request for model "
                     f"'{self.completions_model}' (stop_reason=refusal)."
                 )
-            self._raise_if_schema_failed(
-                str_finish_reason,
-                self._usage_from_tuple(
-                    self._extract_anthropic_usage(response),
-                    dict_cache_write=self._cache_write_kwargs(response),
-                ),
-            )
+            # Noted after the refusal check: Anthropic bills only some refusals.
+            list_answers.append(response)
+            self._raise_if_schema_failed(str_finish_reason, _usage_of(response))
             raw_output_text: str = self._extract_response_text(response)
             if str_finish_reason == self.STOP_REASON_MAX_TOKENS:
                 self._raise_structured_token_limit_error(
@@ -1513,7 +1518,9 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 capability=self.CLIENT_TYPE_COMPLETIONS,
                 operation="strict_schema_prompt",
                 dict_input_metadata=dict_input_metadata,
-                callable_execute=_generate_structured,
+                callable_execute=lambda: self._bill_every_answer(
+                    list_answers, _usage_of, _generate_structured
+                ),
                 callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
                     observed_result=result,
                     provider_elapsed_ms=provider_elapsed_ms,

@@ -195,6 +195,19 @@ class TestSpeechToText:
         assert item.fallback_reason == AiFallbackReason.AUTH_REJECTED.value
         assert TRANSCRIPT not in report.model_dump_json()
 
+    def test_audio_of_no_length_sends_no_request_and_is_not_billed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        create = Mock()
+        client = self._openai(monkeypatch, create)
+        monkeypatch.setattr(
+            ai_voice_openai, "decode_audio", lambda audio: _FakeAudio(0)
+        )
+        assert client.speech_to_text(b"audio") == ""
+        create.assert_not_called()
+        report = client.last_request_cost
+        assert report.billed_calls == 0 and report.unpriced_calls == 0
+
     def test_a_failure_before_any_answer_is_not_billed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

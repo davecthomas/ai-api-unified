@@ -753,6 +753,8 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             )
         )
 
+        list_answers: list[Any] = []
+
         def _generate_structured() -> (
             AiApiObservedCompletionsResultModel[AIStructuredPrompt]
         ):
@@ -769,6 +771,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                     contents=contents,
                     config=config,
                 )
+                list_answers.append(response)
                 raw_output_text: str = response.text or ""
                 if self._did_stop_on_max_tokens(response):
                     self._raise_structured_token_limit_error(
@@ -857,11 +860,15 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 capability=self.CLIENT_TYPE_COMPLETIONS,
                 operation="strict_schema_prompt",
                 dict_input_metadata=dict_input_metadata,
-                callable_execute=lambda: self._run_with_typed_errors(
-                    lambda: self._retry_with_exponential_backoff(
-                        _generate_structured,
-                        max_retries=self._effective_max_retries(),
-                    )
+                callable_execute=lambda: self._bill_every_answer(
+                    list_answers,
+                    self._usage_from_gemini,
+                    lambda: self._run_with_typed_errors(
+                        lambda: self._retry_with_exponential_backoff(
+                            _generate_structured,
+                            max_retries=self._effective_max_retries(),
+                        )
+                    ),
                 ),
                 callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
                     observed_result=result,

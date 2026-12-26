@@ -336,6 +336,8 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             }
         }
 
+        list_answers: list[Any] = []
+
         def _generate_structured() -> (
             AiApiObservedCompletionsResultModel[AIStructuredPrompt]
         ):
@@ -350,6 +352,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 ),
                 **self._thinking_request_kwargs(other_params),
             )
+            list_answers.append(response)
             raw_output_text: str = response.output_text or ""
             if not raw_output_text:
                 raise ValueError("Empty response from OpenAI Responses API")
@@ -385,7 +388,9 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 capability=self.CLIENT_TYPE_COMPLETIONS,
                 operation="strict_schema_prompt",
                 dict_input_metadata=dict_input_metadata,
-                callable_execute=_generate_structured,
+                callable_execute=lambda: self._bill_every_answer(
+                    list_answers, self._usage_from_responses, _generate_structured
+                ),
                 callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
                     observed_result=result,
                     provider_elapsed_ms=provider_elapsed_ms,

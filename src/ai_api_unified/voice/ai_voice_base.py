@@ -42,7 +42,7 @@ from ai_api_unified.middleware.request_cost import (
     AIRequestCostReport,
     JoinedRequestCostScope,
     RequestCostScope,
-    note_answered_requests,
+    note_billed_answers,
     request_cost_scope,
 )
 from ai_api_unified.pricing.pricing_registry import enforce_model_lifecycle
@@ -506,18 +506,15 @@ class AIVoiceBase(BaseModel, ABC):
         Returns:
             The transcript. It is never recorded.
         """
-        int_answered: int = 0
-
-        def _note_answer() -> None:
-            nonlocal int_answered
-            int_answered += 1
+        # One entry per answer; these models report no usage to put in it.
+        list_answers: list[None] = []
 
         def _execute() -> str:
             try:
                 # Normal return with the transcript.
-                return callable_execute(_note_answer)
+                return callable_execute(lambda: list_answers.append(None))
             except Exception as exception:
-                note_answered_requests(exception, int_answered)
+                note_billed_answers(exception, list_answers)
                 raise
 
         # Normal return with the provider's transcript.
@@ -534,6 +531,8 @@ class AIVoiceBase(BaseModel, ABC):
                 provider_elapsed_ms=provider_elapsed_ms,
                 dict_metadata={"output_char_count": len(str_text)},
                 provider_response_id=callable_response_id(),
+                # Audio of no length is transcribed without a request.
+                uncharged=None if list_answers else True,
             ),
         )
 
