@@ -1,4 +1,4 @@
-# ai-api-unified 4.25.0
+# ai-api-unified 4.26.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -4419,6 +4419,9 @@ continuation requests, and provider SDK spans nest under it.
   `gen_ai.request.stream`, `gen_ai.usage.*`, `gen_ai.response.finish_reasons`,
   and `gen_ai.response.time_to_first_chunk`. Library fields such as
   `ai_api_unified.call_id` are added too.
+- From 4.26.0 a span also has `gen_ai.response.model` and
+  `gen_ai.response.id` when the provider reported them. See
+  [Which model answered](#which-model-answered).
 - `gen_ai.usage.input_tokens` includes cache reads and cache writes.
 - Inference calls also record per-call token histograms and token counters.
   The counters set `gen_ai.token.modality` to `unknown`, because providers do
@@ -4656,6 +4659,73 @@ with `call_id`, `role`, `model`, `outcome`, `input_tokens`, `output_tokens`,
 `request_id` is the router's `route_id` when routed, and every per-call
 event under the request carries it as `tag_request_id`, so the per-call
 events and the total join on one key.
+
+#### Which model answered
+
+From 4.26.0 each call in `calls` has two more fields, read from the provider's
+answer:
+
+- `provider_reported_model`: the exact model the provider says answered, such
+  as a dated snapshot. `model` is still the one you asked for.
+- `provider_response_id`: the provider's own id for the answer.
+
+Each is `null` when the provider reported none or the call failed. The library
+never copies `model` into `provider_reported_model`, so `null` means unknown.
+
+| Engine | `provider_reported_model` | `provider_response_id` |
+| --- | --- | --- |
+| `openai`, `azure-openai`, `openai-compatible` | `model` in the response | `id` in the response |
+| `openai-responses` | `model` in the response | `id` in the response |
+| `claude` | `model` in the message | `id` in the message |
+| `google-gemini` | `model_version` | `response_id` |
+| `bedrock` | `null`: Converse names no model | the AWS request id |
+| `openai` embeddings | `model` in the response | `null` |
+| other embeddings, classification, images, videos, voice | `null` | `null` |
+
+A streamed call reports the same values as a blocking one. The line item
+(`report.calls[n]`), the per-call `ai_api_call_cost` event, and the
+`ai_api_call_output` event have both fields. With `opentelemetry` on, the span
+of a call that succeeded has them as `gen_ai.response.model` and
+`gen_ai.response.id`.
+
+One line can record several provider requests: `send_prompt` on the
+`openai` engine asks again when an answer stops at the length limit and you
+set no `max_response_tokens`. That line sums the usage of every request and
+names the last one.
+
+#### Keeping the request record
+
+The library copies no prompt text, answer text, or exception message into
+the request record. It writes ids, token counts, costs, times, and fixed
+labels. A test (`tests/test_request_cost.py`) fails when someone
+adds a field without that check.
+
+Two kinds of value come from outside the library, and it stores them as
+given: your `caller_id`, `session_id`, `workflow_id`, and tags, and the
+provider's model name and response id. Keep prompt and answer text out of
+the ids and tags you set.
+
+To store each record, turn `emit_cost` on and attach a `logging.Handler` to
+the cost topic. The library opens no database:
+
+```python
+import logging
+
+class RecordStore(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        str_event, dict_fields = record.args
+        if str_event == "ai_api_request_cost":
+            save(dict_fields)  # your own insert: one row per request
+
+logger_cost = logging.getLogger("ai_api_unified.observability.cost")
+logger_cost.setLevel(logging.INFO)  # the observability `log_level`; INFO by default
+logger_cost.addHandler(RecordStore())
+```
+
+Python drops INFO records unless a logger's level allows them, so set the
+level as shown. The handler runs on the thread that made the request, so
+hand slow writes to a queue. This shape of `record.args` holds while
+`structured_fields` is off.
 
 ### PII Redaction
 

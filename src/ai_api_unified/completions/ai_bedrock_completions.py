@@ -48,6 +48,7 @@ from ..ai_base import (
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
+    provider_reported_kwargs,
     AIFinishReason,
     AIStructuredOutputResult,
     AIStructuredPrompt,
@@ -976,6 +977,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                         ),
                         **self._cache_write_kwargs(resp),
                         provider_total_tokens=self._extract_bedrock_total_tokens(resp),
+                        **self._bedrock_reported_kwargs(resp),
                     )
                     # Normal return with validated Bedrock structured output and raw provider metadata.
                     return observed_result
@@ -1003,6 +1005,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                             provider_total_tokens=self._extract_bedrock_total_tokens(
                                 resp
                             ),
+                            **self._bedrock_reported_kwargs(resp),
                         )
                     except json.JSONDecodeError:
                         if attempt < len(self.backoff_delays):
@@ -1160,6 +1163,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                             provider_total_tokens=self._extract_bedrock_total_tokens(
                                 response
                             ),
+                            **self._bedrock_reported_kwargs(response),
                         )
                     )
                     # Normal return with raw Bedrock text output and provider usage metadata.
@@ -1256,6 +1260,8 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             "int_chunk_count": 0,
             "finish_reason": None,
             "metadata_event": None,
+            # What converse_stream returned: it holds the AWS request id.
+            "dict_open_response": {},
             "bool_completed": False,
         }
 
@@ -1272,6 +1278,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 inferenceConfig=inference_config,
                 **dict_thinking_kwargs,
             )
+            dict_stream_state["dict_open_response"] = response
             # Loop through ConverseStream events so callers see text as it arrives.
             for event in response.get("stream", []):
                 if "contentBlockDelta" in event:
@@ -1314,6 +1321,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                     **self._cache_write_kwargs(dict_usage_response),
                     provider_total_tokens=self._extract_bedrock_total_tokens(
                         dict_usage_response
+                    ),
+                    **self._bedrock_reported_kwargs(
+                        dict_stream_state["dict_open_response"]
                     ),
                 )
             )
@@ -1444,6 +1454,28 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         usage: dict[str, Any] = response.get("usage", {})
         # Normal return with provider cache-read token usage when present.
         return usage.get("cacheReadInputTokens")
+
+    @staticmethod
+    def _bedrock_reported_kwargs(response: dict[str, Any]) -> dict[str, str | None]:
+        """
+        The answer id for one Converse response, as keyword arguments for an
+        observed result. Converse names no model in its response, so the
+        reported model stays None; the id is the AWS request id, the value
+        AWS uses to trace the call.
+
+        Args:
+            response: Bedrock converse response dictionary, or the dictionary
+                converse_stream returned when it opened the stream.
+
+        Returns:
+            `provider_reported_model` (always None) and `provider_response_id`.
+        """
+        # Normal return with the request id when AWS sent one.
+        return provider_reported_kwargs(
+            response.get("ResponseMetadata"),
+            str_model_field=None,
+            str_id_field="RequestId",
+        )
 
     @staticmethod
     def _cache_write_kwargs(response: dict[str, Any]) -> dict[str, int | None]:
@@ -2292,6 +2324,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 "tool_call_count": len(turn_result.tool_calls),
                 **uses_metadata(turn_result.builtin_tool_uses),
             },
+            **self._bedrock_reported_kwargs(dict_response),
         )
 
     def _build_conversation_observability_metadata(
@@ -2485,11 +2518,20 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         )
         call_client = self._client_for_thinking(call_client, dict_request_kwargs)
 
+        rebuilder: ConverseTurnRebuilder = ConverseTurnRebuilder(
+            "Bedrock", self.PROVIDER_ENGINE_TOKEN
+        )
+
         def _open() -> OpenTurnStream:
-            event_stream: Any = self._execute_converse_with_retries(
+            dict_opened: dict[str, Any] = self._execute_converse_with_retries(
                 lambda: call_client.converse_stream(**dict_request_kwargs),
                 retry_override=str_retry_override,
-            )["stream"]
+            )
+            # The AWS request id comes with the opened stream, not its events.
+            rebuilder.dict_response_metadata = dict(
+                dict_opened.get("ResponseMetadata") or {}
+            )
+            event_stream: Any = dict_opened["stream"]
             interrupter: StreamInterrupter | None = bedrock_stream_interrupter(
                 event_stream
             )
@@ -2505,7 +2547,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         # Normal return with the event stream.
         return stream_conversation_turn(
             self,
-            rebuilder=ConverseTurnRebuilder("Bedrock", self.PROVIDER_ENGINE_TOKEN),
+            rebuilder=rebuilder,
             callable_open=_open,
             callable_observe=self._observed_converse_turn_result,
             callable_raise_error=self._raise_bedrock_stream_error,
@@ -3029,6 +3071,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 provider_cached_input_tokens=usage.cached_input_tokens,
                 **self._cache_write_kwargs(dict_response),
                 provider_total_tokens=usage.total_tokens,
+                **self._bedrock_reported_kwargs(dict_response),
             )
 
         observed_result: AiApiObservedCompletionsResultModel[

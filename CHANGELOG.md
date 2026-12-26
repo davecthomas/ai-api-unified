@@ -4,6 +4,32 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.26.0
+
+### Added
+
+- Each provider call records which model answered. Two new fields sit beside
+  `model` (the one asked for): `provider_reported_model`, the exact model the
+  provider named in its answer, and `provider_response_id`, the provider's own
+  id for the answer. Both are `null` when the provider reported none, and
+  `model` is never copied into them.
+- The fields are on each line item of the request record
+  (`report.calls[n]`, and `calls` in the `ai_api_request_cost` event), on the
+  `ai_api_call_cost` and `ai_api_call_output` events, and on the spans of
+  calls that succeeded as `gen_ai.response.model` and `gen_ai.response.id`.
+  Structured log records export both by default.
+- The `openai`, `azure-openai`, `openai-compatible`, `openai-responses`,
+  `claude`, and `google-gemini` engines report both, blocking and streamed.
+  `bedrock` reports the AWS request id and no model, because Converse names
+  none. OpenAI embeddings report the model.
+- The README shows how to store each request record with a logging handler on
+  the cost topic.
+- A test fails when the request record gains a field that was not checked to
+  hold no prompt text, answer text, or exception message.
+
+This release renames and removes nothing. `model` and `model_version` keep
+their values.
+
 ## 4.25.0
 
 ### Added

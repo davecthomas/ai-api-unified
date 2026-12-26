@@ -18,6 +18,7 @@ from ..ai_base import (
     AIBaseEmbeddings,
     AIEmbeddingsCapabilitiesBase,
     AiApiObservedEmbeddingsResultModel,
+    provider_reported_kwargs,
 )
 from ..engine_models import (
     DEFAULT_OPENAI_EMBEDDINGS_MODEL,
@@ -240,6 +241,8 @@ class AiOpenAIEmbeddings(AIBaseEmbeddings, AIOpenAIBase):
                         provider_total_tokens=self._extract_openai_total_tokens(
                             response
                         ),
+                        # An embeddings response names its model and has no id.
+                        **provider_reported_kwargs(response, str_id_field=None),
                     )
                     # Normal return with the single embedding result and metadata-only summary inputs.
                     return observed_result
@@ -386,6 +389,8 @@ class AiOpenAIEmbeddings(AIBaseEmbeddings, AIOpenAIBase):
                         provider_total_tokens=self._extract_openai_total_tokens(
                             response
                         ),
+                        # An embeddings response names its model and has no id.
+                        **provider_reported_kwargs(response, str_id_field=None),
                     )
                     # Normal return with the caller-facing batch embeddings payload.
                     return observed_result

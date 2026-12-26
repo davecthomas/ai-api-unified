@@ -39,6 +39,7 @@ from ..ai_base import (
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
+    provider_reported_kwargs,
     AIFinishReason,
     AIStructuredOutputResult,
     AIStructuredPrompt,
@@ -263,6 +264,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 provider_cached_input_tokens=cached_tokens,
                 **self._responses_cache_writes(response),
                 provider_total_tokens=total_tokens,
+                **provider_reported_kwargs(response),
             )
 
         observed_result: AiApiObservedCompletionsResultModel[str] = (
@@ -375,6 +377,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 provider_cached_input_tokens=cached_tokens,
                 **self._responses_cache_writes(response),
                 provider_total_tokens=total_tokens,
+                **provider_reported_kwargs(response),
             )
 
         observed_result: AiApiObservedCompletionsResultModel[AIStructuredPrompt] = (
@@ -455,7 +458,9 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                         dict_stream_state["int_chunk_count"] += 1
                         dict_stream_state["list_text_parts"].append(str_chunk_text)
                         yield str_chunk_text
-                elif str_event_type == "response.completed":
+                elif str_event_type in ResponsesTurnRebuilder.TUPLE_FINAL_EVENTS:
+                    # A response cut off at the output limit ends with
+                    # "response.incomplete" and still has usage, id and model.
                     dict_stream_state["final_response"] = getattr(
                         event, "response", None
                     )
@@ -483,6 +488,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                     provider_cached_input_tokens=cached_tokens,
                     **self._responses_cache_writes(final_response),
                     provider_total_tokens=total_tokens,
+                    **provider_reported_kwargs(final_response),
                 )
             )
             # Normal return with the streaming summary built from accumulated chunks.
@@ -693,6 +699,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 "tool_call_count": len(turn_result.tool_calls),
                 **uses_metadata(turn_result.builtin_tool_uses),
             },
+            **provider_reported_kwargs(response),
         )
 
     def _thinking_request_kwargs(
@@ -1178,6 +1185,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
             provider_cache_write_30m_tokens=structured_result.usage.cache_write_30m_tokens,
             provider_cache_write_12h_tokens=structured_result.usage.cache_write_12h_tokens,
             provider_total_tokens=structured_result.usage.total_tokens,
+            **provider_reported_kwargs(response),
         )
 
     def _send_structured_output_provider(
@@ -1376,6 +1384,7 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                 provider_cached_input_tokens=tuple_usage[3],
                 **self._responses_cache_writes(response),
                 provider_total_tokens=tuple_usage[2],
+                **provider_reported_kwargs(response),
             )
 
         observed_result: AiApiObservedCompletionsResultModel[str] = (

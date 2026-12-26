@@ -58,6 +58,8 @@ FROZENSET_DEFAULT_STRUCTURED_FIELDS: frozenset[str] = frozenset(
         "provider",
         "provider_elapsed_ms",
         "provider_engine",
+        "provider_reported_model",
+        "provider_response_id",
         "provider_vendor",
         # Token counts
         "cache_write_12h_tokens",

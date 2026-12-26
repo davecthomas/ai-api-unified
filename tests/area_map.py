@@ -375,6 +375,15 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_custom_recognizer_registration.py": ("middleware",),
     "test_finops_cost_observability.py": ("middleware", "pricing"),
     "test_request_cost.py": ("middleware", "pricing", "completions", "core"),
+    "test_provider_reported_model.py": (
+        "middleware",
+        "pricing",
+        "completions",
+        "engine_anthropic",
+        "engine_openai",
+        "engine_gemini",
+        "engine_bedrock",
+    ),
     "test_prompt_result.py": ("middleware", "pricing", "completions", "core"),
     "test_harness_result_contract.py": (
         "middleware",
