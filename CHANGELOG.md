@@ -45,6 +45,8 @@ version lives in `pyproject.toml` (see the README release section).
   carries its tokens and cost, and the error carries them as `usage`. On OpenAI
   Chat Completions and Bedrock, which ask again after invalid JSON, the cost
   covers every answer.
+- A client with a model router left `last_request_cost` unchanged after those
+  two calls. It now holds their record.
 
 Where `emit_cost` is on, each speech call and transcription now also emits an
 `ai_api_request_cost` event, so dashboards will show more requests.

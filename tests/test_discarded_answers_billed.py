@@ -45,6 +45,7 @@ from tests.test_bedrock_claude_strict_schema import (  # noqa: E402
 from tests.test_openai_storage_and_cache_writes import (  # noqa: E402
     _client as _build_openai,
 )
+from tests.test_request_cost import TestRouter as _RouterTests  # noqa: E402
 
 INT_INPUT: int = 1_000
 INT_OUTPUT: int = 500
@@ -236,6 +237,24 @@ class TestRetriedAnswers:
         report = client.last_request_cost
         assert report.status == "ok" and report.unpriced_calls == 0
         assert report.total_usd == 2 * _price_of_one(str_engine)
+
+
+@pytest.mark.parametrize("bool_truncated", [False, True])
+def test_a_router_keeps_the_record_of_the_call_it_hands_over(
+    bool_truncated: bool,
+) -> None:
+    router, _ = _RouterTests()._example_router()
+    router._default_client = _openai(
+        CUT_OFF if bool_truncated else GOOD, truncated=bool_truncated
+    )
+    try:
+        router.strict_schema_prompt("Capital of France?", _Capital)
+    except StructuredResponseTokenLimitError:
+        assert bool_truncated
+    report = router.last_request_cost
+    assert report is not None
+    assert report.status == ("error" if bool_truncated else "ok")
+    assert report.total_usd == _price_of_one("openai")
 
 
 def test_a_cut_off_answer_with_no_usage_is_billed_and_unpriced() -> None:
