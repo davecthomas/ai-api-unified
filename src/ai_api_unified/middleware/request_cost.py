@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ai_api_unified.ai_provider_error_mapping import map_provider_exception
 from ai_api_unified.builtin_tools import (
     builtin_tool_cost,
     uses_from_metadata,
@@ -46,6 +47,7 @@ from ai_api_unified.pricing.model_pricing import AIModelPricing
 from ai_api_unified.pricing.pricing_registry import get_model_pricing
 
 if TYPE_CHECKING:
+    from ai_api_unified.ai_provider_exceptions import AiProviderRequestError
     from ai_api_unified.middleware.observability_runtime import (
         AiApiCallContextModel,
         AiApiCallResultSummaryModel,
@@ -56,6 +58,8 @@ _LOGGER: logging.Logger = logging.getLogger(__name__)
 
 OBSERVABILITY_EVENT_REQUEST_COST: str = "ai_api_request_cost"
 TAG_REQUEST_ID: str = "request_id"
+# Set on a failure by note_answered_requests.
+ANSWERED_REQUESTS_ATTRIBUTE: str = "answered_requests"
 # Standard attribution tags. `service` comes from models.json (`service`),
 # `purpose` from the per-call provider_options["purpose"] hint, and `tenant`
 # from the application's own observability context
@@ -230,9 +234,9 @@ class AIRequestCostLineItem(BaseModel):
     # The batch a results fetch read, so two fetches of one batch can be told
     # from two batches even inside a larger request. None on other calls.
     batch_id: str | None = None
-    # On a call made of several requests (a batch), how many of them the
-    # provider billed that usd_cost leaves out: no usage reported, or a model
-    # with no price on record.
+    # On a call made of several requests (a batch, or long audio that failed
+    # partway), how many of them the provider billed that usd_cost leaves out:
+    # no usage reported, or a model with no price on record.
     unpriced_requests: int = 0
 
     @property
@@ -258,7 +262,8 @@ class AIRequestCostLineItem(BaseModel):
         image, speech, a video job, a model that reports none) was still
         charged for, so it is billed and, with no cost, unpriced. A failed
         call whose exception carried usage (a billed answer the library
-        could not use) is billed too; a 529 or a connection error is not.
+        could not use) is billed too, and so is one that had answers to some
+        of its requests before it failed. A 529 or a connection error is not.
         An answer the provider does not charge for by itself (`uncharged`)
         is billed only when it reported usage. A token count is never billed.
         """
@@ -267,6 +272,9 @@ class AIRequestCostLineItem(BaseModel):
             return False
         if self.outcome == LINE_ITEM_OUTCOME_OK and not self.uncharged:
             # Early return: the provider answered, so someone charged.
+            return True
+        if self.unpriced_requests:
+            # Early return: requests answered before the call failed.
             return True
         # Normal return: any usage or reported cost means someone charged.
         return self.usd_cost is not None or any(
@@ -610,6 +618,7 @@ def _list_price_call_cost(
     int_cached: int = call_result_summary.provider_cached_input_tokens or 0
     int_write_30m: int = call_result_summary.provider_cache_write_30m_tokens or 0
     int_write_12h: int = call_result_summary.provider_cache_write_12h_tokens or 0
+    int_cached_audio: int = call_result_summary.provider_cached_audio_input_tokens or 0
     int_non_cached_input: int = max(
         (int_input_tokens or 0) - int_cached - int_write_30m - int_write_12h, 0
     )
@@ -623,7 +632,11 @@ def _list_price_call_cost(
         cache_write_30m_tokens=int_write_30m,
         cache_write_12h_tokens=int_write_12h,
         reasoning_tokens=call_result_summary.provider_reasoning_tokens or 0,
-        audio_input_tokens=call_result_summary.provider_audio_input_tokens or 0,
+        audio_input_tokens=max(
+            (call_result_summary.provider_audio_input_tokens or 0) - int_cached_audio,
+            0,
+        ),
+        cached_audio_input_tokens=int_cached_audio,
     )
 
 
@@ -812,6 +825,13 @@ def build_line_item(
     str_fallback_reason: str | None = None
     if exception is not None:
         reason: Any = getattr(exception, "fallback_reason", None)
+        if reason is None:
+            # An engine that raises its SDK's own error, or wraps it, still
+            # gets the reason on the record.
+            typed: AiProviderRequestError | None = map_provider_exception(
+                exception, provider_engine=call_context.provider_engine
+            )
+            reason = typed.fallback_reason if typed is not None else None
         str_outcome = LINE_ITEM_OUTCOME_ERROR
         str_error_type = type(exception).__name__
         str_fallback_reason = getattr(reason, "value", reason)
@@ -940,6 +960,25 @@ def builtin_tool_pricing(
     return dict_uses, usd_fee, tuple_unpriced
 
 
+def note_answered_requests(exception: BaseException, int_answered: int) -> None:
+    """
+    Records on a failure how many requests the provider had answered before
+    it, for a call that sends several and whose provider reports no usage.
+    The failed call then counts as billed and unpriced.
+    """
+    if int_answered <= 0:
+        # Early return: nothing was answered, so nothing was billed.
+        return None
+    try:
+        setattr(exception, ANSWERED_REQUESTS_ATTRIBUTE, int_answered)
+    except (AttributeError, TypeError):
+        # An exception type with slots takes no attribute; the caller's
+        # error matters more than its billing note.
+        _LOGGER.debug("answered_requests_not_noted")
+    # Normal return after noting the answers.
+    return None
+
+
 def summary_from_exception_usage(
     exception: BaseException,
     float_elapsed_ms: float,
@@ -955,21 +994,31 @@ def summary_from_exception_usage(
             AITokenUsage-shaped object (input_tokens, output_tokens, ...),
             its `builtin_tool_uses` counts the built-in tools that ran, and
             its `reported_usd_cost` and `reported_cost_source`, when
-            present, are the reported cost and who reported it.
+            present, are the reported cost and who reported it. Its
+            `answered_requests` is how many requests of the call the provider
+            answered, with no usage reported, before the failure.
         float_elapsed_ms: Wall-clock provider time for the call.
 
     Returns:
-        The summary, or None when the exception carries neither usage with
-        tokens nor a reported cost.
+        The summary, or None when the exception carries no usage with
+        tokens, no reported cost, and no answered request.
     """
     from ai_api_unified.middleware.observability_runtime import (
         AiApiCallResultSummaryModel,
+        AiApiProviderRequestUsage,
     )
 
     usage: Any = getattr(exception, "usage", None)
     usd_reported: Decimal | None = getattr(exception, "reported_usd_cost", None)
     str_reported_source: str | None = getattr(exception, "reported_cost_source", None)
     if usage is None and usd_reported is None:
+        int_answered: Any = getattr(exception, ANSWERED_REQUESTS_ATTRIBUTE, None)
+        if isinstance(int_answered, int) and int_answered > 0:
+            # Early return: billed for the answers, at a cost nobody reported.
+            return AiApiCallResultSummaryModel(
+                provider_elapsed_ms=float_elapsed_ms,
+                provider_request_usages=(AiApiProviderRequestUsage(),) * int_answered,
+            )
         # Early return: a transport failure carries nothing billable.
         return None
     tuple_counts: tuple[int | None, ...] = tuple(

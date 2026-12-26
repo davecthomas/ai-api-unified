@@ -1076,6 +1076,9 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 response, str_model_field="model_version", str_id_field="response_id"
             ),
             "provider_audio_input_tokens": gemini_audio_input_tokens(response),
+            "provider_cached_audio_input_tokens": gemini_audio_input_tokens(
+                response, cached=True
+            ),
         }
 
     @staticmethod

@@ -116,8 +116,8 @@ class TestGeminiThinkingTokens:
 
 
 class TestGeminiAudioTokens:
-    @pytest.mark.parametrize("bool_stream", [False, True])
-    def test_audio_with_its_own_price_is_billed_at_it(self, bool_stream: bool) -> None:
+    def _cost(self, bool_stream: bool, **dict_cached: Any) -> Decimal:
+        """The cost of 100 text and 1,000 audio tokens in, 10 tokens out."""
         with patch.object(
             GoogleGeminiCompletions,
             "_initialize_client",
@@ -136,11 +136,11 @@ class TestGeminiAudioTokens:
                 candidates_token_count=10,
                 thoughts_token_count=None,
                 total_token_count=1_110,
-                cached_content_token_count=None,
                 prompt_tokens_details=[
                     SimpleNamespace(modality="MediaModality.TEXT", token_count=100),
                     SimpleNamespace(modality="MediaModality.AUDIO", token_count=1_000),
                 ],
+                **{"cached_content_token_count": None, **dict_cached},
             ),
             text="hi",
         )
@@ -150,9 +150,34 @@ class TestGeminiAudioTokens:
             list(engine.send_prompt_streaming("What is said here?"))
         else:
             engine.send_prompt("What is said here?")
+        return engine.last_request_cost.total_usd
+
+    @pytest.mark.parametrize("bool_stream", [False, True])
+    def test_audio_with_its_own_price_is_billed_at_it(self, bool_stream: bool) -> None:
         # $0.10 per 1M text tokens, $0.30 audio, $0.40 output.
-        assert engine.last_request_cost.total_usd == (
+        assert self._cost(bool_stream) == (
             100 * Decimal("0.10") + 1_000 * Decimal("0.30") + 10 * Decimal("0.40")
+        ) / Decimal(1_000_000)
+
+    @pytest.mark.parametrize("bool_stream", [False, True])
+    def test_cached_audio_is_billed_at_its_cached_price(
+        self, bool_stream: bool
+    ) -> None:
+        usd_cost: Decimal = self._cost(
+            bool_stream,
+            cached_content_token_count=650,
+            cache_tokens_details=[
+                SimpleNamespace(modality="MediaModality.TEXT", token_count=50),
+                SimpleNamespace(modality="MediaModality.AUDIO", token_count=600),
+            ],
+        )
+        # Cached: $0.01 per 1M text tokens, $0.03 audio.
+        assert usd_cost == (
+            50 * Decimal("0.10")
+            + 400 * Decimal("0.30")
+            + 50 * Decimal("0.01")
+            + 600 * Decimal("0.03")
+            + 10 * Decimal("0.40")
         ) / Decimal(1_000_000)
 
 

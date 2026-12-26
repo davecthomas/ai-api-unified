@@ -17,12 +17,17 @@ pytest.importorskip("elevenlabs")
 pytest.importorskip("google.cloud.speech_v1")
 pytest.importorskip("pydub")
 
+import httpx  # noqa: E402
+import openai  # noqa: E402
+from google.api_core import exceptions as gexc  # noqa: E402
+
 from ai_api_unified import (  # noqa: E402
     collect_request_cost_reports,
     request_cost_scope,
     reset_request_id,
     set_request_id,
 )
+from ai_api_unified.ai_provider_exceptions import AiFallbackReason  # noqa: E402
 from ai_api_unified.engine_models import (  # noqa: E402
     DEFAULT_ELEVENLABS_STT_MODEL,
     GOOGLE_CLOUD_STT_MODEL,
@@ -46,6 +51,13 @@ def _openai_client(callable_create: Any = None) -> Any:
         middleware=RecordingObservabilityMiddleware(),
         callable_create=callable_create
         or (lambda **_: SimpleNamespace(content=TEST_OPENAI_AUDIO_BYTES)),
+    )
+
+
+def _openai_rejected_key() -> openai.AuthenticationError:
+    request = httpx.Request("POST", "https://api.openai.com/v1/audio/transcriptions")
+    return openai.AuthenticationError(
+        "rejected", response=httpx.Response(401, request=request), body=None
     )
 
 
@@ -156,6 +168,31 @@ class TestSpeechToText:
         assert item.billed and item.unpriced and item.served
         assert TRANSCRIPT not in report.model_dump_json()
 
+    def test_audio_transcribed_before_a_failure_is_billed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client = self._openai(
+            monkeypatch, Mock(side_effect=[TRANSCRIPT, _openai_rejected_key()])
+        )
+        with pytest.raises(RuntimeError, match="OpenAI API error"):
+            client.speech_to_text(b"audio")
+
+        report = client.last_request_cost
+        (item,) = report.calls
+        assert item.outcome == "error" and item.unpriced_requests == 1
+        assert report.billed_calls == 1 and report.unpriced_calls == 1
+        assert item.fallback_reason == AiFallbackReason.AUTH_REJECTED.value
+        assert TRANSCRIPT not in report.model_dump_json()
+
+    def test_a_failure_before_any_answer_is_not_billed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client = self._openai(monkeypatch, Mock(side_effect=_openai_rejected_key()))
+        with pytest.raises(RuntimeError):
+            client.speech_to_text(b"audio")
+        report = client.last_request_cost
+        assert report.billed_calls == 0 and report.failed_calls == 1
+
     def test_the_event_holds_no_transcript(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -178,25 +215,45 @@ class TestSpeechToText:
             client.speech_to_text(b"audio")
         assert client.last_request_cost is None
 
-    def test_google_cloud_names_its_transcription_model(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def _google(
+        self, monkeypatch: pytest.MonkeyPatch, int_ms: int, recognize: Any
+    ) -> Any:
         monkeypatch.setattr(
-            ai_voice_google, "decode_audio", lambda audio: _FakeAudio(10_000)
+            ai_voice_google, "decode_audio", lambda audio: _FakeAudio(int_ms)
         )
         client = _build_google_voice_client(
             middleware=RecordingObservabilityMiddleware(),
             callable_synthesize=Mock(),
         )
+        object.__setattr__(client, "_create_stt_client", lambda: Mock())
+        object.__setattr__(client, "_recognize_with_retry", recognize)
+        return client
+
+    def test_google_cloud_failure_says_why(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The first window is silence: no text, but Google still billed it.
+        client = self._google(
+            monkeypatch,
+            100_000,
+            Mock(side_effect=[SimpleNamespace(results=[]), gexc.Forbidden("no")]),
+        )
+        with pytest.raises(gexc.Forbidden):
+            client.speech_to_text(b"audio")
+        (item,) = client.last_request_cost.calls
+        assert item.error_type == "Forbidden"
+        assert item.fallback_reason == AiFallbackReason.AUTH_REJECTED.value
+        assert item.billed and item.unpriced_requests == 1
+
+    def test_google_cloud_names_its_transcription_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         response = SimpleNamespace(
             results=[
                 SimpleNamespace(alternatives=[SimpleNamespace(transcript=TRANSCRIPT)])
             ]
         )
-        object.__setattr__(client, "_create_stt_client", lambda: Mock())
-        object.__setattr__(
-            client, "_recognize_with_retry", lambda *args, **kwargs: response
-        )
+        client = self._google(monkeypatch, 10_000, Mock(return_value=response))
         assert TRANSCRIPT in client.speech_to_text(b"audio")
         (item,) = client.last_request_cost.calls
         assert item.provider == "google" and item.model == GOOGLE_CLOUD_STT_MODEL

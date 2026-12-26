@@ -2387,6 +2387,7 @@ class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
     # Audio tokens, a subset of provider_prompt_tokens, when the provider
     # reports them separately.
     provider_audio_input_tokens: int | None = None
+    provider_cached_audio_input_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -5102,6 +5103,7 @@ class AIBaseCompletions(AIBase):
             provider_reported_model=observed_result.provider_reported_model,
             provider_response_id=observed_result.provider_response_id,
             provider_audio_input_tokens=observed_result.provider_audio_input_tokens,
+            provider_cached_audio_input_tokens=observed_result.provider_cached_audio_input_tokens,
         )
         # Normal return with completions output summary metadata derived from the raw provider result.
         return call_result_summary
@@ -8869,6 +8871,7 @@ class AIBaseCompletions(AIBase):
                     provider_reported_model=observed_result.provider_reported_model,
                     provider_response_id=observed_result.provider_response_id,
                     provider_audio_input_tokens=observed_result.provider_audio_input_tokens,
+                    provider_cached_audio_input_tokens=observed_result.provider_cached_audio_input_tokens,
                 ),
                 provider_elapsed_ms=provider_elapsed_ms,
             )

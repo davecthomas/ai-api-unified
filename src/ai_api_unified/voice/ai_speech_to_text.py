@@ -206,6 +206,7 @@ class _Transcription:
     result: AISpeechToTextResult
     reasoning_tokens: int | None = None
     cached_input_tokens: int | None = None
+    cached_audio_input_tokens: int | None = None
     reported: dict[str, str | None] = field(default_factory=dict)
 
 
@@ -549,6 +550,7 @@ def _build_result_summary(
         dict_metadata={"output_char_count": len(result.text)},
         provider_reasoning_tokens=transcription.reasoning_tokens,
         provider_audio_input_tokens=result.audio_input_tokens,
+        provider_cached_audio_input_tokens=transcription.cached_audio_input_tokens,
         **transcription.reported,
     )
 
@@ -695,6 +697,7 @@ def _gemini_transcribe(
             cached_input_tokens=_as_int(
                 getattr(usage, "cached_content_token_count", None)
             ),
+            cached_audio_input_tokens=gemini_audio_input_tokens(response, cached=True),
             reported=provider_reported_kwargs(
                 response, str_model_field="model_version", str_id_field="response_id"
             ),

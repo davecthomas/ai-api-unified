@@ -58,13 +58,16 @@ T = TypeVar("T")
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
 
-def gemini_audio_input_tokens(response: Any) -> int | None:
+def gemini_audio_input_tokens(response: Any, *, cached: bool = False) -> int | None:
     """
-    The audio share of one Gemini response's prompt tokens, which some models
-    bill at a rate of its own. None when Gemini reported no audio.
+    The audio share of one Gemini response's prompt tokens, or of the ones
+    read from a cache. Some models bill audio at a rate of its own. None when
+    Gemini reported no audio.
     """
     usage: Any = getattr(response, "usage_metadata", None)
-    details: Any = getattr(usage, "prompt_tokens_details", None)
+    details: Any = getattr(
+        usage, "cache_tokens_details" if cached else "prompt_tokens_details", None
+    )
     if not isinstance(details, (list, tuple)):
         # Early return: no per-modality counts.
         return None

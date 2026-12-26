@@ -58,7 +58,8 @@ class AITokenRates(BaseModel):
     means it bills at the output rate, as on every text model.
 
     audio_input_per_1m is set only where audio input has a price of its own;
-    None means it bills at the input rate.
+    None means it bills at the input rate. cached_audio_input_per_1m is the
+    same for audio read from a cache; None means the cached-input rate.
     """
 
     input_per_1m: Decimal
@@ -70,6 +71,7 @@ class AITokenRates(BaseModel):
     cache_write_12h_per_1m: Decimal | None = None
     reasoning_per_1m: Decimal | None = None
     audio_input_per_1m: Decimal | None = None
+    cached_audio_input_per_1m: Decimal | None = None
 
 
 class AIPricingTier(BaseModel):
@@ -136,6 +138,7 @@ class AIModelPricing(BaseModel):
         cache_write_12h_tokens: int = 0,
         reasoning_tokens: int = 0,
         audio_input_tokens: int = 0,
+        cached_audio_input_tokens: int = 0,
     ) -> Decimal:
         """
         Return the USD cost of one request's token usage, at the split rates.
@@ -169,6 +172,9 @@ class AIModelPricing(BaseModel):
                 only where the model prices thinking apart from output.
             audio_input_tokens: The audio share of input_tokens. It matters
                 only where the model prices audio apart from other input.
+            cached_audio_input_tokens: The audio share of
+                cached_input_tokens. It matters only where the model prices
+                cached audio apart from other cached input.
 
         Returns:
             USD cost as a Decimal.
@@ -203,6 +209,14 @@ class AIModelPricing(BaseModel):
             )
         if output_tokens and rates.output_per_1m is not None:
             cost += Decimal(output_tokens) * rates.output_per_1m / TOKENS_PER_RATE_UNIT
+        if rates.cached_audio_input_per_1m is not None:
+            int_cached_audio: int = min(cached_audio_input_tokens, cached_input_tokens)
+            cached_input_tokens -= int_cached_audio
+            cost += (
+                Decimal(int_cached_audio)
+                * rates.cached_audio_input_per_1m
+                / TOKENS_PER_RATE_UNIT
+            )
         if cached_input_tokens:
             cached_rate: Decimal = (
                 rates.cached_input_per_1m

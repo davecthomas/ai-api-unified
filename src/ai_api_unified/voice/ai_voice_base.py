@@ -42,6 +42,7 @@ from ai_api_unified.middleware.request_cost import (
     AIRequestCostReport,
     JoinedRequestCostScope,
     RequestCostScope,
+    note_answered_requests,
     request_cost_scope,
 )
 from ai_api_unified.pricing.pricing_registry import enforce_model_lifecycle
@@ -482,7 +483,7 @@ class AIVoiceBase(BaseModel, ABC):
         *,
         audio_bytes: bytes,
         model_name: str,
-        callable_execute: Callable[[], str],
+        callable_execute: Callable[[Callable[[], None]], str],
         callable_response_id: Callable[[], str | None] = lambda: None,
     ) -> str:
         """
@@ -495,13 +496,29 @@ class AIVoiceBase(BaseModel, ABC):
             model_name: The transcription model, which is not the client's
                 speech model.
             callable_execute: Performs the transcription. It may send several
-                requests for long audio; they are one call on the record.
+                requests for long audio; they are one call on the record. It
+                calls its argument after each answer, so audio transcribed
+                before a failure still counts as billed.
             callable_response_id: Reads the provider's id for the answer,
                 once `callable_execute` has returned.
 
         Returns:
             The transcript. It is never recorded.
         """
+        int_answered: int = 0
+
+        def _note_answer() -> None:
+            nonlocal int_answered
+            int_answered += 1
+
+        def _execute() -> str:
+            try:
+                # Normal return with the transcript.
+                return callable_execute(_note_answer)
+            except Exception as exception:
+                note_answered_requests(exception, int_answered)
+                raise
+
         # Normal return with the provider's transcript.
         return self._execute_recorded_call(
             operation=OPERATION_SPEECH_TO_TEXT,
@@ -511,7 +528,7 @@ class AIVoiceBase(BaseModel, ABC):
                 capability=CAPABILITY_SPEECH_TO_TEXT,
                 model_name=model_name,
             ),
-            callable_execute=callable_execute,
+            callable_execute=_execute,
             callable_build_result_summary=lambda str_text, provider_elapsed_ms: AiApiCallResultSummaryModel(
                 provider_elapsed_ms=provider_elapsed_ms,
                 dict_metadata={"output_char_count": len(str_text)},

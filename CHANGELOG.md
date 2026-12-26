@@ -21,7 +21,13 @@ version lives in `pyproject.toml` (see the README release section).
   their content.
 - `AITokenRates.audio_input_per_1m` is the rate for audio input where a model
   has one: $0.50 on `gemini-3.1-flash-lite` and $0.30 on
-  `gemini-2.5-flash-lite`.
+  `gemini-2.5-flash-lite`. `cached_audio_input_per_1m` is the rate for audio
+  read from a cache: $0.05 and $0.03.
+- When a voice client's `speech_to_text()` fails partway through long audio, the
+  failed call counts as billed, and `unpriced_requests` says how many requests
+  the provider had answered.
+- A failed call's `fallback_reason` is set even when the client raises the
+  provider's own error, as Cloud Speech-to-Text does.
 
 ### Fixed
 

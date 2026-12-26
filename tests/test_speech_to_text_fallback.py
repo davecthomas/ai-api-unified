@@ -403,6 +403,33 @@ def test_audio_with_its_own_price_is_billed_at_it(
     )
 
 
+def test_cached_audio_is_billed_at_its_cached_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    generate = FakeGenaiClient._generate
+
+    def _with_cache(self: Any, **kwargs: Any) -> Any:
+        response = generate(self, **kwargs)
+        response.usage_metadata.cached_content_token_count = 40
+        response.usage_metadata.cache_tokens_details = [
+            SimpleNamespace(modality="AUDIO", token_count=40)
+        ]
+        return response
+
+    monkeypatch.setattr(FakeGenaiClient, "_generate", _with_cache)
+    result, report = _transcribe_with_report(
+        GEMINI_STT.model_copy(update={"model": "gemini-2.5-flash-lite"})
+    )
+    # The result still reports all 64 audio tokens, cached ones included.
+    assert result.audio_input_tokens == 64
+    assert report.total_usd == (
+        46 * Decimal("0.10")
+        + 24 * Decimal("0.30")
+        + 40 * Decimal("0.03")
+        + 4 * Decimal("0.40")
+    ) / Decimal(1_000_000)
+
+
 def test_a_transcript_billed_by_time_is_unpriced() -> None:
     _, report = _transcribe_with_report(OPENAI_STT)
     assert report.calls[0].provider == "openai"

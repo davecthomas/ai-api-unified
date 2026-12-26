@@ -284,6 +284,8 @@ class AiApiCallResultSummaryModel:
     # Audio tokens, a subset of provider_prompt_tokens, when the provider
     # reports them separately (Gemini). Some models price them apart.
     provider_audio_input_tokens: int | None = None
+    # The cached share of them, a subset of provider_cached_input_tokens.
+    provider_cached_audio_input_tokens: int | None = None
 
     def __post_init__(self) -> None:
         """

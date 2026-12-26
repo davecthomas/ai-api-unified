@@ -18,6 +18,7 @@ Reference: https://cloud.google.com/text-to-speech/docs
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from io import BytesIO
 import logging
 import re
@@ -968,8 +969,8 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         return self._execute_transcription(
             audio_bytes=audio_bytes,
             model_name=GOOGLE_CLOUD_STT_MODEL,
-            callable_execute=lambda: self._transcribe_windows(
-                speech_client, audio_master, language_code
+            callable_execute=lambda note_answer: self._transcribe_windows(
+                speech_client, audio_master, language_code, note_answer
             ),
         )
 
@@ -978,6 +979,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         speech_client: speech.SpeechClient,
         audio_master: AudioSegment,
         language_code: str,
+        note_answer: Callable[[], None],
     ) -> str:
         """Transcribes decoded audio in windows short enough for a sync request."""
         logger: logging.Logger = logging.getLogger(__name__)
@@ -1042,6 +1044,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                     )
                     continue
                 raise
+            note_answer()
 
             if response.results:
                 for res in response.results:

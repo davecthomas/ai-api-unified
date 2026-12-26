@@ -1,7 +1,7 @@
 # src/ai_api_unified/voice/ai_voice_elevenlabs.py
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import logging
 import random
 import time
@@ -527,12 +527,13 @@ class AIVoiceElevenLabs(AIVoiceBase):
         enforce_model_lifecycle(PROVIDER_ELEVENLABS, DEFAULT_ELEVENLABS_STT_MODEL)
         list_ids: list[str | None] = [None]
 
-        def _convert() -> str:
+        def _convert(note_answer: Callable[[], None]) -> str:
             result = self.client.speech_to_text.convert(
                 file=BytesIO(audio_bytes),
                 model_id=DEFAULT_ELEVENLABS_STT_MODEL,
                 tag_audio_events=False,
             )
+            note_answer()
             list_ids.append(getattr(result, "transcription_id", None))
             # Normal return with the transcript.
             return result.text
