@@ -32,6 +32,7 @@ from google.cloud import texttospeech
 from google.genai import types as genai_types
 from pydantic import PrivateAttr
 from ai_api_unified.ai_google_base import AIGoogleBase
+from ai_api_unified.engine_models import GOOGLE_CLOUD_STT_MODEL
 from ai_api_unified.pricing.pricing_registry import (
     PROVIDER_GOOGLE,
     enforce_model_lifecycle,
@@ -963,6 +964,23 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             raise ValueError(f"Could not decode audio: {exc}") from exc
 
         speech_client: speech.SpeechClient = self._create_stt_client()
+        # Normal return with the transcript.
+        return self._execute_transcription(
+            audio_bytes=audio_bytes,
+            model_name=GOOGLE_CLOUD_STT_MODEL,
+            callable_execute=lambda: self._transcribe_windows(
+                speech_client, audio_master, language_code
+            ),
+        )
+
+    def _transcribe_windows(
+        self,
+        speech_client: speech.SpeechClient,
+        audio_master: AudioSegment,
+        language_code: str,
+    ) -> str:
+        """Transcribes decoded audio in windows short enough for a sync request."""
+        logger: logging.Logger = logging.getLogger(__name__)
 
         def _build_config(sample_rate_hertz: int) -> speech.RecognitionConfig:
             return speech.RecognitionConfig(

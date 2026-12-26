@@ -525,10 +525,22 @@ class AIVoiceElevenLabs(AIVoiceBase):
     # ------------- speech-to-text ------------------------ --------------- #
     def speech_to_text(self, audio_bytes: bytes, language: str | None = None) -> str:
         enforce_model_lifecycle(PROVIDER_ELEVENLABS, DEFAULT_ELEVENLABS_STT_MODEL)
-        audio_buf: BytesIO = BytesIO(audio_bytes)
-        result = self.client.speech_to_text.convert(
-            file=audio_buf,
-            model_id=DEFAULT_ELEVENLABS_STT_MODEL,
-            tag_audio_events=False,
+        list_ids: list[str | None] = [None]
+
+        def _convert() -> str:
+            result = self.client.speech_to_text.convert(
+                file=BytesIO(audio_bytes),
+                model_id=DEFAULT_ELEVENLABS_STT_MODEL,
+                tag_audio_events=False,
+            )
+            list_ids.append(getattr(result, "transcription_id", None))
+            # Normal return with the transcript.
+            return result.text
+
+        # Normal return with the transcript.
+        return self._execute_transcription(
+            audio_bytes=audio_bytes,
+            model_name=DEFAULT_ELEVENLABS_STT_MODEL,
+            callable_execute=_convert,
+            callable_response_id=lambda: list_ids[-1],
         )
-        return result.text

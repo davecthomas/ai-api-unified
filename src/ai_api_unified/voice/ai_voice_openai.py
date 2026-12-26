@@ -913,8 +913,6 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         :return: The full stitched transcript.
         """
         logger = logging.getLogger(__name__)
-        chunk_length_s = 30
-        overlap_s = 5
 
         enforce_model_lifecycle(PROVIDER_OPENAI, self.STT_MODEL)
 
@@ -931,6 +929,19 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         except Exception as exc:
             logger.error("Unexpected error loading audio: %s", describe_exception(exc))
             raise RuntimeError(f"Unexpected error loading audio: {exc}") from exc
+
+        # Normal return with the transcript.
+        return self._execute_transcription(
+            audio_bytes=audio_bytes,
+            model_name=self.STT_MODEL,
+            callable_execute=lambda: self._transcribe_windows(audio, language),
+        )
+
+    def _transcribe_windows(self, audio: AudioSegment, language: str | None) -> str:
+        """Transcribes decoded audio in 30 s windows with 5 s overlap."""
+        logger = logging.getLogger(__name__)
+        chunk_length_s = 30
+        overlap_s = 5
 
         total_ms = len(audio)
         chunk_ms = chunk_length_s * 1000

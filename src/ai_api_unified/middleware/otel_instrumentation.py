@@ -66,6 +66,7 @@ DICT_OPERATION_BY_CAPABILITY: dict[str, str] = {
     "videos": OPERATION_GENERATE_CONTENT,
     "tts": OPERATION_GENERATE_CONTENT,
     "voice": OPERATION_GENERATE_CONTENT,
+    "speech_to_text": OPERATION_GENERATE_CONTENT,
     "classification": OPERATION_CLASSIFICATION,
     # A live spoken conversation is a chat, one span per session.
     "speech_to_speech": OPERATION_CHAT,

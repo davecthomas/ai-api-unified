@@ -120,6 +120,7 @@ FROZENSET_DEFAULT_STRUCTURED_FIELDS: frozenset[str] = frozenset(
         "generated_image_count",
         "generated_video_count",
         "has_media_attachments",
+        "input_audio_byte_count",
         "input_text_char_count",
         "max_response_tokens",
         "media_attachment_count",

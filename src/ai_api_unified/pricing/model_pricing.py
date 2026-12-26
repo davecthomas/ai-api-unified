@@ -56,6 +56,9 @@ class AITokenRates(BaseModel):
 
     reasoning_per_1m is set only where thinking has a price of its own; None
     means it bills at the output rate, as on every text model.
+
+    audio_input_per_1m is set only where audio input has a price of its own;
+    None means it bills at the input rate.
     """
 
     input_per_1m: Decimal
@@ -66,6 +69,7 @@ class AITokenRates(BaseModel):
     cache_write_30m_per_1m: Decimal | None = None
     cache_write_12h_per_1m: Decimal | None = None
     reasoning_per_1m: Decimal | None = None
+    audio_input_per_1m: Decimal | None = None
 
 
 class AIPricingTier(BaseModel):
@@ -131,6 +135,7 @@ class AIModelPricing(BaseModel):
         cache_write_30m_tokens: int = 0,
         cache_write_12h_tokens: int = 0,
         reasoning_tokens: int = 0,
+        audio_input_tokens: int = 0,
     ) -> Decimal:
         """
         Return the USD cost of one request's token usage, at the split rates.
@@ -162,6 +167,8 @@ class AIModelPricing(BaseModel):
             cache_write_12h_tokens: Tokens written to a 12-hour-TTL cache.
             reasoning_tokens: The thinking share of output_tokens. It matters
                 only where the model prices thinking apart from output.
+            audio_input_tokens: The audio share of input_tokens. It matters
+                only where the model prices audio apart from other input.
 
         Returns:
             USD cost as a Decimal.
@@ -182,9 +189,12 @@ class AIModelPricing(BaseModel):
                 "compute_token_cost requires token_rates; this pricing uses "
                 f"unit={self.unit.value}."
             )
-        cost: Decimal = (
-            Decimal(input_tokens) * rates.input_per_1m / TOKENS_PER_RATE_UNIT
-        )
+        cost: Decimal = Decimal("0")
+        if rates.audio_input_per_1m is not None:
+            int_audio: int = min(audio_input_tokens, input_tokens)
+            input_tokens -= int_audio
+            cost += Decimal(int_audio) * rates.audio_input_per_1m / TOKENS_PER_RATE_UNIT
+        cost += Decimal(input_tokens) * rates.input_per_1m / TOKENS_PER_RATE_UNIT
         if rates.reasoning_per_1m is not None:
             int_reasoning: int = min(reasoning_tokens, output_tokens)
             output_tokens -= int_reasoning

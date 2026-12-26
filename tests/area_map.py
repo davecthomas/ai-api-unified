@@ -509,7 +509,8 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_voice_env_settings.py": ("voice",),
     "test_voice_model_choice.py": ("core", "voice", "pricing"),
     "test_voice_openai_realtime.py": ("voice", "engine_openai"),
-    "test_speech_to_text_fallback.py": ("voice",),
+    "test_voice_request_cost.py": ("voice", "middleware", "pricing"),
+    "test_speech_to_text_fallback.py": ("voice", "pricing"),
     "test_voice_nonmock.py": ("voice",),
 }
 

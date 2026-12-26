@@ -15,7 +15,7 @@ import struct
 from types import MappingProxyType
 import uuid
 from time import sleep
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from ai_api_unified.ai_provider_exceptions import (
@@ -38,14 +38,24 @@ from ai_api_unified.middleware.observability_runtime import (
     reset_observability_context,
     resolve_originating_caller,
 )
+from ai_api_unified.middleware.request_cost import (
+    AIRequestCostReport,
+    JoinedRequestCostScope,
+    RequestCostScope,
+    request_cost_scope,
+)
 from ai_api_unified.pricing.pricing_registry import enforce_model_lifecycle
 from ai_api_unified.util._lazy_pydub import AudioSegment, play
 
+from .ai_speech_to_text import CAPABILITY_SPEECH_TO_TEXT, OPERATION_SPEECH_TO_TEXT
 from .audio_models import AudioFormat
 from ..util.log_safety import describe_exception
 from ..util.utils import is_hex_enabled
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
+
+# What a voice call returns: audio, or a transcript.
+VoiceCallReturnType = TypeVar("VoiceCallReturnType", bytes, str)
 
 
 class SpeechModelRefusedError(AiProviderConfigurationError):
@@ -289,6 +299,7 @@ class AIVoiceBase(BaseModel, ABC):
     # Raises when models.json denies a model; the factory sets it, and every
     # call applies it to the model it is about to use.
     _callable_require_model: Callable[[str], None] | None = PrivateAttr(default=None)
+    _last_request_cost: AIRequestCostReport | None = PrivateAttr(default=None)
     # Non-secret label of the per-call credentials the factory built this
     # client with (ai_credentials.py), or None for the process's own.
     credential_id: str | None = None
@@ -364,6 +375,8 @@ class AIVoiceBase(BaseModel, ABC):
         operation: str,
         dict_metadata: dict[str, ObservabilityMetadataValue] | None = None,
         legacy_caller_id: str | None = None,
+        capability: str | None = None,
+        model_name: str | None = None,
     ) -> AiApiCallContextModel:
         """
         Builds the immutable shared call-context object for one voice provider call sequence.
@@ -372,6 +385,8 @@ class AIVoiceBase(BaseModel, ABC):
             operation: Public operation name such as `text_to_voice` or `stream_audio`.
             dict_metadata: Optional scalar metadata describing the request side of the call.
             legacy_caller_id: Optional explicit legacy caller hint overriding the provider default.
+            capability: Capability of the call; None means speech synthesis.
+            model_name: Model of the call; None means the client's speech model.
 
         Returns:
             AiApiCallContextModel containing shared metadata for input, output, and error events.
@@ -392,11 +407,11 @@ class AIVoiceBase(BaseModel, ABC):
             dict_context_metadata["session_id"] = observability_context.session_id
         if observability_context.workflow_id is not None:
             dict_context_metadata["workflow_id"] = observability_context.workflow_id
-        model_name: str | None = self._resolve_observability_model_name()
+        model_name = model_name or self._resolve_observability_model_name()
         ai_api_call_context: AiApiCallContextModel = AiApiCallContextModel(
             call_id=str(uuid.uuid4()),
             event_time_utc=self._get_observability_event_time_utc(),
-            capability=self.OBSERVABILITY_CAPABILITY_TTS,
+            capability=capability or self.OBSERVABILITY_CAPABILITY_TTS,
             operation=operation,
             provider_vendor=self._resolve_observability_provider_vendor(),
             provider_engine=self._resolve_observability_provider_engine(),
@@ -410,6 +425,17 @@ class AIVoiceBase(BaseModel, ABC):
         # Normal return with immutable voice provider call metadata.
         return ai_api_call_context
 
+    @property
+    def last_request_cost(self) -> AIRequestCostReport | None:
+        """
+        Cost record of the last call this client made on its own: speech
+        synthesis or speech-to-text. None before the first call, and
+        unchanged by a call made inside a caller's `request_cost_scope()`,
+        which owns that record instead.
+        """
+        # Normal return with the stored record.
+        return self._last_request_cost
+
     def _execute_voice_call_with_observability(
         self,
         *,
@@ -422,7 +448,8 @@ class AIVoiceBase(BaseModel, ABC):
         legacy_caller_id: str | None = None,
     ) -> bytes:
         """
-        Wraps one voice provider call with shared observability lifecycle helpers when enabled.
+        Runs one speech synthesis call: checks the model is allowed, records
+        the call and its cost, and raises provider failures typed.
 
         Args:
             operation: Public operation name such as `text_to_voice` or `stream_audio`.
@@ -438,9 +465,76 @@ class AIVoiceBase(BaseModel, ABC):
             AiModelDeniedError: models.json denies the selected model.
         """
         self._require_model_allowed(self.model_name)
-        observability_middleware: AiApiObservabilityMiddleware = (
-            self._get_observability_middleware()
+        # Normal return with the original provider byte payload.
+        return self._execute_recorded_call(
+            operation=operation,
+            callable_build_call_context=lambda: self._build_observability_call_context(
+                operation=operation,
+                dict_metadata=dict_input_metadata,
+                legacy_caller_id=legacy_caller_id,
+            ),
+            callable_execute=lambda: self._execute_with_typed_errors(callable_execute),
+            callable_build_result_summary=callable_build_result_summary,
         )
+
+    def _execute_transcription(
+        self,
+        *,
+        audio_bytes: bytes,
+        model_name: str,
+        callable_execute: Callable[[], str],
+        callable_response_id: Callable[[], str | None] = lambda: None,
+    ) -> str:
+        """
+        Runs one speech-to-text call and records it. The transcription models
+        voice clients use have no price on record, so the call is recorded
+        as unpriced.
+
+        Args:
+            audio_bytes: The caller's audio; only its size is recorded.
+            model_name: The transcription model, which is not the client's
+                speech model.
+            callable_execute: Performs the transcription. It may send several
+                requests for long audio; they are one call on the record.
+            callable_response_id: Reads the provider's id for the answer,
+                once `callable_execute` has returned.
+
+        Returns:
+            The transcript. It is never recorded.
+        """
+        # Normal return with the provider's transcript.
+        return self._execute_recorded_call(
+            operation=OPERATION_SPEECH_TO_TEXT,
+            callable_build_call_context=lambda: self._build_observability_call_context(
+                operation=OPERATION_SPEECH_TO_TEXT,
+                dict_metadata={"input_audio_byte_count": len(audio_bytes)},
+                capability=CAPABILITY_SPEECH_TO_TEXT,
+                model_name=model_name,
+            ),
+            callable_execute=callable_execute,
+            callable_build_result_summary=lambda str_text, provider_elapsed_ms: AiApiCallResultSummaryModel(
+                provider_elapsed_ms=provider_elapsed_ms,
+                dict_metadata={"output_char_count": len(str_text)},
+                provider_response_id=callable_response_id(),
+            ),
+        )
+
+    def _execute_recorded_call(
+        self,
+        *,
+        operation: str,
+        callable_build_call_context: Callable[[], AiApiCallContextModel],
+        callable_execute: Callable[[], VoiceCallReturnType],
+        callable_build_result_summary: Callable[
+            [VoiceCallReturnType, float], AiApiCallResultSummaryModel
+        ],
+    ) -> VoiceCallReturnType:
+        """
+        Runs one provider call inside a request cost scope, opening the scope
+        when the caller has none, and keeps the record as `last_request_cost`
+        when this client opened it.
+        """
+        scope: RequestCostScope | JoinedRequestCostScope | None = None
         dict_current_tags: Mapping[str, str] = get_observability_context().tags
         dict_identity: dict[str, str] = {
             key: value
@@ -449,23 +543,21 @@ class AIVoiceBase(BaseModel, ABC):
         }
         token: Any = push_observability_tags(dict_identity) if dict_identity else None
         try:
-            audio_bytes: bytes = execute_observed_call(
-                observability_middleware=observability_middleware,
-                callable_build_call_context=lambda: self._build_observability_call_context(
-                    operation=operation,
-                    dict_metadata=dict_input_metadata,
-                    legacy_caller_id=legacy_caller_id,
-                ),
-                callable_execute=lambda: self._execute_with_typed_errors(
-                    callable_execute
-                ),
-                callable_build_result_summary=callable_build_result_summary,
-            )
+            with request_cost_scope(operation) as scope:
+                result: VoiceCallReturnType = execute_observed_call(
+                    observability_middleware=self._get_observability_middleware(),
+                    callable_build_call_context=callable_build_call_context,
+                    callable_execute=callable_execute,
+                    callable_build_result_summary=callable_build_result_summary,
+                )
+                scope.mark_served()
         finally:
+            if scope is not None and scope.bool_owner:
+                self._last_request_cost = scope.report
             if token is not None:
                 reset_observability_context(token)
-        # Normal return with the original provider byte payload after optional observability wrapping.
-        return audio_bytes
+        # Normal return with the provider's result.
+        return result
 
     def _execute_with_typed_errors(
         self, callable_execute: Callable[[], bytes]

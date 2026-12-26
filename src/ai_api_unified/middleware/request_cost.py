@@ -623,6 +623,7 @@ def _list_price_call_cost(
         cache_write_30m_tokens=int_write_30m,
         cache_write_12h_tokens=int_write_12h,
         reasoning_tokens=call_result_summary.provider_reasoning_tokens or 0,
+        audio_input_tokens=call_result_summary.provider_audio_input_tokens or 0,
     )
 
 

@@ -281,6 +281,9 @@ class AiApiCallResultSummaryModel:
     # None leaves it to the operation (a video download is uncharged); an
     # engine sets False on a download that is where the charge is reported.
     uncharged: bool | None = None
+    # Audio tokens, a subset of provider_prompt_tokens, when the provider
+    # reports them separately (Gemini). Some models price them apart.
+    provider_audio_input_tokens: int | None = None
 
     def __post_init__(self) -> None:
         """
