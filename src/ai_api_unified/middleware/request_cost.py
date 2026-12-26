@@ -814,7 +814,9 @@ class RequestCostScope:
         )
 
         context = get_observability_context()
-        self.request_id: str = request_id or uuid.uuid4().hex
+        # An id passed here wins, then the one the service set for its
+        # caller's request, then a new one.
+        self.request_id: str = request_id or CALLER_REQUEST_ID.get() or uuid.uuid4().hex
         self.operation: str = operation
         self.bool_owner: bool = True
         self.report: AIRequestCostReport | None = None
@@ -972,11 +974,24 @@ REQUEST_COST_SCOPE: ContextVar[RequestCostScope | None] = ContextVar(
     "ai_api_unified_request_cost_scope", default=None
 )
 
+# The request id a service set for its caller's request (`set_request_id`).
+# A request scope opened with no id of its own uses it.
+CALLER_REQUEST_ID: ContextVar[str | None] = ContextVar(
+    "ai_api_unified_caller_request_id", default=None
+)
+
 # Lists that collect the reports of request scopes as they close. A list,
 # not a value: a call run on a worker thread or task works in a copy of the
 # context, and only a shared object carries its report back.
 CLOSED_REQUEST_REPORTS: ContextVar[tuple[list[AIRequestCostReport], ...]] = ContextVar(
     "ai_api_unified_closed_request_reports", default=()
+)
+
+# The lists of the `collect_request_cost_reports` blocks open in this
+# context. Kept apart from the lists above: a response cache hit goes to
+# these and must not become the cost of a later exception.
+REQUEST_REPORT_COLLECTORS: ContextVar[tuple[list[AIRequestCostReport], ...]] = (
+    ContextVar("ai_api_unified_request_report_collectors", default=())
 )
 
 
@@ -1197,6 +1212,95 @@ def current_request_cost_scope() -> RequestCostScope | None:
     return REQUEST_COST_SCOPE.get()
 
 
+def set_request_id(request_id: str | None) -> Token[str | None]:
+    """
+    Sets the request id that request records opened in this context use.
+
+    A service sets it once per incoming request, to its caller's own id.
+    Every request the library then opens in this context (a prompt, a routed
+    call, a guardrail check, an embeddings call) writes that id as its
+    `request_id`, and each provider call has it as `tag_request_id`. The
+    records are otherwise the ones the library writes without it: same
+    operation, same tags, same line items.
+
+    The id wins over the one a router would use (its route id, which stays
+    on the router's events as the `route_id` tag). An id passed to
+    `request_cost_scope(request_id=...)` wins over this one.
+
+    Several requests can close in one context, so several records can have
+    the same id; their `operation` says which is which.
+
+    Args:
+        request_id: The id to use, stored as given after trimming. None or a
+            blank string clears it, and the library generates ids again.
+
+    Returns:
+        Token for `reset_request_id`.
+    """
+    str_trimmed: str = (request_id or "").strip()
+    # Normal return with the token that restores the previous id.
+    return CALLER_REQUEST_ID.set(str_trimmed or None)
+
+
+def reset_request_id(token: Token[str | None]) -> None:
+    """Restores the request id that was set before `set_request_id`."""
+    CALLER_REQUEST_ID.reset(token)
+    # Normal return after restoring the previous id.
+    return None
+
+
+def current_request_id() -> str | None:
+    """The id `set_request_id` set in this context, or None."""
+    # Normal return with the contextvar value.
+    return CALLER_REQUEST_ID.get()
+
+
+@contextmanager
+def collect_request_cost_reports() -> Iterator[list[AIRequestCostReport]]:
+    """
+    Collects the report of every request that closes inside the block.
+
+    Use it to read a call's record without owning its request scope, so the
+    record stays the one the library writes (opening `request_cost_scope`
+    around the call would make the library's own scope join yours, and its
+    operation and default tags would be lost):
+
+        with collect_request_cost_reports() as list_reports:
+            vectors = embeddings_client.generate_embeddings(text)
+        report = list_reports[-1]
+
+    Reports arrive in the order their requests closed, failed requests and
+    response cache hits included. A request that closes on a worker thread
+    or task started inside the block is collected too.
+    `client.last_request_cost` holds the same report, but belongs to
+    whichever request on that client ended last.
+
+    Yields:
+        The list the reports are appended to. Read it after the calls
+        return; it is complete when the block ends.
+    """
+    list_reports: list[AIRequestCostReport] = []
+    token: Token[tuple[list[AIRequestCostReport], ...]] = REQUEST_REPORT_COLLECTORS.set(
+        (*REQUEST_REPORT_COLLECTORS.get(), list_reports)
+    )
+    try:
+        yield list_reports
+    finally:
+        REQUEST_REPORT_COLLECTORS.reset(token)
+
+
+def note_request_report(report: AIRequestCostReport) -> None:
+    """
+    Hands a finished request's report to every `collect_request_cost_reports`
+    block open in this context. A closing request scope calls it, and so
+    does a response cache hit, which opens no scope.
+    """
+    for list_reports in REQUEST_REPORT_COLLECTORS.get():
+        list_reports.append(report)
+    # Normal return after handing the report on.
+    return None
+
+
 def record_call_line_item(
     *,
     call_context: AiApiCallContextModel,
@@ -1288,8 +1392,9 @@ def request_cost_scope(
     Args:
         operation: Label for the request, such as the public method name or
             a workflow step.
-        request_id: Correlation id; generated when omitted. A router passes
-            its `route_id`.
+        request_id: Correlation id. When omitted, the id set with
+            `set_request_id` is used, and one is generated when none is set.
+            A router passes its `route_id` unless `set_request_id` set one.
         dict_default_tags: Tags the request carries unless the caller's own
             observability tags set the same key (a client passes its
             config_id and config_version). Ignored when joining.
@@ -1357,3 +1462,4 @@ def request_cost_scope(
             # own refusal, an output guardrail block) attaches these reports.
             for list_reports in CLOSED_REQUEST_REPORTS.get():
                 list_reports.append(scope.report)
+            note_request_report(scope.report)

@@ -72,6 +72,8 @@ from .request_cost import (
     RequestCallCapture,
     capture_request_calls,
     cost_on_late_errors,
+    current_request_id,
+    note_request_report,
 )
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -463,7 +465,7 @@ def _hit_report(
     }
     # Normal return with the zero-cost report.
     return AIRequestCostReport(
-        request_id=uuid.uuid4().hex,
+        request_id=current_request_id() or uuid.uuid4().hex,
         operation=str_operation,
         status=REQUEST_STATUS_OK,
         started_at_utc=datetime.now(timezone.utc),
@@ -483,6 +485,7 @@ def _emit_hit(
     from .observability import filter_log_identifiers, get_observability_middleware
 
     report: AIRequestCostReport = _hit_report(client, str_operation, usd_saved)
+    note_request_report(report)
     try:
         get_observability_middleware().emit_request_cost(report)
     except Exception as exception:

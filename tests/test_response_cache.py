@@ -25,8 +25,11 @@ from ai_api_unified import (
     AiFallbackReason as R,
     InMemoryCacheStore,
     cache_mode,
+    collect_request_cost_reports,
     request_cost_scope,
+    reset_request_id,
     set_cache_store,
+    set_request_id,
 )
 from ai_api_unified.ai_base import AIBaseEmbeddings
 from ai_api_unified.middleware.cache_store import get_cache_store
@@ -281,6 +284,23 @@ class TestHitsAndMisses:
         with request_cost_scope("step") as scope:
             engine.send_prompt("hi")
         assert scope.report.total_usd == 0 and scope.report.calls == []
+
+    def test_a_hit_uses_the_callers_request_id_and_is_collected(
+        self, cache_on: Any
+    ) -> None:
+        cache_on()
+        engine = _PricedEngine("p")
+        engine.send_prompt("hi")
+        token = set_request_id("caller-req-1")
+        try:
+            with collect_request_cost_reports() as list_reports:
+                engine.send_prompt("hi")
+        finally:
+            reset_request_id(token)
+        assert engine.calls.count("send_prompt") == 1
+        assert len(list_reports) == 1 and list_reports[0].cache_hit
+        assert list_reports[0] is engine.last_request_cost
+        assert list_reports[0].request_id == "caller-req-1"
 
     def test_async_twin(self, cache_on: Any) -> None:
         cache_on()

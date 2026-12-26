@@ -143,7 +143,10 @@ from .middleware.response_cache import (
 from .middleware.request_cost import (
     AIRequestCostLineItem,
     AIRequestCostReport,
+    collect_request_cost_reports,
     request_cost_scope,
+    reset_request_id,
+    set_request_id,
 )
 from .model_catalog import (
     AICatalogEngine,
@@ -286,6 +289,9 @@ __all__: list[str] = [
     "StructuredResponseTokenLimitError",
     "SupportedDataType",
     "request_cost_scope",
+    "set_request_id",
+    "reset_request_id",
+    "collect_request_cost_reports",
     "AIModelPricing",
     "AIModelInfo",
     "AICatalogEngine",
