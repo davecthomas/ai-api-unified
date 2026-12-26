@@ -68,7 +68,11 @@ from ..builtin_tools import (
 )
 from .ai_anthropic_tools import AIToolAdapterAnthropic
 from .ai_tool_adapter import AIToolRequest
-from .claude_refusals import is_unbilled_refusal
+from .claude_refusals import (
+    has_output,
+    is_unbilled_refusal,
+    stream_event_has_output,
+)
 from ..thinking import (
     CLAUDE_CLASS_ALWAYS_ON,
     THINKING_REASON_FORCED_TOOL_CHOICE,
@@ -1841,11 +1845,12 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     @classmethod
     def _is_unbilled_response(cls, response: Any) -> bool:
         """_is_unbilled_stop for a whole Messages response."""
-        # Normal return: content is empty on a refusal before any output.
+        # Normal return: a refusal before any output has no content, or only
+        # an empty text block.
         return cls._is_unbilled_stop(
             getattr(response, "stop_reason", None),
             getattr(response, "stop_details", None),
-            bool_had_output=bool(getattr(response, "content", None)),
+            bool_had_output=has_output(getattr(response, "content", None)),
         )
 
     def _refusal_error(self, response: Any) -> AiProviderRefusalError:
@@ -2480,7 +2485,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             # Loop through stream events so long structured responses accumulate.
             for event in stream:
                 str_event_type: str = getattr(event, "type", "")
-                if str_event_type.startswith("content_block"):
+                if stream_event_has_output(event):
                     bool_had_output = True
                 if str_event_type == "content_block_delta":
                     delta = getattr(event, "delta", None)
@@ -2582,7 +2587,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             # Loop through stream events so long structured responses accumulate.
             async for event in stream:
                 str_event_type: str = getattr(event, "type", "")
-                if str_event_type.startswith("content_block"):
+                if stream_event_has_output(event):
                     bool_had_output = True
                 if str_event_type == "content_block_delta":
                     delta = getattr(event, "delta", None)
@@ -3025,7 +3030,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             # Loop through Messages stream events so callers see text as it arrives.
             for event in stream:
                 str_event_type: str = getattr(event, "type", "")
-                if str_event_type.startswith("content_block"):
+                if stream_event_has_output(event):
                     dict_stream_state["bool_had_output"] = True
                 if str_event_type == "content_block_delta":
                     delta = getattr(event, "delta", None)

@@ -35,7 +35,7 @@ from .ai_bedrock_streams import (
 from .ai_bedrock_tools import SERVER_TOOL_USE_TYPE, AIToolAdapterBedrock
 from .ai_conversation_stream import OpenTurnStream, stream_conversation_turn
 from .ai_tool_adapter import AIToolRequest
-from .claude_refusals import is_unbilled_refusal
+from .claude_refusals import has_output, is_unbilled_refusal
 from ..builtin_tools import (
     AIBuiltinToolReport,
     builtin_tools_for_call,
@@ -2285,11 +2285,12 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         dict_message: dict[str, Any] = (dict_response.get("output") or {}).get(
             "message"
         ) or {}
-        # Normal return: content is empty on a refusal before any output.
+        # Normal return: a refusal before any output has no content, or only
+        # an empty text block.
         return self._is_unbilled_converse_stop(
             dict_response.get("stopReason"),
             dict_response.get("additionalModelResponseFields"),
-            bool_had_output=bool(dict_message.get("content")),
+            bool_had_output=has_output(dict_message.get("content")),
         )
 
     def _converse_temperature_reject_reason(

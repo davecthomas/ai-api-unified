@@ -20,6 +20,8 @@ import pytest
 pytest.importorskip("anthropic")
 pytest.importorskip("boto3")
 
+import httpx  # noqa: E402
+from anthropic import APIConnectionError  # noqa: E402
 from botocore.exceptions import EndpointConnectionError  # noqa: E402
 
 from ai_api_unified import (  # noqa: E402
@@ -347,6 +349,75 @@ def test_an_unbilled_refusal_keeps_its_tokens_in_the_call_event() -> None:
     assert summary.uncharged and summary.provider_prompt_tokens is None
 
 
+# (an opened block, the pieces that follow it, whether Claude had output)
+OPENED_BLOCKS: list[Any] = [
+    pytest.param({"type": "text", "text": ""}, [], False, id="empty-text"),
+    pytest.param(
+        {"type": "text", "text": ""},
+        [{"type": "text_delta", "text": ""}],
+        False,
+        id="empty-text-delta",
+    ),
+    # Reasoning the caller is not shown arrives with no text.
+    pytest.param(
+        {"type": "thinking", "thinking": "", "signature": ""},
+        [{"type": "thinking_delta", "thinking": ""}],
+        True,
+        id="hidden-reasoning",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "str_path", [name for name, (stream, _) in ANTHROPIC_PATHS.items() if stream]
+)
+@pytest.mark.parametrize(("dict_block", "list_deltas", "bool_output"), OPENED_BLOCKS)
+def test_an_empty_streamed_text_block_is_not_output(
+    str_path: str,
+    dict_block: dict[str, Any],
+    list_deltas: list[dict[str, Any]],
+    bool_output: bool,
+) -> None:
+    message = _message("cyber", False)
+    first, *list_rest = _events(message)
+    list_events = [
+        first,
+        SimpleNamespace(
+            type="content_block_start",
+            index=0,
+            content_block=SimpleNamespace(**dict_block),
+        ),
+        *[
+            SimpleNamespace(
+                type="content_block_delta", index=0, delta=SimpleNamespace(**dict_delta)
+            )
+            for dict_delta in list_deltas
+        ],
+        SimpleNamespace(type="content_block_stop", index=0),
+        *list_rest,
+    ]
+    client = _anthropic(message, stream=True)
+    client.client.messages.create.return_value = iter(list_events)
+    client._async_client.messages.create = AsyncMock(return_value=_aiter(list_events))
+    ANTHROPIC_PATHS[str_path][1](client)
+    _assert_recorded(
+        client, _cost("anthropic", CLAUDE_MODEL, False) if bool_output else None
+    )
+
+
+@pytest.mark.parametrize(("dict_block", "list_deltas", "bool_output"), OPENED_BLOCKS)
+def test_an_empty_text_block_is_not_output(
+    dict_block: dict[str, Any], list_deltas: list[dict[str, Any]], bool_output: bool
+) -> None:
+    message = _message("cyber", False)
+    message.content = [SimpleNamespace(**dict_block)]
+    client = _anthropic(message, stream=False)
+    client.send_conversation("s", MESSAGES)
+    _assert_recorded(
+        client, _cost("anthropic", CLAUDE_MODEL, False) if bool_output else None
+    )
+
+
 # ── Claude batches ──────────────────────────────────────────────────────────
 
 BATCH_SHARE: Decimal = Decimal("0.5")
@@ -496,12 +567,20 @@ def test_a_bedrock_claude_refusal_costs_what_aws_bills(
     "str_path", ["send_prompt_streaming", "send_conversation_streaming"]
 )
 @pytest.mark.parametrize(
-    "dict_delta",
-    [{"text": ""}, {}, {"reasoningContent": {"text": ""}}],
-    ids=["text", "nothing", "reasoning"],
+    ("dict_delta", "bool_output"),
+    [
+        pytest.param({"text": ""}, False, id="empty-text"),
+        pytest.param({}, False, id="nothing"),
+        pytest.param({"reasoningContent": {"text": ""}}, False, id="empty-reasoning"),
+        # Reasoning the caller is not shown arrives as a signature alone.
+        pytest.param(
+            {"reasoningContent": {"signature": "sig"}}, True, id="hidden-reasoning"
+        ),
+        pytest.param({"reasoningContent": {"text": "Hm."}}, True, id="reasoning"),
+    ],
 )
-def test_an_empty_bedrock_delta_is_not_output(
-    str_path: str, dict_delta: dict[str, Any]
+def test_an_empty_bedrock_text_delta_is_not_output(
+    str_path: str, dict_delta: dict[str, Any], bool_output: bool
 ) -> None:
     dict_response = _converse("cyber", False)
     client = _bedrock(dict_response)
@@ -514,23 +593,27 @@ def test_an_empty_bedrock_delta_is_not_output(
 
     client.client.converse_stream.side_effect = _open
     BEDROCK_PATHS[str_path](client)
+    _assert_recorded(
+        client, _cost("bedrock", BEDROCK_MODEL, False) if bool_output else None
+    )
+
+
+def test_an_empty_bedrock_text_block_is_not_output() -> None:
+    dict_response = _converse("cyber", False)
+    dict_response["output"]["message"]["content"] = [{"text": ""}]
+    client = _bedrock(dict_response)
+    client.send_conversation("s", MESSAGES)
     _assert_recorded(client, None)
 
 
-def test_bedrock_reasoning_before_a_refusal_is_output() -> None:
-    dict_response = _converse("cyber", False)
-    client = _bedrock(dict_response)
-    event = {
-        "contentBlockDelta": {
-            "contentBlockIndex": 0,
-            "delta": {"reasoningContent": {"text": "Hm."}},
-        }
-    }
-    client.client.converse_stream.side_effect = lambda **_: {
-        "stream": iter([event, *_converse_stream(dict_response)["stream"]])
-    }
-    list(client.send_prompt_streaming("x"))
-    _assert_recorded(client, _cost("bedrock", BEDROCK_MODEL, False))
+def _drop_bedrock_stream(client: Any, dict_response: dict[str, Any]) -> None:
+    """The whole answer arrives, then the connection is lost."""
+
+    def _dropped() -> Any:
+        yield from _converse_stream(dict_response)["stream"]
+        raise EndpointConnectionError(endpoint_url="https://bedrock.test")
+
+    client.client.converse_stream.side_effect = lambda **_: {"stream": _dropped()}
 
 
 @pytest.mark.parametrize(
@@ -541,17 +624,41 @@ def test_a_connection_lost_after_a_refusal_costs_what_aws_bills(
 ) -> None:
     dict_response = _converse(str_category, False)
     client = _bedrock(dict_response)
-
-    def _dropped() -> Any:
-        yield from _converse_stream(dict_response)["stream"]
-        raise EndpointConnectionError(endpoint_url="https://bedrock.test")
-
-    client.client.converse_stream.side_effect = lambda **_: {"stream": _dropped()}
+    _drop_bedrock_stream(client, dict_response)
     with pytest.raises(AiProviderRequestError):
         list(client.send_conversation_streaming("s", MESSAGES))
     _assert_recorded(
         client, _cost("bedrock", BEDROCK_MODEL, False) if bool_billed else None
     )
+
+
+# Of Claude's streams, only Bedrock's conversation stream prices a call whose
+# connection drops. If another starts to, a free refusal must stay free.
+def test_a_free_refusal_stays_free_when_a_bedrock_prompt_stream_drops() -> None:
+    dict_response = _converse("cyber", False)
+    client = _bedrock(dict_response)
+    _drop_bedrock_stream(client, dict_response)
+    with pytest.raises(Exception):
+        BEDROCK_PATHS["send_prompt_streaming"](client)
+    _assert_recorded(client, None)
+
+
+@pytest.mark.parametrize(
+    "str_path", ["send_conversation_streaming", "send_prompt_streaming"]
+)
+def test_a_free_refusal_stays_free_when_a_claude_stream_drops(str_path: str) -> None:
+    message = _message("cyber", False)
+    client = _anthropic(message, stream=True)
+
+    def _dropped() -> Any:
+        # Everything but message_stop arrives.
+        yield from _events(message)[:-1]
+        raise APIConnectionError(request=httpx.Request("POST", "https://api.test"))
+
+    client.client.messages.create.return_value = _dropped()
+    with pytest.raises(Exception):
+        ANTHROPIC_PATHS[str_path][1](client)
+    _assert_recorded(client, None)
 
 
 def _request(client: Any) -> dict[str, Any]:
