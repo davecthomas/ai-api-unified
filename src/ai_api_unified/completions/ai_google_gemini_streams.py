@@ -38,6 +38,9 @@ class GeminiTurnRebuilder(TurnStreamRebuilder):
         self.list_parts: list[Any] = []
         self.finish_reason: Any = None
         self.usage_metadata: Any = None
+        # The answer's id and model version, which the chunks repeat.
+        self.str_response_id: str | None = None
+        self.str_model_version: str | None = None
         self.bool_candidate: bool = False
         self.list_grounding_chunks: list[Any] = []
         self.list_search_queries: list[Any] = []
@@ -56,6 +59,12 @@ class GeminiTurnRebuilder(TurnStreamRebuilder):
         if getattr(event, "usage_metadata", None) is not None:
             # Each chunk reports the running total.
             self.usage_metadata = event.usage_metadata
+        str_id: Any = getattr(event, "response_id", None)
+        if isinstance(str_id, str) and str_id:
+            self.str_response_id = str_id
+        str_version: Any = getattr(event, "model_version", None)
+        if isinstance(str_version, str) and str_version:
+            self.str_model_version = str_version
         feedback: Any = getattr(event, "prompt_feedback", None)
         if getattr(feedback, "block_reason", None) is not None:
             # A blocked prompt has no candidate and no finish reason.
@@ -193,6 +202,8 @@ class GeminiTurnRebuilder(TurnStreamRebuilder):
         return SimpleNamespace(
             candidates=[candidate] if self.bool_candidate else [],
             usage_metadata=self.usage_metadata,
+            response_id=self.str_response_id,
+            model_version=self.str_model_version,
         )
 
 

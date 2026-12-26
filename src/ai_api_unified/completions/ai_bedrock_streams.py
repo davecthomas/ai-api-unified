@@ -129,6 +129,9 @@ class ConverseTurnRebuilder(TurnStreamRebuilder):
         super().__init__(str_provider, str_engine, "messageStop")
         self.dict_blocks: dict[int, _StreamedBlock] = {}
         self.dict_usage: dict[str, Any] = {}
+        # ResponseMetadata of the opened stream (it holds the AWS request
+        # id), set by the engine when it opens the stream.
+        self.dict_response_metadata: dict[str, Any] = {}
 
     @property
     def bool_cut_off(self) -> bool:
@@ -220,6 +223,7 @@ class ConverseTurnRebuilder(TurnStreamRebuilder):
             "output": {"message": {"role": "assistant", "content": list_content}},
             "stopReason": self.stop_reason or "",
             "usage": self.dict_usage,
+            "ResponseMetadata": self.dict_response_metadata,
         }
 
 
