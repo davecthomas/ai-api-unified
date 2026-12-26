@@ -468,6 +468,14 @@ class OtelInstrumentation:
                 span.set_attribute(
                     "gen_ai.response.finish_reasons", [summary.finish_reason]
                 )
+            # Only what the provider reported, so an absent attribute means
+            # unknown, not "the same as gen_ai.request.model".
+            if summary.provider_reported_model:
+                span.set_attribute(
+                    "gen_ai.response.model", summary.provider_reported_model
+                )
+            if summary.provider_response_id:
+                span.set_attribute("gen_ai.response.id", summary.provider_response_id)
         if bool_interrupted:
             span.set_attribute(
                 "gen_ai.response.finish_reasons", [FINISH_REASON_INTERRUPTED]

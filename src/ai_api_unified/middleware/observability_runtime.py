@@ -227,6 +227,12 @@ class AiApiCallResultSummaryModel:
         provider_request_usages: Each request's own tokens, when the call made
             more than one and the counts above are their sum. Each is priced
             alone, since a long prompt raises the rate of its own request only.
+        provider_reported_model: The exact model identifier the provider
+            wrote in its answer (a dated snapshot or a version string). None
+            when the provider reported none: never the model asked for, so a
+            reader can tell "unknown" from "the same".
+        provider_response_id: The provider's own identifier for the answer
+            (on Bedrock, the AWS request id). None when the provider gave none.
     """
 
     provider_elapsed_ms: float
@@ -254,6 +260,8 @@ class AiApiCallResultSummaryModel:
     provider_cache_write_30m_tokens: int | None = None
     provider_cache_write_12h_tokens: int | None = None
     provider_request_usages: tuple[AiApiProviderRequestUsage, ...] = ()
+    provider_reported_model: str | None = None
+    provider_response_id: str | None = None
 
     def __post_init__(self) -> None:
         """

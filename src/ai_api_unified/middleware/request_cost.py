@@ -123,6 +123,12 @@ class AIRequestCostLineItem(BaseModel):
         provider: Provider vendor (`anthropic`, `openai`, ...).
         provider_engine: Engine name the client used (`claude`, `bedrock`, ...).
         model: Model the call went to, when known.
+        provider_reported_model: The exact model identifier the provider wrote
+            in its answer (a dated snapshot or a version string). None when
+            the provider reported none or the call failed: never a copy of
+            `model`, so a reader can tell "unknown" from "the same".
+        provider_response_id: The provider's own identifier for the answer
+            (on Bedrock, the AWS request id). None when the provider gave none.
         operation: Public operation name (`send_prompt`, ...).
         role: `classifier` when the call ran under the router's classifier
             tag, else `attempt`.
@@ -198,6 +204,8 @@ class AIRequestCostLineItem(BaseModel):
     # The used kinds with no per-use price on record (a code sandbox billed
     # by time, an image billed by size): usd_cost leaves their cost out.
     builtin_tool_unpriced: tuple[str, ...] = ()
+    provider_reported_model: str | None = None
+    provider_response_id: str | None = None
 
     @property
     def unpriced(self) -> bool:
@@ -239,6 +247,10 @@ class AIRequestCostLineItem(BaseModel):
             "role": self.role,
             "provider_engine": self.provider_engine,
             "model": self.model,
+            # Always present, None when the provider reported none, so a
+            # reader can tell "unknown" from "the same as model".
+            "provider_reported_model": self.provider_reported_model,
+            "provider_response_id": self.provider_response_id,
             "route_tier": self.route_tier,
             "outcome": self.outcome,
             "error_type": self.error_type,
@@ -674,6 +686,8 @@ def build_line_item(
         builtin_tool_uses=dict_builtin_uses,
         builtin_tool_usd=usd_builtin,
         builtin_tool_unpriced=tuple_builtin_unpriced,
+        provider_reported_model=call_result_summary.provider_reported_model,
+        provider_response_id=call_result_summary.provider_response_id,
     )
 
 

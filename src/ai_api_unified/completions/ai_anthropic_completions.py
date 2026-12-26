@@ -37,6 +37,7 @@ from ..ai_base import (
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
+    provider_reported_kwargs,
     AIBatchItemStatus,
     AIBatchJob,
     AIBatchRequestItem,
@@ -1352,6 +1353,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 provider_cached_input_tokens=cached_tokens,
                 **self._cache_write_kwargs(response),
                 provider_total_tokens=total_tokens,
+                **provider_reported_kwargs(response),
             )
 
         observed_result: AiApiObservedCompletionsResultModel[str] = (
@@ -1501,6 +1503,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 provider_cached_input_tokens=cached_tokens,
                 **self._cache_write_kwargs(response),
                 provider_total_tokens=total_tokens,
+                **provider_reported_kwargs(response),
             )
 
         observed_result: AiApiObservedCompletionsResultModel[AIStructuredPrompt] = (
@@ -1828,6 +1831,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 "tool_call_count": len(turn_result.tool_calls),
                 **uses_metadata(turn_result.builtin_tool_uses),
             },
+            **provider_reported_kwargs(response),
         )
 
     def _sdk_option_method(self) -> tuple[Any, str] | None:
@@ -2361,6 +2365,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         str | None,
         tuple[int | None, int | None, int | None, int | None],
         dict[str, int | None],
+        dict[str, str | None],
     ]:
         """
         Executes one structured request, streaming and accumulating when asked.
@@ -2384,6 +2389,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 getattr(response, "stop_reason", None),
                 self._extract_anthropic_usage(response),
                 self._cache_write_kwargs(response),
+                provider_reported_kwargs(response),
             )
 
         list_text_parts: list[str] = []
@@ -2395,6 +2401,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             "provider_cache_write_5m_tokens": None,
             "provider_cache_write_1h_tokens": None,
         }
+        dict_reported: dict[str, str | None] = provider_reported_kwargs(None)
         # The engine owns the transport choice: assignment (not a keyword
         # argument) deliberately wins over any caller-merged "stream" key.
         dict_request_kwargs["stream"] = True
@@ -2414,6 +2421,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     int_cached_tokens = getattr(usage, "cache_read_input_tokens", None)
                     # Cache writes are reported on the opening message usage.
                     dict_cache_write = self._cache_write_kwargs(message_obj)
+                    # The opening message names the answer's id and model.
+                    dict_reported = provider_reported_kwargs(message_obj)
                 elif str_event_type == "message_delta":
                     delta = getattr(event, "delta", None)
                     raw_stop_reason = getattr(delta, "stop_reason", None)
@@ -2438,6 +2447,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             str_stop_reason,
             (int_prompt_tokens, int_output_tokens, int_total_tokens, int_cached_tokens),
             dict_cache_write,
+            dict_reported,
         )
 
     async def _aexecute_structured_request(
@@ -2451,6 +2461,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         str | None,
         tuple[int | None, int | None, int | None, int | None],
         dict[str, int | None],
+        dict[str, str | None],
     ]:
         """
         Async twin of _execute_structured_request.
@@ -2467,6 +2478,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 getattr(response, "stop_reason", None),
                 self._extract_anthropic_usage(response),
                 self._cache_write_kwargs(response),
+                provider_reported_kwargs(response),
             )
 
         list_text_parts: list[str] = []
@@ -2478,6 +2490,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             "provider_cache_write_5m_tokens": None,
             "provider_cache_write_1h_tokens": None,
         }
+        dict_reported: dict[str, str | None] = provider_reported_kwargs(None)
         # The engine owns the transport choice: assignment (not a keyword
         # argument) deliberately wins over any caller-merged "stream" key.
         dict_request_kwargs["stream"] = True
@@ -2497,6 +2510,8 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     int_cached_tokens = getattr(usage, "cache_read_input_tokens", None)
                     # Cache writes are reported on the opening message usage.
                     dict_cache_write = self._cache_write_kwargs(message_obj)
+                    # The opening message names the answer's id and model.
+                    dict_reported = provider_reported_kwargs(message_obj)
                 elif str_event_type == "message_delta":
                     delta = getattr(event, "delta", None)
                     raw_stop_reason = getattr(delta, "stop_reason", None)
@@ -2521,6 +2536,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             str_stop_reason,
             (int_prompt_tokens, int_output_tokens, int_total_tokens, int_cached_tokens),
             dict_cache_write,
+            dict_reported,
         )
 
     def _build_structured_output_result(
@@ -2614,10 +2630,14 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         def _execute_structured() -> (
             AiApiObservedCompletionsResultModel[AIStructuredOutputResult]
         ):
-            raw_output_text, str_stop_reason, tuple_usage, dict_cache_write = (
-                self._execute_structured_request(
-                    call_client, dict_request_kwargs, bool_stream=bool_stream
-                )
+            (
+                raw_output_text,
+                str_stop_reason,
+                tuple_usage,
+                dict_cache_write,
+                dict_reported,
+            ) = self._execute_structured_request(
+                call_client, dict_request_kwargs, bool_stream=bool_stream
             )
             structured_result: AIStructuredOutputResult = (
                 self._build_structured_output_result(
@@ -2641,6 +2661,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 provider_cached_input_tokens=tuple_usage[3],
                 **dict_cache_write,
                 provider_total_tokens=tuple_usage[2],
+                **dict_reported,
             )
 
         observed_result: AiApiObservedCompletionsResultModel[
@@ -2702,10 +2723,14 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         async def _execute_structured() -> (
             AiApiObservedCompletionsResultModel[AIStructuredOutputResult]
         ):
-            raw_output_text, str_stop_reason, tuple_usage, dict_cache_write = (
-                await self._aexecute_structured_request(
-                    call_client, dict_request_kwargs, bool_stream=bool_stream
-                )
+            (
+                raw_output_text,
+                str_stop_reason,
+                tuple_usage,
+                dict_cache_write,
+                dict_reported,
+            ) = await self._aexecute_structured_request(
+                call_client, dict_request_kwargs, bool_stream=bool_stream
             )
             structured_result: AIStructuredOutputResult = (
                 self._build_structured_output_result(
@@ -2729,6 +2754,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 provider_cached_input_tokens=tuple_usage[3],
                 **dict_cache_write,
                 provider_total_tokens=tuple_usage[2],
+                **dict_reported,
             )
 
         observed_result: AiApiObservedCompletionsResultModel[
@@ -2822,6 +2848,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 provider_cached_input_tokens=cached_tokens,
                 **self._cache_write_kwargs(response),
                 provider_total_tokens=total_tokens,
+                **provider_reported_kwargs(response),
             )
 
         observed_result: AiApiObservedCompletionsResultModel[str] = (
@@ -2886,6 +2913,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 "provider_cache_write_5m_tokens": None,
                 "provider_cache_write_1h_tokens": None,
             },
+            "dict_reported": provider_reported_kwargs(None),
             "int_output_tokens": None,
             "bool_completed": False,
         }
@@ -2930,6 +2958,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     dict_stream_state["dict_cache_write"] = self._cache_write_kwargs(
                         message_obj
                     )
+                    # The opening message names the answer's id and model.
+                    dict_stream_state["dict_reported"] = provider_reported_kwargs(
+                        message_obj
+                    )
                 elif str_event_type == "message_delta":
                     delta = getattr(event, "delta", None)
                     str_stop_reason: str | None = getattr(delta, "stop_reason", None)
@@ -2971,6 +3003,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                     provider_cached_input_tokens=int_cached_tokens,
                     **dict_stream_state["dict_cache_write"],
                     provider_total_tokens=int_total_tokens,
+                    **dict_stream_state["dict_reported"],
                 )
             )
             # Normal return with the streaming summary built from accumulated chunks.
@@ -3290,6 +3323,7 @@ class _MessageStreamAccumulator:
         self.final_usage: Any = None
         # The code execution sandbox the turn ran in, when it used one.
         self.container: Any = None
+        self.dict_reported: dict[str, str | None] = provider_reported_kwargs(None)
         self.output_tokens: int | None = None
         self.int_chunk_count: int = 0
         # Characters the model wrote: text, thinking, and tool call input.
@@ -3352,6 +3386,8 @@ class _MessageStreamAccumulator:
             message: Any = getattr(event, "message", None)
             self.start_usage = getattr(message, "usage", None)
             self.container = getattr(message, "container", None)
+            # The opening message names the answer's id and model.
+            self.dict_reported = provider_reported_kwargs(message)
         elif str_type == "content_block_start":
             dict_block: dict[str, Any] = self._start_block(
                 getattr(event, "content_block", None)
@@ -3523,4 +3559,6 @@ class _MessageStreamAccumulator:
             stop_reason=self.stop_reason,
             usage=usage,
             container=self.container,
+            id=self.dict_reported["provider_response_id"],
+            model=self.dict_reported["provider_reported_model"],
         )
