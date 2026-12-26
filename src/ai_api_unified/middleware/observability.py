@@ -550,6 +550,9 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
             "provider": call_context.provider_vendor,
             "provider_engine": call_context.provider_engine,
             "model": call_context.model_name,
+            # None when the provider reported none: never the model asked for.
+            "provider_reported_model": call_result_summary.provider_reported_model,
+            "provider_response_id": call_result_summary.provider_response_id,
             "capability": call_context.capability,
             "operation": call_context.operation,
             "caller_id": call_context.originating_caller_id,
@@ -1052,6 +1055,14 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
             )
         if call_result_summary.finish_reason is not None:
             dict_event_fields["finish_reason"] = call_result_summary.finish_reason
+        if call_result_summary.provider_reported_model is not None:
+            dict_event_fields["provider_reported_model"] = (
+                call_result_summary.provider_reported_model
+            )
+        if call_result_summary.provider_response_id is not None:
+            dict_event_fields["provider_response_id"] = (
+                call_result_summary.provider_response_id
+            )
         self._merge_safe_metadata_fields(
             dict_event_fields=dict_event_fields,
             dict_metadata=call_result_summary.dict_metadata,

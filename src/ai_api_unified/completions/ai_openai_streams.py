@@ -44,6 +44,9 @@ class ChatTurnRebuilder(TurnStreamRebuilder):
         # True while a tool call is the last thing the turn wrote.
         self.bool_call_last: bool = False
         self.usage: Any = None
+        # The answer's id and model, which every chunk repeats.
+        self.str_response_id: str | None = None
+        self.str_response_model: str | None = None
 
     @property
     def bool_cut_off(self) -> bool:
@@ -59,6 +62,12 @@ class ChatTurnRebuilder(TurnStreamRebuilder):
         if getattr(event, "usage", None) is not None:
             # A running total on servers that send it more than once.
             self.usage = event.usage
+        str_id: Any = getattr(event, "id", None)
+        if isinstance(str_id, str) and str_id:
+            self.str_response_id = str_id
+        str_model: Any = getattr(event, "model", None)
+        if isinstance(str_model, str) and str_model:
+            self.str_response_model = str_model
         # Loop over the chunk's choices; the turn is the first one. The last
         # chunk has none, only usage.
         for choice in getattr(event, "choices", None) or []:
@@ -179,6 +188,8 @@ class ChatTurnRebuilder(TurnStreamRebuilder):
         return SimpleNamespace(
             choices=[SimpleNamespace(message=message, finish_reason=self.stop_reason)],
             usage=self.usage,
+            id=self.str_response_id,
+            model=self.str_response_model,
         )
 
 
@@ -333,4 +344,6 @@ class ResponsesTurnRebuilder(TurnStreamRebuilder):
             status=self.final_response.status,
             incomplete_details=self.final_response.incomplete_details,
             usage=self.final_response.usage,
+            id=getattr(self.final_response, "id", None),
+            model=getattr(self.final_response, "model", None),
         )

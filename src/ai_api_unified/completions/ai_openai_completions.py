@@ -24,6 +24,7 @@ from ..ai_base import (
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
+    provider_reported_kwargs,
     AIFinishReason,
     AIStructuredOutputResult,
     AIStructuredPrompt,
@@ -722,6 +723,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             provider_cache_write_12h_tokens=turn_result.usage.cache_write_12h_tokens,
             provider_total_tokens=turn_result.usage.total_tokens,
             dict_metadata={"tool_call_count": len(turn_result.tool_calls)},
+            **provider_reported_kwargs(response),
         )
 
     def _build_chat_conversation_request_kwargs(
@@ -1430,6 +1432,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             provider_cache_write_30m_tokens=structured_result.usage.cache_write_30m_tokens,
             provider_cache_write_12h_tokens=structured_result.usage.cache_write_12h_tokens,
             provider_total_tokens=structured_result.usage.total_tokens,
+            **provider_reported_kwargs(response),
         )
 
     async def _asend_prompt_provider(
@@ -1506,6 +1509,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                     self._extract_openai_cache_write_tokens(response)
                 ),
                 provider_total_tokens=self._extract_openai_total_tokens(response),
+                **provider_reported_kwargs(response),
             )
 
         observed_result: AiApiObservedCompletionsResultModel[str] = (
@@ -1702,6 +1706,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                         provider_total_tokens=self._extract_openai_total_tokens(
                             completion
                         ),
+                        **provider_reported_kwargs(completion),
                     )
                     # Normal return with validated structured output and raw provider metadata.
                     return observed_result
@@ -1908,6 +1913,8 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                             if bool_continued_response
                             else ()
                         ),
+                        # A continued answer reports its last request.
+                        **provider_reported_kwargs(response),
                     )
                 )
                 # Normal return with raw completion text and aggregated provider usage metadata.
@@ -1982,6 +1989,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             "int_chunk_count": 0,
             "finish_reason": None,
             "usage_chunk": None,
+            "last_chunk": None,
             "bool_completed": False,
         }
 
@@ -2002,6 +2010,8 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             )
             # Loop through provider chunks so callers see text as it arrives.
             for chunk in stream:
+                # Every chunk carries the answer's id and model.
+                dict_stream_state["last_chunk"] = chunk
                 if chunk.usage is not None:
                     dict_stream_state["usage_chunk"] = chunk
                 if not chunk.choices:
@@ -2050,6 +2060,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                         if usage_chunk is not None
                         else None
                     ),
+                    **provider_reported_kwargs(dict_stream_state["last_chunk"]),
                 )
             )
             # Normal return with the streaming summary built from accumulated chunks.

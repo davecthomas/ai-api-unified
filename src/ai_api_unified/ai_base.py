@@ -2222,6 +2222,50 @@ class AIBase(ABC):
         return event_time_utc
 
 
+def provider_reported_kwargs(
+    response: Any,
+    *,
+    str_model_field: str | None = "model",
+    str_id_field: str | None = "id",
+) -> dict[str, str | None]:
+    """
+    Reads the model and answer id a provider wrote in its response, as keyword
+    arguments for an observed-result container.
+
+    Args:
+        response: The provider's response object or dict; None is allowed.
+        str_model_field: Attribute or key holding the model the provider says
+            answered; None when this provider's response has none.
+        str_id_field: Attribute or key holding the provider's id for the
+            answer; None when this provider's response has none.
+
+    Returns:
+        `provider_reported_model` and `provider_response_id`. Each is None
+        unless the response holds a non-empty string there: nothing is
+        guessed, and the model asked for is never used in its place.
+    """
+    dict_reported: dict[str, str | None] = {
+        "provider_reported_model": None,
+        "provider_response_id": None,
+    }
+    # Loop over the two values so each is read the same way.
+    for str_key, str_field in (
+        ("provider_reported_model", str_model_field),
+        ("provider_response_id", str_id_field),
+    ):
+        if response is None or str_field is None:
+            continue
+        value: Any = (
+            response.get(str_field)
+            if isinstance(response, Mapping)
+            else getattr(response, str_field, None)
+        )
+        if isinstance(value, str) and value:
+            dict_reported[str_key] = value
+    # Normal return with whatever the provider reported.
+    return dict_reported
+
+
 @dataclass(frozen=True)
 class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
     """
@@ -2252,6 +2296,10 @@ class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
             to a 12-hour-TTL prompt cache; a subset of provider_prompt_tokens.
         provider_total_tokens: Optional provider-reported total token count.
         dict_metadata: Additional metadata derived from the provider path.
+        provider_reported_model: The exact model identifier the provider wrote
+            in its answer. None when it reported none; never the model asked for.
+        provider_response_id: The provider's own identifier for the answer.
+            None when the provider gave none.
 
     Returns:
         Immutable container used to build metadata-only observability output summaries.
@@ -2276,6 +2324,8 @@ class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
     provider_cache_write_12h_tokens: int | None = None
     # Each request's own tokens, when the call made more than one.
     provider_request_usages: tuple[AiApiProviderRequestUsage, ...] = ()
+    provider_reported_model: str | None = None
+    provider_response_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2303,6 +2353,10 @@ class AiApiObservedEmbeddingsResultModel(Generic[EmbeddingsReturnType]):
     dict_metadata: Mapping[str, ObservabilityMetadataValue] = field(
         default_factory=dict
     )
+    # The exact model and answer id the provider reported; None when it
+    # reported none, never the model asked for.
+    provider_reported_model: str | None = None
+    provider_response_id: str | None = None
 
     def __post_init__(self) -> None:
         """
@@ -2661,6 +2715,8 @@ class AIBaseEmbeddings(AIBase):
                 "returned_dimensions": observed_result.returned_dimensions,
                 **observed_result.dict_metadata,
             },
+            provider_reported_model=observed_result.provider_reported_model,
+            provider_response_id=observed_result.provider_response_id,
         )
         # Normal return with embeddings output summary metadata derived from the provider result.
         return call_result_summary
@@ -4978,6 +5034,8 @@ class AIBaseCompletions(AIBase):
                 "output_char_count": len(observed_result.raw_output_text),
                 **observed_result.dict_metadata,
             },
+            provider_reported_model=observed_result.provider_reported_model,
+            provider_response_id=observed_result.provider_response_id,
         )
         # Normal return with completions output summary metadata derived from the raw provider result.
         return call_result_summary
@@ -8631,6 +8689,8 @@ class AIBaseCompletions(AIBase):
                         "stream_completed": bool_stream_completed,
                         **observed_result.dict_metadata,
                     },
+                    provider_reported_model=observed_result.provider_reported_model,
+                    provider_response_id=observed_result.provider_response_id,
                 ),
                 provider_elapsed_ms=provider_elapsed_ms,
             )
