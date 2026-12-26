@@ -4,6 +4,29 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.28.0
+
+### Added
+
+- `get_batch_results()` and `run_batch()` write one request record with the
+  cost of the whole batch, at Anthropic's batch rate of half the list price.
+  Before, a batch wrote no record. The record has the batch id as its
+  `batch_id` tag, and as its `request_id` unless `set_request_id()` set one.
+  Each fetch writes a record, so count one per `batch_id`.
+- A fallback chain and a router keep that record as their
+  `last_request_cost`.
+
+### Fixed
+
+- A call the provider answered without reporting usage counted as free:
+  `total_usd` 0 and `unpriced_calls` 0. It now counts in `billed_calls` and
+  `unpriced_calls`. This covers images, speech, video, and any model that
+  reports no usage. `total_usd` is unchanged, so check `unpriced_calls` before
+  you read 0 as free.
+
+Dashboards will show higher `billed_calls` and `unpriced_calls` for those calls.
+This release renames and removes nothing.
+
 ## 4.27.0
 
 ### Added

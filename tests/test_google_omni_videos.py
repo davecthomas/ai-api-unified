@@ -209,6 +209,7 @@ class TestLifecycle:
         # 17 in at $1.50/1M, 5793 of video at $12.00, 364 of thinking at $9.00.
         assert scope.report.total_usd == Decimal("0.0728175")
         assert scope.report.billed_calls == 1
+        assert scope.report.unpriced_calls == 0
 
     @pytest.mark.parametrize("str_status", ["failed", "cancelled", "incomplete"])
     def test_a_run_that_ended_without_a_video_failed(self, str_status: str) -> None:

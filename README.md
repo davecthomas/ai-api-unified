@@ -1,4 +1,4 @@
-# ai-api-unified 4.27.0
+# ai-api-unified 4.28.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -1836,6 +1836,25 @@ before submission, exactly as `send_prompt` redacts. Each `AIBatchRequestItem`
 also accepts an optional `system_prompt` and `max_response_tokens`. Successful
 result items carry the per-request `provider_prompt_tokens` /
 `provider_completion_tokens` for cost attribution.
+
+From 4.28.0 `get_batch_results` (and `run_batch`) writes one request record
+with the cost of the whole batch, at Anthropic's batch rate of half the list
+price:
+
+```python
+results = client.get_batch_results(job)
+report = client.last_request_cost
+report.total_usd            # every succeeded request, at the batch rate
+report.tags["batch_id"]     # job.batch_id
+```
+
+- The usage arrives with the results, so submitting, polling, and canceling
+  write no record. A batch whose results you never fetch has no recorded cost.
+- Each fetch writes a record. If you fetch the same results twice, count one
+  record per `batch_id`.
+- The record's `request_id` is the batch id, unless `set_request_id()` set one.
+- The provider does not bill requests that errored, expired, or were canceled,
+  so they add nothing.
 
 ### Model pricing
 
@@ -4594,10 +4613,21 @@ as a call. A failed attempt the provider billed, a structured answer that
 could not be parsed or validated (`StructuredOutputValidationError`) or a
 truncated one (`StructuredResponseTokenLimitError`), keeps the usage the
 exception carries, so the report prices it and counts it in `billed_calls`
-and `wasted_usd`; its per-call cost event carries `outcome: "error"`. A model
-with no registry pricing counts as billed but unpriced
-(`unpriced_calls`), so `total_usd` understates the request by its cost.
+and `wasted_usd`; its per-call cost event has `outcome: "error"`.
 The ledger records calls whether or not the observability middleware is on.
+
+`unpriced_calls` counts the billed calls with no cost on record, so
+`total_usd` understates the request by their cost. **Check it before you read
+a `total_usd` of 0 as free.** A call is unpriced when:
+
+- the registry has no token price for the model, which includes images, speech,
+  and video billed by the second
+- the provider answered and reported no usage (counted from 4.28.0; before, the
+  call looked free)
+- the call ran a built-in tool with no price on record
+
+Counting tokens and downloading a finished video are not billed. Neither is
+submitting a Gemini Omni video: its cost is on the call that fetches the video.
 
 A caller can leave a streamed answer before it ends, for example when a browser
 tab closes. OpenAI and Bedrock report a stream's token counts at its end, and
