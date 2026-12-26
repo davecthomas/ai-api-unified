@@ -110,6 +110,8 @@ def _tok(
     write_5m_r: str | None = None,
     write_1h_r: str | None = None,
     reasoning_r: str | None = None,
+    audio_r: str | None = None,
+    cached_audio_r: str | None = None,
 ) -> AIModelPricing:
     """Build a token-unit AIModelPricing from string decimals (per 1M tokens)."""
     return AIModelPricing(
@@ -128,6 +130,10 @@ def _tok(
                 Decimal(write_1h_r) if write_1h_r is not None else None
             ),
             reasoning_per_1m=Decimal(reasoning_r) if reasoning_r is not None else None,
+            audio_input_per_1m=Decimal(audio_r) if audio_r is not None else None,
+            cached_audio_input_per_1m=(
+                Decimal(cached_audio_r) if cached_audio_r is not None else None
+            ),
         ),
         tiers=tiers,
         notes=notes,
@@ -855,6 +861,8 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
                 effective=_EFFECTIVE_AUG,
+                audio_r="0.50",
+                cached_audio_r="0.05",
                 notes="Audio input priced higher ($0.50/1M).",
             ),
             status=ModelLifecycleStatus.DEPRECATED,
@@ -935,6 +943,9 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
                 _SRC_GOOGLE,
                 write_5m_r=_FREE_WRITES,
                 write_1h_r=_FREE_WRITES,
+                audio_r="0.30",
+                cached_audio_r="0.03",
+                notes="Audio input priced higher ($0.30/1M).",
             ),
         ),
         # ── Google completions (retired: delisted and hard 404, probed

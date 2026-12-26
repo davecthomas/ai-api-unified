@@ -396,6 +396,14 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_media_typed_errors.py": ("core", "embeddings", "middleware"),
     "test_capability_startup_checks.py": ("core", "embeddings", "images", "voice"),
     "test_billed_failures.py": ("middleware", "pricing", "completions", "core"),
+    "test_discarded_answers_billed.py": (
+        "middleware",
+        "completions",
+        "engine_openai",
+        "engine_anthropic",
+        "engine_gemini",
+        "engine_bedrock",
+    ),
     "test_thinking_levels.py": (
         "completions",
         "core",
@@ -509,7 +517,8 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_voice_env_settings.py": ("voice",),
     "test_voice_model_choice.py": ("core", "voice", "pricing"),
     "test_voice_openai_realtime.py": ("voice", "engine_openai"),
-    "test_speech_to_text_fallback.py": ("voice",),
+    "test_voice_request_cost.py": ("voice", "middleware", "pricing"),
+    "test_speech_to_text_fallback.py": ("voice", "pricing"),
     "test_voice_nonmock.py": ("voice",),
 }
 

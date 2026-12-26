@@ -185,11 +185,12 @@ class TestVoiceEngineSpeechToText:
         from ai_api_unified.voice.ai_voice_elevenlabs import AIVoiceElevenLabs
 
         convert: Mock = Mock(return_value=SimpleNamespace(text="hello"))
-        fake_self: Any = SimpleNamespace(
-            client=SimpleNamespace(speech_to_text=SimpleNamespace(convert=convert))
+        client: AIVoiceElevenLabs = AIVoiceElevenLabs.model_construct(
+            engine="elevenlabs",
+            client=SimpleNamespace(speech_to_text=SimpleNamespace(convert=convert)),
         )
         # Normal return with a bound call and the provider fake.
-        return lambda: AIVoiceElevenLabs.speech_to_text(fake_self, b"audio"), convert
+        return lambda: client.speech_to_text(b"audio"), convert
 
     def test_elevenlabs_sends_scribe_v2(self) -> None:
         call, convert = self._elevenlabs()

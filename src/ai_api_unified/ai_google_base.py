@@ -58,6 +58,29 @@ T = TypeVar("T")
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
 
+def gemini_audio_input_tokens(response: Any, *, cached: bool = False) -> int | None:
+    """
+    The audio share of one Gemini response's prompt tokens, or of the ones
+    read from a cache. Some models bill audio at a rate of its own. None when
+    Gemini reported no audio.
+    """
+    usage: Any = getattr(response, "usage_metadata", None)
+    details: Any = getattr(
+        usage, "cache_tokens_details" if cached else "prompt_tokens_details", None
+    )
+    if not isinstance(details, (list, tuple)):
+        # Early return: no per-modality counts.
+        return None
+    list_counts: list[int] = [
+        detail.token_count
+        for detail in details
+        if "AUDIO" in str(getattr(detail, "modality", "")).upper()
+        and isinstance(getattr(detail, "token_count", None), int)
+    ]
+    # Normal return with the audio tokens, or None when there were none.
+    return sum(list_counts) if list_counts else None
+
+
 # Message fragments that mark a Gemini 429 as an exhausted daily quota rather
 # than a per-minute rate limit. Google reports both as RESOURCE_EXHAUSTED and
 # both carry the "check your plan and billing details" sentence, so only the

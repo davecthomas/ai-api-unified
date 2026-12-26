@@ -20,6 +20,9 @@ genai = pytest.importorskip("google.genai")
 pytest.importorskip("anthropic")
 
 from ai_api_unified import AIFactory  # noqa: E402
+from ai_api_unified.ai_completions_exceptions import (  # noqa: E402
+    StructuredOutputValidationError,
+)
 from ai_api_unified.ai_models_config import clear_models_config_cache  # noqa: E402
 from ai_api_unified.completions.ai_google_gemini_completions import (  # noqa: E402
     GoogleGeminiCompletions,
@@ -113,6 +116,104 @@ class TestGeminiThinkingTokens:
         assert (
             fields["pricing_effective_date"] == item.pricing_effective_date.isoformat()
         )
+
+
+class TestGeminiAudioTokens:
+    def _engine(self, **dict_cached: Any) -> Any:
+        """
+        An engine whose answers use 100 text and 1,000 audio tokens in and
+        10 tokens out.
+        """
+        with patch.object(
+            GoogleGeminiCompletions,
+            "_initialize_client",
+            lambda self: setattr(self, "client", Mock()),
+        ):
+            engine = GoogleGeminiCompletions(model="gemini-2.5-flash-lite")
+        response = Mock(
+            candidates=[
+                Mock(
+                    content=Mock(parts=[genai.types.Part(text="hi")]),
+                    finish_reason="FinishReason.STOP",
+                )
+            ],
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=1_100,
+                candidates_token_count=10,
+                thoughts_token_count=None,
+                total_token_count=1_110,
+                prompt_tokens_details=[
+                    SimpleNamespace(modality="MediaModality.TEXT", token_count=100),
+                    SimpleNamespace(modality="MediaModality.AUDIO", token_count=1_000),
+                ],
+                **{"cached_content_token_count": None, **dict_cached},
+            ),
+            text="hi",
+        )
+        engine.client.models.generate_content.return_value = response
+        engine.client.models.generate_content_stream.return_value = iter([response])
+        return engine
+
+    def _cost(self, bool_stream: bool, **dict_cached: Any) -> Decimal:
+        engine = self._engine(**dict_cached)
+        if bool_stream:
+            list(engine.send_prompt_streaming("What is said here?"))
+        else:
+            engine.send_prompt("What is said here?")
+        return engine.last_request_cost.total_usd
+
+    def test_a_billed_failure_keeps_the_audio_price(self) -> None:
+        # "hi" is not JSON, so the answer is discarded after it was billed.
+        engine = self._engine(
+            cached_content_token_count=600,
+            cache_tokens_details=[
+                SimpleNamespace(modality="MediaModality.AUDIO", token_count=600)
+            ],
+        )
+        with pytest.raises(StructuredOutputValidationError) as caught:
+            engine.send_structured_output(
+                "What is said here?",
+                response_schema={
+                    "type": "object",
+                    "properties": {"said": {"type": "string"}},
+                },
+            )
+        assert caught.value.usage.audio_input_tokens == 1_000
+        assert caught.value.usage.cached_audio_input_tokens == 600
+        assert engine.last_request_cost.total_usd == (
+            100 * Decimal("0.10")
+            + 400 * Decimal("0.30")
+            + 600 * Decimal("0.03")
+            + 10 * Decimal("0.40")
+        ) / Decimal(1_000_000)
+
+    @pytest.mark.parametrize("bool_stream", [False, True])
+    def test_audio_with_its_own_price_is_billed_at_it(self, bool_stream: bool) -> None:
+        # $0.10 per 1M text tokens, $0.30 audio, $0.40 output.
+        assert self._cost(bool_stream) == (
+            100 * Decimal("0.10") + 1_000 * Decimal("0.30") + 10 * Decimal("0.40")
+        ) / Decimal(1_000_000)
+
+    @pytest.mark.parametrize("bool_stream", [False, True])
+    def test_cached_audio_is_billed_at_its_cached_price(
+        self, bool_stream: bool
+    ) -> None:
+        usd_cost: Decimal = self._cost(
+            bool_stream,
+            cached_content_token_count=650,
+            cache_tokens_details=[
+                SimpleNamespace(modality="MediaModality.TEXT", token_count=50),
+                SimpleNamespace(modality="MediaModality.AUDIO", token_count=600),
+            ],
+        )
+        # Cached: $0.01 per 1M text tokens, $0.03 audio.
+        assert usd_cost == (
+            50 * Decimal("0.10")
+            + 400 * Decimal("0.30")
+            + 50 * Decimal("0.01")
+            + 600 * Decimal("0.03")
+            + 10 * Decimal("0.40")
+        ) / Decimal(1_000_000)
 
 
 class TestAttribution:

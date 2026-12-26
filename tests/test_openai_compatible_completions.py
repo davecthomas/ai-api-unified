@@ -272,6 +272,10 @@ class TestRequestShape:
         )
         with pytest.raises(StructuredResponseTokenLimitError):
             client.strict_schema_prompt("Compile.", _Graph)
+        # The answer was billed once, by the call inside this one.
+        (item,) = client.last_request_cost.calls
+        assert item.billed
+        assert item.input_tokens == 10 and item.output_tokens == 5
 
     def test_images_rejected_for_text_only_model(self) -> None:
         client = _build_vendor_client(COMPLETIONS_MODEL_NAME="vx-reasoner")

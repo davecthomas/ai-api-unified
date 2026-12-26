@@ -48,6 +48,7 @@ from ai_api_unified.ai_completions_exceptions import (
 from ai_api_unified.ai_google_base import (
     AIGoogleBase,
     classify_gemini_fallback_reason,
+    gemini_audio_input_tokens,
 )
 
 from ..conversation_media import (
@@ -752,6 +753,8 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             )
         )
 
+        list_answers: list[Any] = []
+
         def _generate_structured() -> (
             AiApiObservedCompletionsResultModel[AIStructuredPrompt]
         ):
@@ -768,6 +771,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                     contents=contents,
                     config=config,
                 )
+                list_answers.append(response)
                 raw_output_text: str = response.text or ""
                 if self._did_stop_on_max_tokens(response):
                     self._raise_structured_token_limit_error(
@@ -856,11 +860,15 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 capability=self.CLIENT_TYPE_COMPLETIONS,
                 operation="strict_schema_prompt",
                 dict_input_metadata=dict_input_metadata,
-                callable_execute=lambda: self._run_with_typed_errors(
-                    lambda: self._retry_with_exponential_backoff(
-                        _generate_structured,
-                        max_retries=self._effective_max_retries(),
-                    )
+                callable_execute=lambda: self._bill_every_answer(
+                    list_answers,
+                    self._usage_from_gemini,
+                    lambda: self._run_with_typed_errors(
+                        lambda: self._retry_with_exponential_backoff(
+                            _generate_structured,
+                            max_retries=self._effective_max_retries(),
+                        )
+                    ),
                 ),
                 callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
                     observed_result=result,
@@ -1063,16 +1071,22 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         return genai.types.GenerateContentConfig(**config_kwargs)
 
     @staticmethod
-    def _gemini_reported_kwargs(response: Any) -> dict[str, str | None]:
+    def _gemini_reported_kwargs(response: Any) -> dict[str, Any]:
         """
-        The model version and response id Gemini wrote in one response, as
-        keyword arguments for an observed result. None is allowed (a stream
-        that sent no chunk).
+        The model version, response id, and audio share of the prompt Gemini
+        wrote in one response, as keyword arguments for an observed result.
+        None is allowed (a stream that sent no chunk).
         """
         # Normal return with whatever Gemini reported.
-        return provider_reported_kwargs(
-            response, str_model_field="model_version", str_id_field="response_id"
-        )
+        return {
+            **provider_reported_kwargs(
+                response, str_model_field="model_version", str_id_field="response_id"
+            ),
+            "provider_audio_input_tokens": gemini_audio_input_tokens(response),
+            "provider_cached_audio_input_tokens": gemini_audio_input_tokens(
+                response, cached=True
+            ),
+        }
 
     @staticmethod
     def _extract_gemini_finish_reason(response: GenerateContentResponse) -> str | None:
@@ -1360,6 +1374,8 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             cached_input_tokens=self._extract_gemini_cached_tokens(response),
             total_tokens=self._extract_gemini_total_tokens(response),
             reasoning_tokens=self._extract_gemini_thought_tokens(response),
+            audio_input_tokens=gemini_audio_input_tokens(response),
+            cached_audio_input_tokens=gemini_audio_input_tokens(response, cached=True),
         )
 
     @staticmethod

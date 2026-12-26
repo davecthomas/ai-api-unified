@@ -1643,6 +1643,8 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             )
         )
 
+        list_answers: list[Any] = []
+
         def _execute_structured_prompt() -> (
             AiApiObservedCompletionsResultModel[AIStructuredPrompt]
         ):
@@ -1662,6 +1664,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                         ),
                         **self._thinking_request_kwargs(other_params),
                     )
+                    list_answers.append(completion)
                     str_finish_reason: str = str(completion.choices[0].finish_reason)
                     choice_msg = completion.choices[0].message
 
@@ -1751,7 +1754,11 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                 capability=self.CLIENT_TYPE_COMPLETIONS,
                 operation="strict_schema_prompt",
                 dict_input_metadata=dict_input_metadata,
-                callable_execute=_execute_structured_prompt,
+                callable_execute=lambda: self._bill_every_answer(
+                    list_answers,
+                    self._usage_from_chat_response,
+                    _execute_structured_prompt,
+                ),
                 callable_build_result_summary=lambda result, provider_elapsed_ms: self._build_completions_observability_result_summary(
                     observed_result=result,
                     provider_elapsed_ms=provider_elapsed_ms,

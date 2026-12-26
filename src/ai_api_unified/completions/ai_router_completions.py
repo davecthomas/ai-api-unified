@@ -592,10 +592,11 @@ class AiRouterCompletions(AIBaseCompletions):
         other_params: AICompletionsPromptParamsBase | None = None,
     ) -> AIStructuredPrompt:
         """Legacy path; not routed."""
-        # Normal return from the default client.
-        return self._default_client.strict_schema_prompt(
-            prompt, response_model, max_response_tokens, other_params=other_params
-        )
+        with self._keeping_request_record():
+            # Normal return from the default client.
+            return self._default_client.strict_schema_prompt(
+                prompt, response_model, max_response_tokens, other_params=other_params
+            )
 
     def submit_batch(self, requests: list[AIBatchRequestItem]) -> AIBatchJob:
         # Normal return from the default client.

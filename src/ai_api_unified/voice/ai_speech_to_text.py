@@ -27,17 +27,26 @@ Input checks run once, before any engine is called: empty audio, a MIME type
 no engine here accepts, and audio over `max_bytes` raise
 AiSpeechToTextInputError. Duration is not checked, since that would mean
 decoding the audio locally.
+
+One transcription writes one request cost record holding every engine it
+called. An engine with no key was never called, so it is not on the record.
+Gemini models are priced; a model with no token price on record, such as
+OpenAI's transcription models, is recorded as unpriced.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from collections.abc import Sequence
-from typing import Any, Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ai_api_unified.ai_base import provider_reported_kwargs
 from ai_api_unified.ai_provider_exceptions import (
     AiFallbackReason,
     AiProviderConfigurationError,
@@ -51,6 +60,19 @@ from ai_api_unified.engine_models import (
     DEFAULT_OPENAI_STT_MODEL,
     GOOGLE_CLOUD_STT_MODEL,
 )
+from ai_api_unified.middleware.observability import get_observability_middleware
+from ai_api_unified.middleware.observability_runtime import (
+    AiApiCallContextModel,
+    AiApiCallResultSummaryModel,
+    OBSERVABILITY_DIRECTION_INPUT,
+    ObservabilityMetadataValue,
+    TOKEN_COUNT_SOURCE_NONE,
+    TOKEN_COUNT_SOURCE_PROVIDER,
+    execute_observed_call,
+    get_observability_context,
+    resolve_originating_caller,
+)
+from ai_api_unified.middleware.request_cost import request_cost_scope
 from ai_api_unified.pricing.pricing_registry import (
     PROVIDER_GOOGLE,
     PROVIDER_OPENAI,
@@ -65,6 +87,12 @@ STT_ENGINE_OPENAI: str = "openai"
 STT_ENGINE_GOOGLE: str = "google"
 # Order is the recommended default fallback order.
 TUPLE_SPEECH_TO_TEXT_ENGINES: tuple[str, ...] = (STT_ENGINE_OPENAI, STT_ENGINE_GOOGLE)
+
+# The names a transcription has on cost records and events.
+CAPABILITY_SPEECH_TO_TEXT: str = "speech_to_text"
+OPERATION_SPEECH_TO_TEXT: str = "speech_to_text"
+
+TypedCallReturnType = TypeVar("TypedCallReturnType")
 
 OPENAI_STT_BASE_URL: str = "https://api.openai.com/v1"
 # Gemini caps a whole inline request at 20 MB; OpenAI caps a file at 25 MB.
@@ -150,10 +178,11 @@ class AISpeechToTextResult(BaseModel):
         audio_seconds: Audio length, when the provider reports it (OpenAI
             models billed by duration). None otherwise.
         audio_input_tokens: The audio share of input_tokens, when the
-            provider reports it (Gemini). Audio tokens bill at a higher
-            rate than text tokens.
+            provider reports it (Gemini). Some models bill audio tokens at a
+            higher rate than text tokens.
         input_tokens: Billed input tokens, when the provider reports them.
-        output_tokens: Billed output tokens, when the provider reports them.
+        output_tokens: Billed output tokens, thinking included, when the
+            provider reports them.
         attempts: Engines that failed before this one, in order.
     """
 
@@ -165,6 +194,20 @@ class AISpeechToTextResult(BaseModel):
     input_tokens: int | None = None
     output_tokens: int | None = None
     attempts: list[AISpeechToTextAttempt] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _Transcription:
+    """
+    One provider's answer, with what the cost record needs besides the
+    result: `reported` holds the model and answer id the provider wrote.
+    """
+
+    result: AISpeechToTextResult
+    reasoning_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    cached_audio_input_tokens: int | None = None
+    reported: dict[str, str | None] = field(default_factory=dict)
 
 
 class AiSpeechToTextFallbackError(AiProviderRuntimeError):
@@ -244,6 +287,23 @@ def speech_to_text_with_fallback(
         AiSpeechToTextFallbackError: Every engine failed.
     """
     str_mime: str = _validate_input(audio_bytes, mime_type, candidates, max_bytes)
+    with request_cost_scope(OPERATION_SPEECH_TO_TEXT) as scope:
+        result: AISpeechToTextResult = _transcribe_on_first(
+            audio_bytes, str_mime, candidates, language, fallback_reasons
+        )
+        scope.mark_served()
+    # Normal return with the first transcript.
+    return result
+
+
+def _transcribe_on_first(
+    audio_bytes: bytes,
+    str_mime: str,
+    candidates: Sequence[AISpeechToTextCandidate],
+    language: str | None,
+    fallback_reasons: frozenset[AiFallbackReason],
+) -> AISpeechToTextResult:
+    """The transcript from the first engine that answers."""
     list_attempts: list[AISpeechToTextAttempt] = []
     # Loop over the engines in order until one answers.
     for candidate in candidates:
@@ -373,13 +433,8 @@ def _transcribe_once(
     language: str | None,
 ) -> AISpeechToTextResult:
     """One attempt on one engine; SDK failures come back typed."""
-    from ai_api_unified.ai_provider_error_mapping import map_provider_exception
-
     # A retired model fails here, and the chain moves to the next engine.
-    enforce_model_lifecycle(
-        PROVIDER_OPENAI if str_engine == STT_ENGINE_OPENAI else PROVIDER_GOOGLE,
-        str_model,
-    )
+    enforce_model_lifecycle(_provider_for(str_engine), str_model)
     callable_attempt: Callable[[], AISpeechToTextResult]
     if str_engine == STT_ENGINE_OPENAI:
         callable_attempt = lambda: _openai_transcribe(  # noqa: E731
@@ -393,9 +448,19 @@ def _transcribe_once(
         callable_attempt = lambda: _gemini_transcribe(  # noqa: E731
             str_model, candidate, audio_bytes, str_mime, language
         )
+    # Normal return with the engine's transcript.
+    return _with_typed_errors(str_engine, callable_attempt)
+
+
+def _with_typed_errors(
+    str_engine: str, callable_run: Callable[[], TypedCallReturnType]
+) -> TypedCallReturnType:
+    """Runs a call so an SDK failure raises AiProviderRequestError."""
+    from ai_api_unified.ai_provider_error_mapping import map_provider_exception
+
     try:
-        # Normal return with the engine's transcript.
-        return callable_attempt()
+        # Normal return with the call's result.
+        return callable_run()
     except (AiProviderRequestError, AiProviderConfigurationError):
         raise
     except Exception as exception:
@@ -405,6 +470,104 @@ def _transcribe_once(
         if typed is None:
             raise
         raise typed from exception
+
+
+def _record_call(
+    str_engine: str,
+    str_model: str,
+    audio_bytes: bytes,
+    callable_send: Callable[[], _Transcription],
+) -> AISpeechToTextResult:
+    """
+    Sends one transcription request and records it on the request's cost
+    record and the observability events. Neither holds the transcript.
+    """
+    transcription: _Transcription = execute_observed_call(
+        observability_middleware=get_observability_middleware(),
+        callable_build_call_context=lambda: _build_call_context(
+            str_engine, str_model, audio_bytes
+        ),
+        # Typed here so the failed call's record has its fallback reason.
+        callable_execute=lambda: _with_typed_errors(str_engine, callable_send),
+        callable_build_result_summary=_build_result_summary,
+    )
+    # Normal return with the engine's transcript.
+    return transcription.result
+
+
+def _build_call_context(
+    str_engine: str, str_model: str, audio_bytes: bytes
+) -> AiApiCallContextModel:
+    """The call's identity. Of the audio, only its size is recorded."""
+    context = get_observability_context()
+    str_caller, str_caller_source = resolve_originating_caller()
+    dict_metadata: dict[str, ObservabilityMetadataValue] = {
+        "input_audio_byte_count": len(audio_bytes)
+    }
+    if context.session_id is not None:
+        dict_metadata["session_id"] = context.session_id
+    if context.workflow_id is not None:
+        dict_metadata["workflow_id"] = context.workflow_id
+    # Normal return with the call's context.
+    return AiApiCallContextModel(
+        call_id=str(uuid.uuid4()),
+        event_time_utc=datetime.now(timezone.utc),
+        capability=CAPABILITY_SPEECH_TO_TEXT,
+        operation=OPERATION_SPEECH_TO_TEXT,
+        provider_vendor=_provider_for(str_engine),
+        provider_engine=str_engine,
+        model_name=str_model,
+        model_version=str_model,
+        direction=OBSERVABILITY_DIRECTION_INPUT,
+        originating_caller_id=str_caller,
+        originating_caller_id_source=str_caller_source,
+        dict_metadata=dict_metadata,
+        dict_tags=context.tags,
+    )
+
+
+def _build_result_summary(
+    transcription: _Transcription, provider_elapsed_ms: float
+) -> AiApiCallResultSummaryModel:
+    """The call's usage. Of the transcript, only its length is recorded."""
+    result: AISpeechToTextResult = transcription.result
+    int_input: int | None = result.input_tokens
+    int_output: int | None = result.output_tokens
+    # Normal return with whatever usage the provider reported.
+    return AiApiCallResultSummaryModel(
+        provider_elapsed_ms=provider_elapsed_ms,
+        input_token_count=int_input,
+        input_token_count_source=_count_source(int_input),
+        output_token_count=int_output,
+        output_token_count_source=_count_source(int_output),
+        provider_prompt_tokens=int_input,
+        provider_completion_tokens=int_output,
+        provider_cached_input_tokens=transcription.cached_input_tokens,
+        provider_total_tokens=(
+            int_input + int_output
+            if int_input is not None and int_output is not None
+            else None
+        ),
+        dict_metadata={"output_char_count": len(result.text)},
+        provider_reasoning_tokens=transcription.reasoning_tokens,
+        provider_audio_input_tokens=result.audio_input_tokens,
+        provider_cached_audio_input_tokens=transcription.cached_audio_input_tokens,
+        **transcription.reported,
+    )
+
+
+def _count_source(int_tokens: int | None) -> str:
+    """Where a token count came from."""
+    # Normal return: this module reports only what the provider counted.
+    return (
+        TOKEN_COUNT_SOURCE_NONE if int_tokens is None else TOKEN_COUNT_SOURCE_PROVIDER
+    )
+
+
+def _provider_for(str_engine: str) -> str:
+    """The provider an engine's models are cataloged under."""
+    # Normal return with the registry's provider name.
+    return PROVIDER_OPENAI if str_engine == STT_ENGINE_OPENAI else PROVIDER_GOOGLE
 
 
 def _openai_transcribe(
@@ -439,26 +602,34 @@ def _openai_transcribe(
     if language:
         # OpenAI takes ISO 639-1 only.
         dict_kwargs["language"] = language.split("-", 1)[0].strip().lower()
-    response: Any = client.audio.transcriptions.create(**dict_kwargs)
-    usage: Any = getattr(response, "usage", None)
-    str_usage_type: str | None = getattr(usage, "type", None)
-    float_seconds: float | None = None
-    int_input: int | None = None
-    int_output: int | None = None
-    if str_usage_type == "duration":
-        float_seconds = _as_float(getattr(usage, "seconds", None))
-    elif str_usage_type == "tokens":
-        int_input = _as_int(getattr(usage, "input_tokens", None))
-        int_output = _as_int(getattr(usage, "output_tokens", None))
-    # Normal return with the OpenAI transcript.
-    return AISpeechToTextResult(
-        text=str(getattr(response, "text", response) or "").strip(),
-        engine=STT_ENGINE_OPENAI,
-        model=str_model,
-        audio_seconds=float_seconds,
-        input_tokens=int_input,
-        output_tokens=int_output,
-    )
+
+    def _send() -> _Transcription:
+        response: Any = client.audio.transcriptions.create(**dict_kwargs)
+        usage: Any = getattr(response, "usage", None)
+        str_usage_type: str | None = getattr(usage, "type", None)
+        float_seconds: float | None = None
+        int_input: int | None = None
+        int_output: int | None = None
+        if str_usage_type == "duration":
+            float_seconds = _as_float(getattr(usage, "seconds", None))
+        elif str_usage_type == "tokens":
+            int_input = _as_int(getattr(usage, "input_tokens", None))
+            int_output = _as_int(getattr(usage, "output_tokens", None))
+        # Normal return with the OpenAI transcript. OpenAI names neither the
+        # model nor an answer id on a transcription.
+        return _Transcription(
+            AISpeechToTextResult(
+                text=str(getattr(response, "text", response) or "").strip(),
+                engine=STT_ENGINE_OPENAI,
+                model=str_model,
+                audio_seconds=float_seconds,
+                input_tokens=int_input,
+                output_tokens=int_output,
+            )
+        )
+
+    # Normal return with the recorded call's transcript.
+    return _record_call(STT_ENGINE_OPENAI, str_model, audio_bytes, _send)
 
 
 def _gemini_transcribe(
@@ -480,6 +651,7 @@ def _gemini_transcribe(
     from ai_api_unified.ai_google_base import (
         GEMINI_DEVELOPER_API_VERSION,
         GEMINI_DEVELOPER_BASE_URL,
+        gemini_audio_input_tokens,
     )
 
     # The host is explicit so the key never goes to a host from the
@@ -495,29 +667,45 @@ def _gemini_transcribe(
     str_instruction: str = GEMINI_STT_INSTRUCTION
     if language:
         str_instruction += f" The speech is in language {language.strip()}."
-    response: Any = client.models.generate_content(
-        model=str_model,
-        contents=[
-            genai_types.Part.from_bytes(data=audio_bytes, mime_type=str_mime),
-            str_instruction,
-        ],
-        config=genai_types.GenerateContentConfig(temperature=0.0),
-    )
-    usage: Any = getattr(response, "usage_metadata", None)
-    int_audio_tokens: int | None = None
-    # Loop over the per-modality prompt counts for the audio share.
-    for detail in getattr(usage, "prompt_tokens_details", None) or []:
-        if "AUDIO" in str(getattr(detail, "modality", "")).upper():
-            int_audio_tokens = _as_int(getattr(detail, "token_count", None))
-    # Normal return with the Gemini transcript.
-    return AISpeechToTextResult(
-        text=str(getattr(response, "text", None) or "").strip(),
-        engine=STT_ENGINE_GOOGLE,
-        model=str_model,
-        audio_input_tokens=int_audio_tokens,
-        input_tokens=_as_int(getattr(usage, "prompt_token_count", None)),
-        output_tokens=_as_int(getattr(usage, "candidates_token_count", None)),
-    )
+
+    def _send() -> _Transcription:
+        response: Any = client.models.generate_content(
+            model=str_model,
+            contents=[
+                genai_types.Part.from_bytes(data=audio_bytes, mime_type=str_mime),
+                str_instruction,
+            ],
+            config=genai_types.GenerateContentConfig(temperature=0.0),
+        )
+        usage: Any = getattr(response, "usage_metadata", None)
+        # Gemini reports thinking apart from the answer and bills both as
+        # output.
+        int_output: int | None = _as_int(getattr(usage, "candidates_token_count", None))
+        int_thinking: int | None = _as_int(getattr(usage, "thoughts_token_count", None))
+        if int_thinking is not None:
+            int_output = (int_output or 0) + int_thinking
+        # Normal return with the Gemini transcript.
+        return _Transcription(
+            AISpeechToTextResult(
+                text=str(getattr(response, "text", None) or "").strip(),
+                engine=STT_ENGINE_GOOGLE,
+                model=str_model,
+                audio_input_tokens=gemini_audio_input_tokens(response),
+                input_tokens=_as_int(getattr(usage, "prompt_token_count", None)),
+                output_tokens=int_output,
+            ),
+            reasoning_tokens=int_thinking,
+            cached_input_tokens=_as_int(
+                getattr(usage, "cached_content_token_count", None)
+            ),
+            cached_audio_input_tokens=gemini_audio_input_tokens(response, cached=True),
+            reported=provider_reported_kwargs(
+                response, str_model_field="model_version", str_id_field="response_id"
+            ),
+        )
+
+    # Normal return with the recorded call's transcript.
+    return _record_call(STT_ENGINE_GOOGLE, str_model, audio_bytes, _send)
 
 
 def _google_cloud_transcribe(

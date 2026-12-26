@@ -27,7 +27,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import replace
@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ai_api_unified.ai_provider_error_mapping import map_provider_exception
 from ai_api_unified.builtin_tools import (
     builtin_tool_cost,
     uses_from_metadata,
@@ -46,6 +47,7 @@ from ai_api_unified.pricing.model_pricing import AIModelPricing
 from ai_api_unified.pricing.pricing_registry import get_model_pricing
 
 if TYPE_CHECKING:
+    from ai_api_unified.ai_provider_exceptions import AiProviderRequestError
     from ai_api_unified.middleware.observability_runtime import (
         AiApiCallContextModel,
         AiApiCallResultSummaryModel,
@@ -56,6 +58,17 @@ _LOGGER: logging.Logger = logging.getLogger(__name__)
 
 OBSERVABILITY_EVENT_REQUEST_COST: str = "ai_api_request_cost"
 TAG_REQUEST_ID: str = "request_id"
+# Set on a failure by note_billed_answers.
+BILLED_ANSWERS_ATTRIBUTE: str = "billed_answers"
+# AITokenUsage's name for each count, and the per-request record's.
+DICT_REQUEST_USAGE_FIELDS: Mapping[str, str] = {
+    "input_tokens": "provider_prompt_tokens",
+    "output_tokens": "provider_completion_tokens",
+    "cached_input_tokens": "provider_cached_input_tokens",
+    "cache_write_5m_tokens": "provider_cache_write_5m_tokens",
+    "cache_write_1h_tokens": "provider_cache_write_1h_tokens",
+    "cache_write_30m_tokens": "provider_cache_write_30m_tokens",
+}
 # Standard attribution tags. `service` comes from models.json (`service`),
 # `purpose` from the per-call provider_options["purpose"] hint, and `tenant`
 # from the application's own observability context
@@ -230,9 +243,9 @@ class AIRequestCostLineItem(BaseModel):
     # The batch a results fetch read, so two fetches of one batch can be told
     # from two batches even inside a larger request. None on other calls.
     batch_id: str | None = None
-    # On a call made of several requests (a batch), how many of them the
-    # provider billed that usd_cost leaves out: no usage reported, or a model
-    # with no price on record.
+    # On a call made of several requests (a batch, or long audio that failed
+    # partway), how many of them the provider billed that usd_cost leaves out:
+    # no usage reported, or a model with no price on record.
     unpriced_requests: int = 0
 
     @property
@@ -258,7 +271,8 @@ class AIRequestCostLineItem(BaseModel):
         image, speech, a video job, a model that reports none) was still
         charged for, so it is billed and, with no cost, unpriced. A failed
         call whose exception carried usage (a billed answer the library
-        could not use) is billed too; a 529 or a connection error is not.
+        could not use) is billed too, and so is one that had answers to some
+        of its requests before it failed. A 529 or a connection error is not.
         An answer the provider does not charge for by itself (`uncharged`)
         is billed only when it reported usage. A token count is never billed.
         """
@@ -267,6 +281,9 @@ class AIRequestCostLineItem(BaseModel):
             return False
         if self.outcome == LINE_ITEM_OUTCOME_OK and not self.uncharged:
             # Early return: the provider answered, so someone charged.
+            return True
+        if self.unpriced_requests:
+            # Early return: requests answered before the call failed.
             return True
         # Normal return: any usage or reported cost means someone charged.
         return self.usd_cost is not None or any(
@@ -610,6 +627,7 @@ def _list_price_call_cost(
     int_cached: int = call_result_summary.provider_cached_input_tokens or 0
     int_write_30m: int = call_result_summary.provider_cache_write_30m_tokens or 0
     int_write_12h: int = call_result_summary.provider_cache_write_12h_tokens or 0
+    int_cached_audio: int = call_result_summary.provider_cached_audio_input_tokens or 0
     int_non_cached_input: int = max(
         (int_input_tokens or 0) - int_cached - int_write_30m - int_write_12h, 0
     )
@@ -623,6 +641,11 @@ def _list_price_call_cost(
         cache_write_30m_tokens=int_write_30m,
         cache_write_12h_tokens=int_write_12h,
         reasoning_tokens=call_result_summary.provider_reasoning_tokens or 0,
+        audio_input_tokens=max(
+            (call_result_summary.provider_audio_input_tokens or 0) - int_cached_audio,
+            0,
+        ),
+        cached_audio_input_tokens=int_cached_audio,
     )
 
 
@@ -811,6 +834,13 @@ def build_line_item(
     str_fallback_reason: str | None = None
     if exception is not None:
         reason: Any = getattr(exception, "fallback_reason", None)
+        if reason is None:
+            # An engine that raises its SDK's own error, or wraps it, still
+            # gets the reason on the record.
+            typed: AiProviderRequestError | None = map_provider_exception(
+                exception, provider_engine=call_context.provider_engine
+            )
+            reason = typed.fallback_reason if typed is not None else None
         str_outcome = LINE_ITEM_OUTCOME_ERROR
         str_error_type = type(exception).__name__
         str_fallback_reason = getattr(reason, "value", reason)
@@ -939,6 +969,77 @@ def builtin_tool_pricing(
     return dict_uses, usd_fee, tuple_unpriced
 
 
+def note_billed_answers(exception: BaseException, list_usages: Sequence[Any]) -> None:
+    """
+    Records on a failure the answers the provider had billed before it, so
+    the failed call is costed: an answer the library could not use, each one
+    a retry replaced, or the audio transcribed so far.
+
+    Args:
+        exception: The failure the caller will see. Its `usage` becomes the
+            last answer's, unless it already carries one.
+        list_usages: One AITokenUsage-shaped object per answer, or None for
+            an answer whose usage the provider did not report.
+    """
+    if not list_usages:
+        # Early return: nothing was answered, so nothing was billed.
+        return None
+    try:
+        setattr(exception, BILLED_ANSWERS_ATTRIBUTE, tuple(list_usages))
+        if list_usages[-1] is not None and getattr(exception, "usage", None) is None:
+            setattr(exception, "usage", list_usages[-1])
+    except (AttributeError, TypeError):
+        # An exception type with slots takes no attribute; the caller's
+        # error matters more than its billing note.
+        _LOGGER.debug("billed_answers_not_noted")
+    # Normal return after noting the answers.
+    return None
+
+
+def billed_answers_kwargs(list_usages: Sequence[Any]) -> dict[str, Any]:
+    """
+    The tokens of a call the provider answered several times: their sum, and
+    each answer's own so it is priced alone. An answer with no usage keeps
+    its place with no counts, so it is unpriced rather than free.
+
+    Args:
+        list_usages: One AITokenUsage-shaped object, or None, per answer.
+
+    Returns:
+        Keyword arguments for a result summary or an observed result.
+    """
+    from ai_api_unified.middleware.observability_runtime import (
+        AiApiProviderRequestUsage,
+    )
+
+    def _total(str_field: str) -> int | None:
+        list_values: list[int] = [
+            value
+            for usage in list_usages
+            if (value := getattr(usage, str_field, None)) is not None
+        ]
+        # Normal return with the sum, or None when no answer reported it.
+        return sum(list_values) if list_values else None
+
+    # Normal return with the totals and each answer's own counts.
+    return {
+        **{
+            str_provider_field: _total(str_field)
+            for str_field, str_provider_field in DICT_REQUEST_USAGE_FIELDS.items()
+        },
+        "provider_total_tokens": _total("total_tokens"),
+        "provider_request_usages": tuple(
+            AiApiProviderRequestUsage(
+                **{
+                    str_provider_field: getattr(usage, str_field, None)
+                    for str_field, str_provider_field in DICT_REQUEST_USAGE_FIELDS.items()
+                }
+            )
+            for usage in list_usages
+        ),
+    }
+
+
 def summary_from_exception_usage(
     exception: BaseException,
     float_elapsed_ms: float,
@@ -954,12 +1055,14 @@ def summary_from_exception_usage(
             AITokenUsage-shaped object (input_tokens, output_tokens, ...),
             its `builtin_tool_uses` counts the built-in tools that ran, and
             its `reported_usd_cost` and `reported_cost_source`, when
-            present, are the reported cost and who reported it.
+            present, are the reported cost and who reported it. Its
+            `billed_answers`, from note_billed_answers, holds the usage of
+            each answer the provider billed before the failure.
         float_elapsed_ms: Wall-clock provider time for the call.
 
     Returns:
-        The summary, or None when the exception carries neither usage with
-        tokens nor a reported cost.
+        The summary, or None when the exception carries no usage with
+        tokens, no reported cost, and no billed answer.
     """
     from ai_api_unified.middleware.observability_runtime import (
         AiApiCallResultSummaryModel,
@@ -968,6 +1071,20 @@ def summary_from_exception_usage(
     usage: Any = getattr(exception, "usage", None)
     usd_reported: Decimal | None = getattr(exception, "reported_usd_cost", None)
     str_reported_source: str | None = getattr(exception, "reported_cost_source", None)
+    tuple_answers: tuple[Any, ...] = getattr(exception, BILLED_ANSWERS_ATTRIBUTE, ())
+    if len(tuple_answers) > 1 or (
+        tuple_answers
+        and all(
+            getattr(tuple_answers[0], str_field, None) is None
+            for str_field in DICT_REQUEST_USAGE_FIELDS
+        )
+    ):
+        # Early return: several answers, or one with no usage reported, which
+        # was billed at a cost nobody knows.
+        return AiApiCallResultSummaryModel(
+            provider_elapsed_ms=float_elapsed_ms,
+            **billed_answers_kwargs(tuple_answers),
+        )
     if usage is None and usd_reported is None:
         # Early return: a transport failure carries nothing billable.
         return None
@@ -998,6 +1115,12 @@ def summary_from_exception_usage(
         provider_cache_write_1h_tokens=tuple_counts[5],
         provider_cache_write_30m_tokens=tuple_counts[6],
         provider_cache_write_12h_tokens=tuple_counts[7],
+        # Shares of the counts above, which some models price apart.
+        provider_reasoning_tokens=getattr(usage, "reasoning_tokens", None),
+        provider_audio_input_tokens=getattr(usage, "audio_input_tokens", None),
+        provider_cached_audio_input_tokens=getattr(
+            usage, "cached_audio_input_tokens", None
+        ),
         provider_reported_usd_cost=usd_reported,
         provider_reported_cost_source=str_reported_source,
         dict_metadata=uses_metadata(

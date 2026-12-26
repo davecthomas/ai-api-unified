@@ -7,6 +7,7 @@ Both SDK clients are replaced with fakes; nothing reaches the network.
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,7 +21,11 @@ from ai_api_unified import (
     AiSpeechToTextFallbackError,
     AiSpeechToTextInputError,
     aspeech_to_text_with_fallback,
+    collect_request_cost_reports,
     list_speech_to_text_engines,
+    request_cost_scope,
+    reset_request_id,
+    set_request_id,
     speech_to_text_with_fallback,
 )
 from ai_api_unified.ai_provider_exceptions import (
@@ -28,6 +33,8 @@ from ai_api_unified.ai_provider_exceptions import (
     AiProviderDependencyUnavailableError,
     AiProviderRequestError,
 )
+from ai_api_unified.middleware.observability_tags import observability_tags
+from ai_api_unified.pricing.pricing_registry import get_model_pricing
 from ai_api_unified.voice import ai_speech_to_text as stt
 
 AUDIO: bytes = b"\x1a\x45\xdf\xa3fake-webm"
@@ -323,3 +330,185 @@ def test_a_missing_audio_tool_moves_on_to_the_next_engine(
     with pytest.raises(AiProviderDependencyUnavailableError, match="ffprobe") as raised:
         cls_voice.speech_to_text(cls_voice, AUDIO)
     assert stt._moves_on(raised.value, frozenset())
+
+
+# ── Request cost records ────────────────────────────────────────────────────
+
+GEMINI_STT: AISpeechToTextCandidate = AISpeechToTextCandidate(
+    engine="google", api_key="g-key"
+)
+OPENAI_STT: AISpeechToTextCandidate = AISpeechToTextCandidate(
+    engine="openai", api_key="o-key"
+)
+
+
+def _transcribe_with_report(*candidates: AISpeechToTextCandidate) -> tuple[Any, Any]:
+    """(result, the one request record the transcription wrote)."""
+    with collect_request_cost_reports() as list_reports:
+        result = speech_to_text_with_fallback(AUDIO, "audio/webm", list(candidates))
+    (report,) = list_reports
+    return result, report
+
+
+def test_a_gemini_transcript_has_its_cost() -> None:
+    result, report = _transcribe_with_report(GEMINI_STT)
+    assert report.operation == "speech_to_text" and report.status == "ok"
+    (item,) = report.calls
+    assert item.provider == "google" and item.model == result.model
+    assert item.input_tokens == 110 and item.output_tokens == 4 and item.served
+    rates = get_model_pricing("google", result.model).token_rates
+    assert report.total_usd == (
+        (110 * rates.input_per_1m + 4 * rates.output_per_1m) / 1_000_000
+    )
+    assert report.unpriced_calls == 0 and report.wasted_usd == 0
+    assert result.text not in report.model_dump_json()
+
+
+def test_thinking_tokens_are_billed_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    generate = FakeGenaiClient._generate
+
+    def _with_thinking(self: Any, **kwargs: Any) -> Any:
+        response = generate(self, **kwargs)
+        response.usage_metadata.thoughts_token_count = 20
+        response.model_version = "gemini-snapshot"
+        response.response_id = "resp-1"
+        return response
+
+    monkeypatch.setattr(FakeGenaiClient, "_generate", _with_thinking)
+    result, report = _transcribe_with_report(GEMINI_STT)
+    assert result.output_tokens == 24
+    (item,) = report.calls
+    assert item.output_tokens == 24 and item.reasoning_tokens == 20
+    assert item.provider_reported_model == "gemini-snapshot"
+    assert item.provider_response_id == "resp-1"
+
+
+@pytest.mark.parametrize(
+    ("str_model", "str_text", "str_audio", "str_output"),
+    [
+        ("gemini-3.1-flash-lite", "0.25", "0.50", "1.50"),
+        ("gemini-2.5-flash-lite", "0.10", "0.30", "0.40"),
+    ],
+)
+def test_audio_with_its_own_price_is_billed_at_it(
+    str_model: str, str_text: str, str_audio: str, str_output: str
+) -> None:
+    # 110 input tokens: 64 of audio and the 46-token instruction.
+    _, report = _transcribe_with_report(
+        GEMINI_STT.model_copy(update={"model": str_model})
+    )
+    assert report.unpriced_calls == 0
+    assert report.total_usd == (
+        (46 * Decimal(str_text) + 64 * Decimal(str_audio) + 4 * Decimal(str_output))
+        / 1_000_000
+    )
+
+
+def test_cached_audio_is_billed_at_its_cached_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    generate = FakeGenaiClient._generate
+
+    def _with_cache(self: Any, **kwargs: Any) -> Any:
+        response = generate(self, **kwargs)
+        response.usage_metadata.cached_content_token_count = 40
+        response.usage_metadata.cache_tokens_details = [
+            SimpleNamespace(modality="AUDIO", token_count=40)
+        ]
+        return response
+
+    monkeypatch.setattr(FakeGenaiClient, "_generate", _with_cache)
+    result, report = _transcribe_with_report(
+        GEMINI_STT.model_copy(update={"model": "gemini-2.5-flash-lite"})
+    )
+    # The result still reports all 64 audio tokens, cached ones included.
+    assert result.audio_input_tokens == 64
+    assert report.total_usd == (
+        46 * Decimal("0.10")
+        + 24 * Decimal("0.30")
+        + 40 * Decimal("0.03")
+        + 4 * Decimal("0.40")
+    ) / Decimal(1_000_000)
+
+
+def test_a_transcript_billed_by_time_is_unpriced() -> None:
+    _, report = _transcribe_with_report(OPENAI_STT)
+    assert report.calls[0].provider == "openai"
+    assert report.total_usd == 0 and report.unpriced_calls == 1
+
+
+def test_a_failed_engine_is_a_failed_call_on_the_same_record() -> None:
+    FakeOpenAI.raise_error = _openai_error(openai.RateLimitError, 429)
+    _, report = _transcribe_with_report(OPENAI_STT, GEMINI_STT)
+    failed, answered = report.calls
+    assert failed.provider == "openai" and failed.outcome == "error"
+    assert failed.fallback_reason == AiFallbackReason.RATE_LIMITED.value
+    assert not failed.billed and not failed.served
+    assert answered.provider == "google" and answered.served
+    assert report.status == "ok" and report.failed_calls == 1
+
+
+def test_an_engine_with_no_key_is_not_a_call() -> None:
+    _, report = _transcribe_with_report(
+        AISpeechToTextCandidate(engine="openai"), GEMINI_STT
+    )
+    assert [item.provider for item in report.calls] == ["google"]
+
+
+def test_a_chain_that_fails_writes_an_error_record() -> None:
+    FakeOpenAI.raise_error = _openai_error(openai.RateLimitError, 429)
+    with collect_request_cost_reports() as list_reports:
+        with pytest.raises(AiSpeechToTextFallbackError):
+            speech_to_text_with_fallback(AUDIO, "audio/webm", [OPENAI_STT])
+    (report,) = list_reports
+    assert report.status == "error" and report.failed_calls == 1
+
+
+def test_the_async_twin_writes_the_record_with_the_callers_id() -> None:
+    async def _run() -> list[Any]:
+        token = set_request_id("caller-1")
+        try:
+            with collect_request_cost_reports() as list_reports:
+                await aspeech_to_text_with_fallback(AUDIO, "audio/webm", [GEMINI_STT])
+        finally:
+            reset_request_id(token)
+        return list_reports
+
+    (report,) = asyncio.run(_run())
+    assert report.request_id == "caller-1"
+
+
+def test_the_call_carries_the_callers_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    list_contexts: list[Any] = []
+    build = stt._build_call_context
+
+    def _keep(*args: Any) -> Any:
+        list_contexts.append(build(*args))
+        return list_contexts[-1]
+
+    monkeypatch.setattr(stt, "_build_call_context", _keep)
+    with observability_tags({"customer": "acme"}):
+        _, report = _transcribe_with_report(GEMINI_STT)
+    (context,) = list_contexts
+    assert context.dict_tags["customer"] == "acme"
+    assert context.dict_tags["request_id"] == report.request_id
+
+
+def test_cloud_speech_to_text_is_recorded_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The voice client records its own call; the chain must not add another."""
+    from ai_api_unified.voice.ai_voice_factory import AIVoiceFactory
+
+    monkeypatch.setenv("GOOGLE_AUTH_METHOD", "service_account")
+
+    class _Voice:
+        def speech_to_text(self, audio: bytes, language: str | None) -> str:
+            with request_cost_scope("inner") as scope:
+                assert not scope.bool_owner
+            return "cloud text"
+
+    monkeypatch.setattr(AIVoiceFactory, "create", lambda *a, **k: _Voice())
+    result, report = _transcribe_with_report(AISpeechToTextCandidate(engine="google"))
+    assert result.text == "cloud text"
+    assert report.calls == []

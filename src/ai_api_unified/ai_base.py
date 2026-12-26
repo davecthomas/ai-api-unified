@@ -22,7 +22,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from enum import Enum
@@ -97,10 +97,12 @@ from ai_api_unified.middleware.request_cost import (
     JoinedRequestCostScope,
     RequestCallCapture,
     RequestCostScope,
+    billed_answers_kwargs,
     capture_request_calls,
     collect_request_cost_reports,
     cost_on_late_errors,
     current_request_cost_scope,
+    note_billed_answers,
     note_call_tags,
     note_call_thinking,
     request_cost_scope,
@@ -808,6 +810,9 @@ class AITokenUsage(BaseModel):
             fields above, a subset of input_tokens.
         cache_write_12h_tokens: Tokens OpenAI wrote to a 12-hour-TTL prompt
             cache, at a higher premium. Also a subset of input_tokens.
+        audio_input_tokens: The audio share of input_tokens, when reported
+            separately (Gemini). Some models bill it at its own rate.
+        cached_audio_input_tokens: The audio share of cached_input_tokens.
     """
 
     input_tokens: int | None = None
@@ -820,6 +825,8 @@ class AITokenUsage(BaseModel):
     cache_write_1h_tokens: int | None = None
     cache_write_30m_tokens: int | None = None
     cache_write_12h_tokens: int | None = None
+    audio_input_tokens: int | None = None
+    cached_audio_input_tokens: int | None = None
 
 
 class AITurnResult(BaseModel):
@@ -2384,6 +2391,10 @@ class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
     provider_request_usages: tuple[AiApiProviderRequestUsage, ...] = ()
     provider_reported_model: str | None = None
     provider_response_id: str | None = None
+    # Audio tokens, a subset of provider_prompt_tokens, when the provider
+    # reports them separately.
+    provider_audio_input_tokens: int | None = None
+    provider_cached_audio_input_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -4913,6 +4924,48 @@ class AIBaseCompletions(AIBase):
             "in client code."
         )
 
+    @staticmethod
+    def _bill_every_answer(
+        list_answers: list[Any],
+        callable_usage: Callable[[Any], AITokenUsage],
+        callable_execute: Callable[
+            [], AiApiObservedCompletionsResultModel[CompletionsReturnType]
+        ],
+    ) -> AiApiObservedCompletionsResultModel[CompletionsReturnType]:
+        """
+        Runs a call that may discard answers the provider billed (cut off at
+        the token limit, or not the JSON asked for), so its cost covers them.
+
+        Args:
+            list_answers: `callable_execute` adds each provider response as
+                it arrives, before it looks at the answer.
+            callable_usage: Reads one response's usage. Called only once an
+                answer was discarded.
+            callable_execute: Performs the call, its retries included.
+
+        Returns:
+            The call's result, with the usage of every answer it took.
+        """
+        try:
+            observed_result: AiApiObservedCompletionsResultModel[
+                CompletionsReturnType
+            ] = callable_execute()
+        except Exception as exception:
+            note_billed_answers(
+                exception, [callable_usage(answer) for answer in list_answers]
+            )
+            raise
+        if len(list_answers) < 2:
+            # Early return: the first answer was used, and the result has it.
+            return observed_result
+        # Normal return with the discarded answers' usage added.
+        return replace(
+            observed_result,
+            **billed_answers_kwargs(
+                [callable_usage(answer) for answer in list_answers]
+            ),
+        )
+
     def _validate_structured_max_response_tokens(
         self,
         *,
@@ -5098,6 +5151,8 @@ class AIBaseCompletions(AIBase):
             },
             provider_reported_model=observed_result.provider_reported_model,
             provider_response_id=observed_result.provider_response_id,
+            provider_audio_input_tokens=observed_result.provider_audio_input_tokens,
+            provider_cached_audio_input_tokens=observed_result.provider_cached_audio_input_tokens,
         )
         # Normal return with completions output summary metadata derived from the raw provider result.
         return call_result_summary
@@ -8864,6 +8919,8 @@ class AIBaseCompletions(AIBase):
                     },
                     provider_reported_model=observed_result.provider_reported_model,
                     provider_response_id=observed_result.provider_response_id,
+                    provider_audio_input_tokens=observed_result.provider_audio_input_tokens,
+                    provider_cached_audio_input_tokens=observed_result.provider_cached_audio_input_tokens,
                 ),
                 provider_elapsed_ms=provider_elapsed_ms,
             )
