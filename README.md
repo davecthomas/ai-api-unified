@@ -1,4 +1,4 @@
-# ai-api-unified 4.26.0
+# ai-api-unified 4.27.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -4659,6 +4659,55 @@ with `call_id`, `role`, `model`, `outcome`, `input_tokens`, `output_tokens`,
 `request_id` is the router's `route_id` when routed, and every per-call
 event under the request carries it as `tag_request_id`, so the per-call
 events and the total join on one key.
+
+#### Your caller's request id (from 4.27.0)
+
+A service that answers requests of its own can give the library its caller's
+request id. Set it once per incoming request:
+
+```python
+from ai_api_unified import reset_request_id, set_request_id
+
+token = set_request_id(incoming_request_id)   # for example an X-Request-Id header
+try:
+    result = client.send_prompt_with_result(prompt)
+finally:
+    reset_request_id(token)
+result.cost.request_id                        # incoming_request_id
+```
+
+Every request record the library opens in that context then has this
+`request_id`, and each provider call has it as `tag_request_id`. The records
+keep their own `operation`, tags, and calls.
+
+- A routed call uses your id as its `request_id`. The router's `route_id`
+  stays on its events as `tag_route_id`.
+- An id you pass to `request_cost_scope(request_id=...)` wins over it.
+- Two library calls in one incoming request write two records with the same
+  `request_id`. To get one record for both, open `request_cost_scope()`
+  around them.
+- `None` or a blank string clears the id, and the library generates ids again.
+- The library reads the id when a request opens. A stream's request opens
+  when you first read from the stream, so set the id in the context that
+  reads it.
+
+To read a call's record without opening the scope yourself, collect the
+reports of the requests that close inside a block:
+
+```python
+from ai_api_unified import collect_request_cost_reports
+
+with collect_request_cost_reports() as list_reports:
+    vectors = embeddings_client.generate_embeddings(text)
+report = list_reports[-1]                     # AIRequestCostReport
+```
+
+The list gets one report per request, in the order the requests closed.
+Failed requests and response cache hits are in it. The list is complete
+when the block ends: a request that closes later adds nothing. Use it for calls that
+return no result envelope, such as embeddings, images, speech, and video.
+`client.last_request_cost` holds the same report, but another request on the
+same client can replace it.
 
 #### Which model answered
 

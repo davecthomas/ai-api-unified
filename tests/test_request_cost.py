@@ -9,6 +9,7 @@ AIRequestCostReport, exposes it as `client.last_request_cost`, and emits one
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import threading
 import time
@@ -24,7 +25,10 @@ from ai_api_unified import (
     AIRequestCostReport,
     AiFallbackReason as R,
     AiProviderRequestError,
+    collect_request_cost_reports,
     request_cost_scope,
+    reset_request_id,
+    set_request_id,
 )
 from ai_api_unified.completions.ai_fallback_completions import (
     DEFAULT_FALLBACK_REASONS,
@@ -543,6 +547,201 @@ class TestPlainEngineAndCallerScope:
                 raise RuntimeError("boom")
         assert scope.report.status == "error"
         assert current_request_cost_scope() is None
+
+
+# ── The caller's request id ─────────────────────────────────────────────────
+
+
+@pytest.fixture
+def caller_request_id() -> Iterator[str]:
+    """Sets a caller's request id for the test and restores the one before."""
+    token = set_request_id("caller-req-1")
+    yield "caller-req-1"
+    reset_request_id(token)
+
+
+class TestCallerRequestId:
+    def test_a_plain_call_uses_the_callers_id(self, caller_request_id: str) -> None:
+        engine = _PricedEngine("e")
+        engine.send_prompt("hi")
+        assert engine.last_request_cost.request_id == caller_request_id
+        assert engine.tags_seen[0]["request_id"] == caller_request_id
+
+    def test_the_record_is_otherwise_the_one_written_without_it(self) -> None:
+        engine = _PricedEngine("e")
+        engine.send_prompt("hi")
+        report_without = engine.last_request_cost
+        token = set_request_id("caller-req-1")
+        try:
+            engine.send_prompt("hi")
+        finally:
+            reset_request_id(token)
+        report_with = engine.last_request_cost
+        assert report_with.request_id == "caller-req-1"
+        assert report_with.operation == report_without.operation == "send_prompt"
+        assert report_with.tags == report_without.tags
+        assert report_with.total_usd == report_without.total_usd
+        assert [item.role for item in report_with.calls] == [
+            item.role for item in report_without.calls
+        ]
+
+    def test_it_wins_over_the_route_id_which_stays_a_tag(
+        self, caller_request_id: str
+    ) -> None:
+        router, engines = TestRouter()._example_router()
+        router.send_prompt("x")
+        report = router.last_request_cost
+        assert report.request_id == caller_request_id
+        set_route_ids: set[str] = set()
+        for engine in engines.values():
+            for tags in engine.tags_seen:
+                assert tags["request_id"] == caller_request_id
+                set_route_ids.add(tags["route_id"])
+        assert router.classifier.tags_seen[0]["request_id"] == caller_request_id
+        assert len(set_route_ids) == 1
+        assert set_route_ids != {caller_request_id}
+
+    def test_async_and_streamed_routed_calls_use_it(self) -> None:
+        async def _run() -> Any:
+            token = set_request_id("caller-req-2")
+            try:
+                router, _ = TestRouter()._example_router()
+                await router.asend_prompt("x")
+                return router.last_request_cost
+            finally:
+                reset_request_id(token)
+
+        assert asyncio.run(_run()).request_id == "caller-req-2"
+        token = set_request_id("caller-req-3")
+        try:
+            router, _ = TestRouter()._example_router()
+            list(router.send_prompt_streaming("x"))
+        finally:
+            reset_request_id(token)
+        assert router.last_request_cost.request_id == "caller-req-3"
+
+    def test_a_stream_reads_the_id_when_it_is_first_read(self) -> None:
+        router, _ = TestRouter()._example_router()
+        stream = router.send_prompt_streaming("x")
+        token = set_request_id("set-after-the-stream-was-made")
+        try:
+            list(stream)
+        finally:
+            reset_request_id(token)
+        assert router.last_request_cost.request_id == "set-after-the-stream-was-made"
+
+    def test_an_id_passed_to_the_scope_wins(self, caller_request_id: str) -> None:
+        with request_cost_scope("step", request_id="explicit") as scope:
+            pass
+        assert scope.report.request_id == "explicit"
+        with request_cost_scope("step") as scope_default:
+            pass
+        assert scope_default.report.request_id == caller_request_id
+
+    def test_every_request_in_the_context_has_the_same_id(
+        self, caller_request_id: str
+    ) -> None:
+        engine = _PricedEngine("e")
+        engine.send_prompt("a")
+        report_first = engine.last_request_cost
+        engine.send_prompt("b")
+        assert report_first is not engine.last_request_cost
+        assert report_first.request_id == engine.last_request_cost.request_id
+
+    def test_reset_brings_generated_ids_back(self) -> None:
+        engine = _PricedEngine("e")
+        token = set_request_id("caller-req-1")
+        reset_request_id(token)
+        engine.send_prompt("hi")
+        assert engine.last_request_cost.request_id != "caller-req-1"
+
+    @pytest.mark.parametrize("value", [None, "", "   "])
+    def test_none_or_blank_clears_it(self, value: str | None) -> None:
+        token_outer = set_request_id("caller-req-1")
+        token_inner = set_request_id(value)
+        try:
+            engine = _PricedEngine("e")
+            engine.send_prompt("hi")
+            assert engine.last_request_cost.request_id != "caller-req-1"
+        finally:
+            reset_request_id(token_inner)
+            reset_request_id(token_outer)
+
+    def test_the_id_is_trimmed(self) -> None:
+        token = set_request_id("  caller-req-1  ")
+        try:
+            with request_cost_scope("step") as scope:
+                pass
+        finally:
+            reset_request_id(token)
+        assert scope.report.request_id == "caller-req-1"
+
+
+class TestCollectRequestCostReports:
+    def test_it_collects_each_request_in_closing_order(self) -> None:
+        engine = _PricedEngine("e")
+        engine_failing = _PricedEngine("f", fail=_err(R.UNAVAILABLE, 503))
+        with collect_request_cost_reports() as list_reports:
+            engine.send_prompt("a")
+            report_first = engine.last_request_cost
+            with pytest.raises(AiProviderRequestError):
+                engine_failing.send_prompt("b")
+            engine.send_prompt("c")
+        assert [report.status for report in list_reports] == ["ok", "error", "ok"]
+        assert list_reports[0] is report_first
+        assert list_reports[2] is engine.last_request_cost
+        assert list_reports[0].operation == "send_prompt"
+
+    def test_nothing_is_collected_after_the_block(self) -> None:
+        engine = _PricedEngine("e")
+        with collect_request_cost_reports() as list_reports:
+            pass
+        engine.send_prompt("a")
+        assert list_reports == []
+
+    def test_a_context_copied_inside_the_block_stops_collecting_at_its_end(
+        self,
+    ) -> None:
+        engine = _PricedEngine("e")
+        with collect_request_cost_reports() as list_reports:
+            context_copied = contextvars.copy_context()
+        context_copied.run(engine.send_prompt, "a")
+        assert list_reports == []
+
+    def test_nested_blocks_each_get_the_report(self) -> None:
+        engine = _PricedEngine("e")
+        with collect_request_cost_reports() as list_outer:
+            engine.send_prompt("a")
+            with collect_request_cost_reports() as list_inner:
+                engine.send_prompt("b")
+        assert len(list_outer) == 2 and len(list_inner) == 1
+        assert list_inner[0] is list_outer[1]
+
+    def test_a_request_on_a_worker_thread_is_collected(self) -> None:
+        async def _run() -> list[Any]:
+            engine = _PricedEngine("e")
+            with collect_request_cost_reports() as list_reports:
+                await asyncio.to_thread(engine.send_prompt, "a")
+            return list_reports
+
+        list_collected = asyncio.run(_run())
+        assert len(list_collected) == 1 and list_collected[0].status == "ok"
+
+    def test_a_callers_scope_is_collected_once(self) -> None:
+        engine = _PricedEngine("e")
+        with collect_request_cost_reports() as list_reports:
+            with request_cost_scope("step") as scope:
+                engine.send_prompt("a")
+                engine.send_prompt("b")
+        assert list_reports == [scope.report]
+
+    def test_a_collected_report_is_not_the_cost_of_a_later_error(self) -> None:
+        engine = _PricedEngine("e")
+        with pytest.raises(RuntimeError) as raised:
+            with collect_request_cost_reports():
+                engine.send_prompt("a")
+                raise RuntimeError("after the call")
+        assert getattr(raised.value, "cost", None) is None
 
 
 # ── Emission ────────────────────────────────────────────────────────────────

@@ -1793,7 +1793,9 @@ class AiRouterCompletions(AIBaseCompletions):
             provider_options
         )
         str_route_id: str = uuid.uuid4().hex
-        with request_cost_scope("preview_route", request_id=str_route_id) as scope:
+        with request_cost_scope(
+            "preview_route", default_request_id=str_route_id
+        ) as scope:
             int_index, str_method, decision = self._select(
                 str_text=classification_text_for(prompt, messages),
                 messages=messages,
@@ -1867,7 +1869,9 @@ class AiRouterCompletions(AIBaseCompletions):
             provider_options
         )
         str_route_id: str = uuid.uuid4().hex
-        with request_cost_scope("classify_route", request_id=str_route_id) as scope:
+        with request_cost_scope(
+            "classify_route", default_request_id=str_route_id
+        ) as scope:
             int_index, str_method, decision = self._select(
                 str_text=classification_text_for(prompt, messages),
                 messages=messages,
@@ -1892,7 +1896,9 @@ class AiRouterCompletions(AIBaseCompletions):
             provider_options
         )
         str_route_id: str = uuid.uuid4().hex
-        with request_cost_scope("classify_route", request_id=str_route_id) as scope:
+        with request_cost_scope(
+            "classify_route", default_request_id=str_route_id
+        ) as scope:
             int_index, str_method, decision = await self._aselect(
                 str_text=classification_text_for(prompt, messages),
                 messages=messages,
@@ -1977,7 +1983,7 @@ class AiRouterCompletions(AIBaseCompletions):
         # Normal return: the classifier and every tier attempt are charged
         # to one request keyed by the route id.
         return self._with_request_cost_scope(
-            "send_prompt", _routed, request_id=str_route_id
+            "send_prompt", _routed, default_request_id=str_route_id
         )
 
     async def asend_prompt(
@@ -2017,7 +2023,7 @@ class AiRouterCompletions(AIBaseCompletions):
 
         # Normal return with the request-scoped result.
         return await self._awith_request_cost_scope(
-            "asend_prompt", _routed, request_id=str_route_id
+            "asend_prompt", _routed, default_request_id=str_route_id
         )
 
     def send_prompt_streaming(
@@ -2032,7 +2038,7 @@ class AiRouterCompletions(AIBaseCompletions):
         return self._stream_with_request_cost_scope(
             "send_prompt_streaming",
             lambda: self._stream(prompt, other_params, str_route_id),
-            request_id=str_route_id,
+            default_request_id=str_route_id,
         )
 
     def _stream(
@@ -2158,7 +2164,9 @@ class AiRouterCompletions(AIBaseCompletions):
         # Normal return with the request-scoped result.
         with self._purpose_scope(provider_options):
             return self._with_request_cost_scope(
-                "send_structured_output", _routed, request_id=str_route_id
+                "send_structured_output",
+                _routed,
+                default_request_id=str_route_id,
             )
 
     @aenveloped_completions_call
@@ -2216,7 +2224,9 @@ class AiRouterCompletions(AIBaseCompletions):
         # Normal return with the request-scoped result.
         with self._purpose_scope(provider_options):
             return await self._awith_request_cost_scope(
-                "asend_structured_output", _routed, request_id=str_route_id
+                "asend_structured_output",
+                _routed,
+                default_request_id=str_route_id,
             )
 
     @enveloped_completions_call
@@ -2274,7 +2284,9 @@ class AiRouterCompletions(AIBaseCompletions):
         # Normal return with the request-scoped turn.
         with self._purpose_scope(provider_options):
             return self._with_request_cost_scope(
-                "send_conversation", _routed, request_id=str_route_id
+                "send_conversation",
+                _routed,
+                default_request_id=str_route_id,
             )
 
     @aenveloped_completions_call
@@ -2332,7 +2344,9 @@ class AiRouterCompletions(AIBaseCompletions):
         # Normal return with the request-scoped turn.
         with self._purpose_scope(provider_options):
             return await self._awith_request_cost_scope(
-                "asend_conversation", _routed, request_id=str_route_id
+                "asend_conversation",
+                _routed,
+                default_request_id=str_route_id,
             )
 
     def send_conversation_streaming(
@@ -2381,7 +2395,7 @@ class AiRouterCompletions(AIBaseCompletions):
                     str_route_id=str_route_id,
                     purpose_options=provider_options,
                 ),
-                request_id=str_route_id,
+                default_request_id=str_route_id,
             )
 
         # Normal return with the enveloped stream, isolated from the caller's context.
