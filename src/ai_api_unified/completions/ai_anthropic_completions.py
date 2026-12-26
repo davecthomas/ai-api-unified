@@ -22,6 +22,7 @@ import base64
 import json
 import logging
 from collections.abc import Callable, Iterator
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, ClassVar, Type
 
@@ -60,6 +61,7 @@ from ..ai_base import (
     SupportedDataType,
 )
 from ..builtin_tools import (
+    AIBuiltinToolKind,
     AIBuiltinToolReport,
     builtin_tools_for_call,
     uses_metadata,
@@ -3092,6 +3094,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     # ── Batch completions (Message Batches API) ─────────────────────────────
 
     BATCH_ID_PREFIX: ClassVar[str] = "claude:"
+    # "All usage is charged at 50 percent of the standard API prices."
+    # https://platform.claude.com/docs/en/build-with-claude/batch-processing
+    # (read 2026-12-26). Cache read and write multipliers stack with it.
+    BATCH_PRICE_MULTIPLIER: ClassVar[Decimal | None] = Decimal("0.5")
 
     DICT_BATCH_PROCESSING_STATUS: ClassVar[dict[str, AIBatchStatus]] = {
         "in_progress": AIBatchStatus.IN_PROGRESS,
@@ -3111,6 +3117,11 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         if batch_id.startswith(self.BATCH_ID_PREFIX):
             return batch_id[len(self.BATCH_ID_PREFIX) :]
         return batch_id
+
+    def _canonical_batch_id(self, batch_id: str) -> str:
+        """The namespaced batch id, whether the caller passed it or the raw one."""
+        # Normal return with the id an AIBatchJob carries.
+        return f"{self.BATCH_ID_PREFIX}{self._to_provider_batch_id(batch_id)}"
 
     def _normalize_batch_job(self, batch: Any) -> AIBatchJob:
         """Map an Anthropic batch object to the provider-agnostic AIBatchJob."""
@@ -3177,8 +3188,16 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         int_completion_tokens: int | None = None
         int_cached_tokens: int | None = None
         dict_cache_write: dict[str, int | None] = {}
+        str_reported_model: str | None = None
+        dict_tool_uses: dict[str, int] = {}
         if item_status is AIBatchItemStatus.SUCCEEDED:
             message = getattr(inner, "message", None)
+            dict_tool_uses = self._batch_tool_uses(message)
+            # A batch id can be fetched by a client set to another model, so
+            # the request is priced as the model its answer names.
+            str_reported_model = provider_reported_kwargs(message)[
+                "provider_reported_model"
+            ]
             str_text = self.pii_middleware.process_output(
                 self._extract_response_text(message) if message is not None else ""
             )
@@ -3203,8 +3222,36 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             provider_prompt_tokens=int_prompt_tokens,
             provider_completion_tokens=int_completion_tokens,
             provider_cached_input_tokens=int_cached_tokens,
+            provider_reported_model=str_reported_model,
+            builtin_tool_uses=dict_tool_uses,
             **dict_cache_write,
         )
+
+    def _batch_tool_uses(self, message: Any) -> dict[str, int]:
+        """
+        The built-in tool uses in one batched answer, by kind name.
+
+        Counted from the content blocks. The search count comes from the usage
+        when it is there: a request can ask for its search blocks to be left
+        out of the answer (`response_inclusion`).
+        """
+        dict_uses: dict[str, int] = dict(
+            AIToolAdapterAnthropic.report(
+                [
+                    self._serialize_content_block(block)
+                    for block in getattr(message, "content", None) or []
+                ]
+            ).uses
+        )
+        int_searches: Any = getattr(
+            getattr(getattr(message, "usage", None), "server_tool_use", None),
+            "web_search_requests",
+            None,
+        )
+        if isinstance(int_searches, int) and int_searches > 0:
+            dict_uses[AIBuiltinToolKind.WEB_SEARCH.value] = int_searches
+        # Normal return with the counts; empty when the request ran no tool.
+        return dict_uses
 
     def _submit_batch_provider(self, requests: list[AIBatchRequestItem]) -> AIBatchJob:
         """Create an Anthropic message batch from the request items."""

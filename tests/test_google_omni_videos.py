@@ -209,6 +209,22 @@ class TestLifecycle:
         # 17 in at $1.50/1M, 5793 of video at $12.00, 364 of thinking at $9.00.
         assert scope.report.total_usd == Decimal("0.0728175")
         assert scope.report.billed_calls == 1
+        assert scope.report.unpriced_calls == 0
+
+    def test_a_video_with_no_usage_is_unpriced_once(self, tmp_path: Path) -> None:
+        engine = _engine()
+        interaction = _interaction("completed", BYTES_VIDEO)
+        interaction.usage = None
+        engine.client.interactions.get.return_value = interaction
+        properties = AIBaseVideoProperties(output_dir=tmp_path)
+        with request_cost_scope("unit") as scope:
+            result = engine.generate_video("A boat.", properties)
+            engine.download_video_result(result.job)
+        assert scope.report is not None
+        # The submit and the second download are free; the first fetch is
+        # where Google's charge would have been reported.
+        assert scope.report.billed_calls == 1
+        assert scope.report.unpriced_calls == 1
 
     @pytest.mark.parametrize("str_status", ["failed", "cancelled", "incomplete"])
     def test_a_run_that_ended_without_a_video_failed(self, str_status: str) -> None:

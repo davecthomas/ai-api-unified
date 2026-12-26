@@ -90,6 +90,7 @@ from ai_api_unified.middleware.stream_usage_estimate import (
     estimate_missing_usage,
 )
 from ai_api_unified.middleware.request_cost import (
+    BATCH_ID_METADATA_KEY,
     REQUEST_STATUS_OK,
     AIRequestCostLineItem,
     AIRequestCostReport,
@@ -97,6 +98,7 @@ from ai_api_unified.middleware.request_cost import (
     RequestCallCapture,
     RequestCostScope,
     capture_request_calls,
+    collect_request_cost_reports,
     cost_on_late_errors,
     current_request_cost_scope,
     note_call_tags,
@@ -115,6 +117,7 @@ from ai_api_unified.builtin_tools import (
     AISource,
     check_builtin_tool,
     normalize_builtin_tools,
+    uses_metadata,
 )
 from ai_api_unified.pricing.model_pricing import AIModelPricing
 from ai_api_unified.middleware.pii_redactor import (
@@ -496,6 +499,12 @@ class AIBatchResultItem(BaseModel):
     provider_cached_input_tokens: int | None = None
     provider_cache_write_5m_tokens: int | None = None
     provider_cache_write_1h_tokens: int | None = None
+    # The exact model the provider says answered, which can differ from the
+    # model of the client that fetched the batch. None when it named none.
+    provider_reported_model: str | None = None
+    # How many times each built-in tool ran on this request, by kind name. A
+    # batch submitted outside this library can offer them.
+    builtin_tool_uses: dict[str, int] = Field(default_factory=dict)
     provider_metadata: dict[str, Any] = {}
 
 
@@ -1601,6 +1610,22 @@ class AIBase(ABC):
         # Normal return with the stored report.
         return self._last_request_cost
 
+    @contextmanager
+    def _keeping_request_record(self) -> Iterator[None]:
+        """
+        Stores the record of a request another client opens inside the block
+        as this client's `last_request_cost`. A wrapper uses it around a call
+        it hands over whole. When no request closes in the block (it joined
+        the caller's own scope, or was refused first), the record this client
+        already holds stays.
+        """
+        with collect_request_cost_reports() as list_reports:
+            try:
+                yield
+            finally:
+                if list_reports:
+                    self._last_request_cost = list_reports[-1]
+
     def _with_request_cost_scope(
         self,
         operation: str,
@@ -2659,6 +2684,10 @@ class AiApiObservedVideosResultModel(Generic[VideosReturnType]):
     dict_metadata: Mapping[str, ObservabilityMetadataValue] = field(
         default_factory=dict
     )
+    # True when the provider does not charge for this call by itself, such
+    # as a submit whose cost it reports when the video is fetched; False on
+    # the fetch that reports it. None leaves it to the operation.
+    uncharged: bool | None = None
 
     def __post_init__(self) -> None:
         """
@@ -6053,6 +6082,12 @@ class AIBaseCompletions(AIBase):
 
     BATCH_DEFAULT_POLL_INTERVAL_SECONDS: ClassVar[float] = 30.0
     BATCH_DEFAULT_TIMEOUT_SECONDS: ClassVar[float] = 86_400.0
+    OPERATION_GET_BATCH_RESULTS: ClassVar[str] = "get_batch_results"
+    TAG_BATCH_ID: ClassVar[str] = "batch_id"
+    # The share of a model's list price the engine's provider charges for a
+    # batched request. None means list price; an engine with a batch
+    # discount sets it.
+    BATCH_PRICE_MULTIPLIER: ClassVar[Decimal | None] = None
 
     def _require_batch_capability(self) -> None:
         """Raise when the configured model does not support batch processing."""
@@ -6069,6 +6104,14 @@ class AIBaseCompletions(AIBase):
         if isinstance(batch, AIBatchJob):
             return batch.batch_id
         return batch
+
+    def _canonical_batch_id(self, batch_id: str) -> str:
+        """
+        The one id a batch is recorded under, whichever form the caller
+        passed. An engine that namespaces its batch ids overrides this.
+        """
+        # Normal return: this engine has one form.
+        return batch_id
 
     def submit_batch(self, requests: list[AIBatchRequestItem]) -> AIBatchJob:
         """
@@ -6142,8 +6185,105 @@ class AIBaseCompletions(AIBase):
             AiProviderCapabilityUnsupportedError: When the model has no batch support.
         """
         self._require_batch_capability()
-        # Normal return with the provider-reported batch results.
-        return self._get_batch_results_provider(self._resolve_batch_id(batch))
+        str_batch_id: str = self._resolve_batch_id(batch)
+        # The results carry each request's usage, so this is where a batch's
+        # cost is known. The fetch is one request record with one call: the
+        # batch id is its request id (unless set_request_id set one) and its
+        # `batch_id` tag, so a second fetch of the same batch can be told
+        # from a second batch.
+        str_record_id: str = self._canonical_batch_id(str_batch_id)
+        token: Any = push_observability_tags({self.TAG_BATCH_ID: str_record_id})
+        try:
+            # Normal return with the provider-reported batch results.
+            return self._with_request_cost_scope(
+                self.OPERATION_GET_BATCH_RESULTS,
+                lambda: self._execute_provider_call_with_observability(
+                    capability=self.CLIENT_TYPE_COMPLETIONS,
+                    operation=self.OPERATION_GET_BATCH_RESULTS,
+                    # On the line item too: inside a caller's own request
+                    # scope the record's tags are the caller's.
+                    dict_input_metadata={BATCH_ID_METADATA_KEY: str_record_id},
+                    callable_execute=lambda: self._get_batch_results_provider(
+                        str_batch_id
+                    ),
+                    callable_build_result_summary=self._build_batch_results_summary,
+                ),
+                default_request_id=str_record_id,
+            )
+        finally:
+            reset_observability_context(token)
+
+    def _build_batch_results_summary(
+        self, list_results: list[AIBatchResultItem], provider_elapsed_ms: float
+    ) -> AiApiCallResultSummaryModel:
+        """
+        The usage of one fetched batch: the sum of its requests' tokens, with
+        each request's own counts kept so each is priced at its own rate.
+
+        Args:
+            list_results: The batch's result items.
+            provider_elapsed_ms: How long the fetch took.
+
+        Returns:
+            The summary the fetch's cost event and line item are priced from.
+            A batch with no succeeded request is uncharged. A succeeded one
+            that reported no usage keeps its place with no counts, so it is
+            unpriced rather than free.
+        """
+        list_usages: list[AiApiProviderRequestUsage] = [
+            AiApiProviderRequestUsage(
+                provider_prompt_tokens=item.provider_prompt_tokens,
+                provider_completion_tokens=item.provider_completion_tokens,
+                provider_cached_input_tokens=item.provider_cached_input_tokens,
+                provider_cache_write_5m_tokens=item.provider_cache_write_5m_tokens,
+                provider_cache_write_1h_tokens=item.provider_cache_write_1h_tokens,
+                provider_reported_model=item.provider_reported_model,
+            )
+            for item in list_results
+            # A request that errored, expired, or was canceled is not billed.
+            if item.status is AIBatchItemStatus.SUCCEEDED
+        ]
+        if not list_usages:
+            # Early return: the provider billed none of the batch's requests.
+            return AiApiCallResultSummaryModel(
+                provider_elapsed_ms=provider_elapsed_ms, uncharged=True
+            )
+
+        def _total(str_field: str) -> int | None:
+            list_values: list[int] = [
+                value
+                for usage in list_usages
+                if (value := getattr(usage, str_field)) is not None
+            ]
+            # Normal return with the sum, or None when no request reported it.
+            return sum(list_values) if list_values else None
+
+        set_models: set[str | None] = {
+            usage.provider_reported_model for usage in list_usages
+        }
+        dict_tool_uses: dict[str, int] = {}
+        # Loop over the succeeded requests, adding up their built-in tool uses.
+        for item in list_results:
+            if item.status is AIBatchItemStatus.SUCCEEDED:
+                for str_kind, int_count in item.builtin_tool_uses.items():
+                    dict_tool_uses[str_kind] = (
+                        dict_tool_uses.get(str_kind, 0) + int_count
+                    )
+        # Normal return with the batch's usage at the engine's batch rate,
+        # which covers tokens only: a tool use keeps its regular fee.
+        return AiApiCallResultSummaryModel(
+            dict_metadata=uses_metadata(dict_tool_uses),
+            provider_elapsed_ms=provider_elapsed_ms,
+            # Named only when every request ran on the same model.
+            provider_reported_model=set_models.pop() if len(set_models) == 1 else None,
+            provider_prompt_tokens=_total("provider_prompt_tokens"),
+            provider_completion_tokens=_total("provider_completion_tokens"),
+            provider_cached_input_tokens=_total("provider_cached_input_tokens"),
+            provider_cache_write_5m_tokens=_total("provider_cache_write_5m_tokens"),
+            provider_cache_write_1h_tokens=_total("provider_cache_write_1h_tokens"),
+            provider_request_usages=tuple(list_usages),
+            price_multiplier=self.BATCH_PRICE_MULTIPLIER,
+        )
 
     def cancel_batch(self, batch: str | AIBatchJob) -> AIBatchJob:
         """
@@ -9041,6 +9181,7 @@ class AIBaseVideos(AIBase):
                 "total_output_bytes": observed_result.total_output_bytes,
                 **observed_result.dict_metadata,
             },
+            uncharged=observed_result.uncharged,
         )
 
     def _resolve_video_output_dir(

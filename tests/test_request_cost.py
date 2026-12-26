@@ -14,6 +14,7 @@ import logging
 import threading
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 from unittest.mock import Mock, patch
@@ -44,6 +45,7 @@ from ai_api_unified.middleware.observability import (
 from ai_api_unified.middleware.observability_runtime import (
     AiApiCallContextModel,
     AiApiCallResultSummaryModel,
+    AiApiProviderRequestUsage,
     execute_observed_call,
     get_observability_context,
     set_observability_context,
@@ -298,6 +300,54 @@ class TestLineItems:
         assert str(item.usd_cost) == cost_capture.records[-1].args[1]["usd_cost"]
         assert item.usd_cost == OPUS_COST
 
+    def test_a_batch_on_two_models_costs_the_same_on_the_event_and_the_record(
+        self, cost_capture: _CaptureHandler
+    ) -> None:
+        mw = LoggerBackedObservabilityMiddleware(
+            ObservabilitySettingsModel(emit_cost=True)
+        )
+        ctx = replace(
+            _context(model="claude-opus-5"), provider_vendor="anthropic", dict_tags={}
+        )
+        summary = AiApiCallResultSummaryModel(
+            provider_elapsed_ms=1.0,
+            provider_request_usages=(
+                AiApiProviderRequestUsage(
+                    provider_prompt_tokens=1000,
+                    provider_completion_tokens=100,
+                    provider_reported_model="claude-sonnet-5",
+                ),
+                AiApiProviderRequestUsage(
+                    provider_prompt_tokens=1000, provider_completion_tokens=100
+                ),
+                AiApiProviderRequestUsage(
+                    provider_prompt_tokens=1000,
+                    provider_completion_tokens=100,
+                    provider_reported_model="no-such-model",
+                ),
+            ),
+            price_multiplier=Decimal("0.5"),
+        )
+        mw.after_call(ctx, summary)
+        item = build_line_item(
+            call_context=ctx, call_result_summary=summary, float_elapsed_ms=1.0
+        )
+        dict_event = cost_capture.records[-1].args[1]
+        assert str(item.usd_cost) == dict_event["usd_cost"]
+        assert item.unpriced_requests == dict_event["unpriced_requests"] == 1
+
+    def test_counting_tokens_writes_no_cost_event(
+        self, cost_capture: _CaptureHandler
+    ) -> None:
+        mw = LoggerBackedObservabilityMiddleware(
+            ObservabilitySettingsModel(emit_cost=True)
+        )
+        mw.after_call(
+            replace(_context(model="claude-opus-5"), operation="count_tokens"),
+            _summary(None, 1.0),
+        )
+        assert cost_capture.records == []
+
     def test_role_tier_and_method_come_from_tags(self) -> None:
         item = build_line_item(
             call_context=_context(
@@ -547,6 +597,195 @@ class TestPlainEngineAndCallerScope:
                 raise RuntimeError("boom")
         assert scope.report.status == "error"
         assert current_request_cost_scope() is None
+
+
+# ── An answer with no usage and no price ────────────────────────────────────
+
+
+def _context_for(operation: str, model: str = "gpt-image-2"):
+    """A call context for an operation the library has no token price for."""
+    context = _context(model=model)
+    return context.__class__(**{**context.__dict__, "operation": operation})
+
+
+def _no_usage_summary(result: Any, ms: float) -> AiApiCallResultSummaryModel:
+    return AiApiCallResultSummaryModel(provider_elapsed_ms=ms)
+
+
+class TestAnswerWithNoUsage:
+    def test_an_answered_call_with_no_usage_is_unpriced_not_free(self) -> None:
+        with request_cost_scope("unit") as scope:
+            execute_observed_call(
+                observability_middleware=NoOpObservabilityMiddleware(),
+                callable_build_call_context=lambda: _context_for("generate_images"),
+                callable_execute=lambda: "image",
+                callable_build_result_summary=_no_usage_summary,
+            )
+        report: AIRequestCostReport = scope.report
+        (item,) = report.calls
+        assert item.outcome == "ok" and item.usd_cost is None
+        assert item.billed and item.unpriced
+        assert report.billed_calls == 1 and report.unpriced_calls == 1
+        assert report.total_usd == 0
+
+    def test_a_token_model_that_reported_no_usage_is_unpriced(self) -> None:
+        item = build_line_item(
+            call_context=_context(),
+            call_result_summary=_no_usage_summary(None, 1.0),
+            float_elapsed_ms=1.0,
+        )
+        assert item.usd_cost is None and item.billed and item.unpriced
+
+    def test_a_failed_call_with_no_usage_is_still_not_billed(self) -> None:
+        item = build_line_item(
+            call_context=_context_for("generate_images"),
+            call_result_summary=None,
+            float_elapsed_ms=1.0,
+            exception=_err(R.UNAVAILABLE, 503),
+        )
+        assert item.outcome == "error" and not item.billed and not item.unpriced
+
+    @pytest.mark.parametrize("operation", ["count_tokens", "download_video_result"])
+    def test_an_operation_no_provider_charges_for_stays_free(
+        self, operation: str
+    ) -> None:
+        item = build_line_item(
+            call_context=_context_for(operation),
+            call_result_summary=_no_usage_summary(None, 1.0),
+            float_elapsed_ms=1.0,
+        )
+        assert item.outcome == "ok" and not item.billed and not item.unpriced
+
+    def test_a_call_its_engine_marks_uncharged_is_not_billed(self) -> None:
+        summary = replace(_no_usage_summary(None, 1.0), uncharged=True)
+        item = build_line_item(
+            call_context=_context_for("submit_video_generation"),
+            call_result_summary=summary,
+            float_elapsed_ms=1.0,
+        )
+        assert item.uncharged and not item.billed and not item.unpriced
+
+    def test_an_uncharged_call_that_reports_usage_is_billed(self) -> None:
+        item = build_line_item(
+            call_context=_context_for("download_video_result", model="gpt-5.4"),
+            call_result_summary=_summary(None, 1.0),
+            float_elapsed_ms=1.0,
+        )
+        assert item.uncharged and item.billed and item.usd_cost == GPT_COST
+
+
+class TestPriceMultiplier:
+    def test_the_multiplier_scales_the_whole_token_cost(self) -> None:
+        summary_list = _summary(None, 1.0)
+        summary_half = replace(summary_list, price_multiplier=Decimal("0.5"))
+        item_list = build_line_item(
+            call_context=_context(),
+            call_result_summary=summary_list,
+            float_elapsed_ms=1.0,
+        )
+        item_half = build_line_item(
+            call_context=_context(),
+            call_result_summary=summary_half,
+            float_elapsed_ms=1.0,
+        )
+        assert item_list.usd_cost == GPT_COST
+        assert item_half.usd_cost == GPT_COST / 2
+
+    def test_it_is_applied_once_over_several_requests(self) -> None:
+        usage = AiApiProviderRequestUsage(
+            provider_prompt_tokens=1000, provider_completion_tokens=500
+        )
+        summary = replace(
+            _summary(None, 1.0),
+            provider_prompt_tokens=2000,
+            provider_completion_tokens=1000,
+            provider_request_usages=(usage, usage),
+            price_multiplier=Decimal("0.5"),
+        )
+        item = build_line_item(
+            call_context=_context(), call_result_summary=summary, float_elapsed_ms=1.0
+        )
+        assert item.usd_cost == GPT_COST
+
+    def test_each_request_bills_its_own_cache_writes(self) -> None:
+        context = _context(model="claude-opus-5")
+        context = context.__class__(
+            **{**context.__dict__, "provider_vendor": "anthropic"}
+        )
+        summary = AiApiCallResultSummaryModel(
+            provider_elapsed_ms=1.0,
+            provider_prompt_tokens=0,
+            provider_completion_tokens=0,
+            provider_cache_write_1h_tokens=3_000_000,
+            provider_request_usages=(
+                AiApiProviderRequestUsage(
+                    provider_prompt_tokens=0,
+                    provider_completion_tokens=0,
+                    provider_cache_write_1h_tokens=1_000_000,
+                ),
+                AiApiProviderRequestUsage(
+                    provider_prompt_tokens=0,
+                    provider_completion_tokens=0,
+                    provider_cache_write_1h_tokens=2_000_000,
+                ),
+            ),
+        )
+        item = build_line_item(
+            call_context=context, call_result_summary=summary, float_elapsed_ms=1.0
+        )
+        # claude-opus-5 writes a 1-hour cache at 10.00 per million tokens.
+        assert item.usd_cost == Decimal("30.00")
+
+
+class TestWrappersKeepTheBatchRecord:
+    def _primed(self, client: Any, method: str) -> None:
+        """Makes `client.<method>` open a request, as a real batch fetch does."""
+
+        def _fetch(*args: Any, **kwargs: Any) -> list[Any]:
+            with request_cost_scope("get_batch_results"):
+                pass
+            return []
+
+        setattr(client, method, _fetch)
+
+    def _wrappers(self) -> list[tuple[Any, Any]]:
+        """(wrapper, the client it hands a batch to), for each wrapper."""
+        chain = _chain(_PricedEngine("p"))
+        router, _ = TestRouter()._example_router()
+        return [(chain, chain.primary), (router, router._default_client)]
+
+    @pytest.mark.parametrize("method", ["get_batch_results", "run_batch"])
+    def test_a_wrapper_keeps_the_record_of_the_fetch(self, method: str) -> None:
+        for wrapper, client in self._wrappers():
+            self._primed(client, method)
+            with collect_request_cost_reports() as list_reports:
+                getattr(wrapper, method)("claude:msgbatch_1")
+            assert wrapper.last_request_cost is list_reports[0]
+
+    @pytest.mark.parametrize("method", ["get_batch_results", "run_batch"])
+    def test_a_fetch_inside_a_callers_scope_leaves_the_record_alone(
+        self, method: str
+    ) -> None:
+        for wrapper, client in self._wrappers():
+            self._primed(client, method)
+            wrapper.send_prompt("x")
+            report_before = wrapper.last_request_cost
+            assert report_before is not None
+            with request_cost_scope("step"):
+                getattr(wrapper, method)("claude:msgbatch_1")
+            assert wrapper.last_request_cost is report_before
+
+    def test_a_batch_that_opened_no_request_leaves_the_record_alone(self) -> None:
+        def _refuse(*args: Any, **kwargs: Any) -> list[Any]:
+            raise ValueError("Batch requires at least one request item.")
+
+        for wrapper, client in self._wrappers():
+            wrapper.send_prompt("x")
+            report_before = wrapper.last_request_cost
+            client.run_batch = _refuse
+            with pytest.raises(ValueError):
+                wrapper.run_batch([])
+            assert wrapper.last_request_cost is report_before
 
 
 # ── The caller's request id ─────────────────────────────────────────────────
@@ -899,6 +1138,9 @@ REVIEWED_LINE_ITEM_FIELDS: frozenset[str] = frozenset(
         "route_tier",
         "served",
         "turn_id",
+        "batch_id",
+        "uncharged",
+        "unpriced_requests",
         "usd_cost",
     }
 )

@@ -4,6 +4,38 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.28.0
+
+### Added
+
+- `get_batch_results()` and `run_batch()` write one request record with the
+  cost of the whole batch, at Anthropic's batch rate of half the list price.
+  Before, a batch wrote no record. The batch id is on the call as `batch_id`,
+  on the record as a tag, and is the `request_id` unless `set_request_id()` set
+  one. Each fetch adds a call with the full cost, so count one per `batch_id`.
+- The library prices each batched request as the model that answered it.
+  `AIBatchResultItem.provider_reported_model` names that model.
+- `AIBatchResultItem.builtin_tool_uses` counts the built-in tools a request
+  ran. Web searches add their regular fee, which has no batch discount.
+- `unpriced_requests` on a call counts the batched requests its cost leaves
+  out. It is on the per-call cost event too when it is above 0.
+- A fallback chain and a router keep that record as their
+  `last_request_cost`.
+
+### Fixed
+
+- A call the provider answered without reporting usage counted as free:
+  `total_usd` 0 and `unpriced_calls` 0. It now counts in `billed_calls` and
+  `unpriced_calls`. This covers images, speech, video, and any model that
+  reports no usage. Their `total_usd` stays 0, so check `unpriced_calls` before
+  you read 0 as free.
+- `count_tokens()` recorded the counted tokens as a billed cost. Anthropic and
+  AWS do not charge for it, so it now has no cost and writes no cost event.
+
+Dashboards will show higher `billed_calls` and `unpriced_calls` for calls with
+no usage, and less cost where a service counts tokens.
+This release renames and removes nothing.
+
 ## 4.27.0
 
 ### Added

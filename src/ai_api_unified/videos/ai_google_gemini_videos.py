@@ -170,12 +170,14 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
     def list_model_names(self) -> list[str]:
         return list(self.SUPPORTED_VIDEO_MODELS)
 
-    def _take_usage(self, operation: types.GenerateVideosOperation) -> OmniUsage:
+    def _take_usage(self, operation: types.GenerateVideosOperation) -> OmniUsage | None:
         """
         The tokens a finished video is billed for, the first time it is saved.
 
         Saving it again costs nothing, so this client reports each job's
-        tokens once. Empty for Veo, which Google bills by the second.
+        tokens once. None when this save is free: a repeat, or a Veo video,
+        which Google bills by the second. An OmniUsage with no counts is a
+        first save whose tokens Google did not report: billed, cost unknown.
         """
         usage: Any = (getattr(operation, "metadata", None) or {}).get(
             STR_USAGE_METADATA_KEY
@@ -186,7 +188,7 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
             self._set_usage_reported = set_reported
         if not isinstance(usage, OmniUsage) or operation.name in set_reported:
             # Early return: no token billing, or already reported.
-            return OmniUsage()
+            return None
         set_reported.add(str(operation.name))
         # Normal return with the tokens to bill.
         return usage
@@ -589,6 +591,10 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
                 generated_video_count=google_properties.num_videos,
                 total_output_bytes=0,
                 dict_metadata={"job_status": job.status.value},
+                # Omni bills by tokens and reports them with the finished
+                # video, so its cost is on that later call. Veo bills by the
+                # second, which the library has no price for.
+                uncharged=bool_omni,
             )
 
         observed_result: AiApiObservedVideosResultModel[AIVideoGenerationJob] = (
@@ -758,7 +764,8 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
                     "provider_job_id": current_job.provider_job_id,
                 },
             )
-            usage: OmniUsage = self._take_usage(operation)
+            usage_billed: OmniUsage | None = self._take_usage(operation)
+            usage: OmniUsage = usage_billed or OmniUsage()
             return AiApiObservedVideosResultModel(
                 return_value=result,
                 generated_video_count=len(artifacts),
@@ -768,6 +775,7 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
                 provider_reasoning_tokens=usage.int_thinking_tokens,
                 provider_total_tokens=usage.int_total_tokens,
                 dict_metadata={"download_outputs": download_outputs},
+                uncharged=usage_billed is None,
             )
 
         observed_result: AiApiObservedVideosResultModel[AIVideoGenerationResult] = (

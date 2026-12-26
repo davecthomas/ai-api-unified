@@ -172,12 +172,22 @@ class AiApiProviderRequestUsage:
         provider_cached_input_tokens: Prompt tokens read from a cache.
         provider_cache_write_30m_tokens: Prompt tokens OpenAI wrote to a
             30-minute cache.
+        provider_cache_write_5m_tokens: Tokens Anthropic wrote to a 5-minute
+            cache, counted apart from the prompt tokens.
+        provider_cache_write_1h_tokens: Tokens Anthropic wrote to a 1-hour
+            cache, counted apart from the prompt tokens.
+        provider_reported_model: The model the provider says answered this
+            request, when it can differ from the call's (a batch another
+            client submitted). The request is priced as that model.
     """
 
     provider_prompt_tokens: int | None = None
     provider_completion_tokens: int | None = None
     provider_cached_input_tokens: int | None = None
     provider_cache_write_30m_tokens: int | None = None
+    provider_cache_write_5m_tokens: int | None = None
+    provider_cache_write_1h_tokens: int | None = None
+    provider_reported_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -262,6 +272,15 @@ class AiApiCallResultSummaryModel:
     provider_request_usages: tuple[AiApiProviderRequestUsage, ...] = ()
     provider_reported_model: str | None = None
     provider_response_id: str | None = None
+    # The share of the model's list price the provider charges for this
+    # call: 0.5 for an Anthropic message batch. None means list price.
+    price_multiplier: Decimal | None = None
+    # True when the provider does not charge for this call by itself: a
+    # submit whose cost the provider reports with a later call. An answer
+    # with no usage is otherwise counted as charged for at an unknown cost.
+    # None leaves it to the operation (a video download is uncharged); an
+    # engine sets False on a download that is where the charge is reported.
+    uncharged: bool | None = None
 
     def __post_init__(self) -> None:
         """

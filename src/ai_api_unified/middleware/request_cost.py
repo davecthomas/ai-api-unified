@@ -23,6 +23,7 @@ other calls on the same client.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 import uuid
@@ -32,7 +33,7 @@ from contextvars import ContextVar, Token
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -73,6 +74,21 @@ LINE_ITEM_OUTCOME_OK: str = "ok"
 LINE_ITEM_OUTCOME_ERROR: str = "error"
 REQUEST_STATUS_OK: str = "ok"
 REQUEST_STATUS_ERROR: str = "error"
+# Operations that are free whatever they report. A token count reports the
+# tokens it measured, which nobody bills: Anthropic ("Token counting is free
+# to use") and AWS ("Using the CountTokens API doesn't incur charges").
+FROZENSET_FREE_OPERATIONS: frozenset[str] = frozenset({"count_tokens"})
+# Operations no provider charges for by themselves, unless the answer reports
+# usage or the engine's summary says otherwise: downloading a finished video.
+# An answer to any other operation was charged for, whether or not the
+# provider reported usage with it.
+FROZENSET_UNCHARGED_OPERATIONS: frozenset[str] = FROZENSET_FREE_OPERATIONS | {
+    "download_video_result"
+}
+# Call metadata naming the batch a results fetch read, for its line item.
+BATCH_ID_METADATA_KEY: str = "batch_id"
+# The date a provider adds to a model's name for a snapshot of it.
+PATTERN_SNAPSHOT_DATE: re.Pattern[str] = re.compile(r"-20\d{6}$")
 # Call metadata naming the cataloged provider and model a call is priced as,
 # for an engine whose model name is not cataloged (an Azure deployment).
 PRICING_PROVIDER_METADATA_KEY: str = "pricing_provider"
@@ -207,27 +223,51 @@ class AIRequestCostLineItem(BaseModel):
     builtin_tool_unpriced: tuple[str, ...] = ()
     provider_reported_model: str | None = None
     provider_response_id: str | None = None
+    # True when the provider does not charge for this call by itself: a
+    # token count, a download, or a submit whose cost the provider reports
+    # with a later call. An answer with no usage is then not billed.
+    uncharged: bool = False
+    # The batch a results fetch read, so two fetches of one batch can be told
+    # from two batches even inside a larger request. None on other calls.
+    batch_id: str | None = None
+    # On a call made of several requests (a batch), how many of them the
+    # provider billed that usd_cost leaves out: no usage reported, or a model
+    # with no price on record.
+    unpriced_requests: int = 0
 
     @property
     def unpriced(self) -> bool:
         """
         True when the call was billed and usd_cost leaves some of it out:
-        the model has no pricing, or a built-in tool it ran has no price on
-        record.
+        the model has no token pricing, the provider reported no usage (for
+        the call or for one of its requests), or a built-in tool it ran has
+        no price on record.
         """
         # Normal return: a billed call with a part that could not be priced.
         return self.billed and (
-            self.usd_cost is None or bool(self.builtin_tool_unpriced)
+            self.usd_cost is None
+            or bool(self.builtin_tool_unpriced)
+            or self.unpriced_requests > 0
         )
 
     @property
     def billed(self) -> bool:
         """
-        True when the provider reported usage, priced or not, or a remote
-        service reported a cost. A failed call whose exception carried usage
-        (a billed answer the library could not use) is billed too; a 529 or
-        a connection error is not.
+        True when the provider answered or reported usage, priced or not,
+        or a remote service reported a cost. An answer with no usage (an
+        image, speech, a video job, a model that reports none) was still
+        charged for, so it is billed and, with no cost, unpriced. A failed
+        call whose exception carried usage (a billed answer the library
+        could not use) is billed too; a 529 or a connection error is not.
+        An answer the provider does not charge for by itself (`uncharged`)
+        is billed only when it reported usage. A token count is never billed.
         """
+        if self.operation in FROZENSET_FREE_OPERATIONS:
+            # Early return: the tokens it reports are a measurement.
+            return False
+        if self.outcome == LINE_ITEM_OUTCOME_OK and not self.uncharged:
+            # Early return: the provider answered, so someone charged.
+            return True
         # Normal return: any usage or reported cost means someone charged.
         return self.usd_cost is not None or any(
             value is not None
@@ -283,6 +323,12 @@ class AIRequestCostLineItem(BaseModel):
             dict_fields["builtin_tool_unpriced"] = list(self.builtin_tool_unpriced)
         if self.turn_id is not None:
             dict_fields["turn_id"] = self.turn_id
+        if self.batch_id is not None:
+            # Only on a batch results fetch.
+            dict_fields["batch_id"] = self.batch_id
+        if self.unpriced_requests:
+            # Only where usd_cost leaves some of the call's requests out.
+            dict_fields["unpriced_requests"] = self.unpriced_requests
         # Normal return with the fields a log consumer needs.
         return dict_fields
 
@@ -308,11 +354,15 @@ class AIRequestCostReport(BaseModel):
         total_usd: Sum of every priced line item, classifier included.
         classifier_usd: Sum of priced classifier calls.
         wasted_usd: Priced attempts that answered but were not served.
-        billed_calls: Calls that answered with usage, priced or not.
+        billed_calls: Calls the provider charged for, priced or not: every
+            answer (but one to an operation no provider charges for), and a
+            failed call that reported usage.
         failed_calls: Calls that raised.
-        unpriced_calls: Billed calls on a model with no registry pricing,
-            or that ran a built-in tool with no price on record, so
-            `total_usd` understates the request by their cost.
+        unpriced_calls: Billed calls with no cost on record: the model has
+            no token pricing (images, speech, video), the provider reported
+            no usage, or the call ran a built-in tool with no price. When
+            this is above zero, `total_usd` understates the request by
+            their cost, and a `total_usd` of 0 does not mean free.
         estimated_calls: Billed calls whose tokens the library estimated, so
             `total_usd` is approximate by their cost.
         calls: Every line item, in call order.
@@ -487,6 +537,9 @@ def compute_call_cost(
     added. OpenAI's 30-minute and 12-hour writes are part of the prompt count,
     so they leave the remainder and bill at their own rates.
 
+    A summary's `price_multiplier` (0.5 for an Anthropic message batch)
+    scales the whole result once.
+
     Args:
         pricing: Registry pricing for the call's model, with token rates.
         call_result_summary: Provider-result usage for the call.
@@ -494,10 +547,24 @@ def compute_call_cost(
     Returns:
         USD cost, or None when the provider reported no usage at all.
     """
+    usd_list: Decimal | None = _list_price_call_cost(pricing, call_result_summary)
+    multiplier: Decimal | None = call_result_summary.price_multiplier
+    if usd_list is None or multiplier is None:
+        # Early return at list price, or with no usage to cost.
+        return usd_list
+    # Normal return with the provider's discount (or surcharge) applied.
+    return usd_list * multiplier
+
+
+def _list_price_call_cost(
+    pricing: AIModelPricing,
+    call_result_summary: AiApiCallResultSummaryModel,
+) -> Decimal | None:
+    """The call's cost at the model's list rates; see compute_call_cost."""
     if call_result_summary.provider_request_usages:
         # Early return with the sum of the requests, each at its own rate.
         list_costs: list[Decimal | None] = [
-            compute_call_cost(
+            _list_price_call_cost(
                 pricing,
                 replace(
                     call_result_summary,
@@ -506,6 +573,14 @@ def compute_call_cost(
                     provider_cached_input_tokens=usage.provider_cached_input_tokens,
                     provider_cache_write_30m_tokens=(
                         usage.provider_cache_write_30m_tokens
+                    ),
+                    # Anthropic's writes are per request too: the call's
+                    # own totals must not be priced again in each request.
+                    provider_cache_write_5m_tokens=(
+                        usage.provider_cache_write_5m_tokens
+                    ),
+                    provider_cache_write_1h_tokens=(
+                        usage.provider_cache_write_1h_tokens
                     ),
                     provider_request_usages=(),
                 ),
@@ -548,6 +623,134 @@ def compute_call_cost(
         cache_write_30m_tokens=int_write_30m,
         cache_write_12h_tokens=int_write_12h,
         reasoning_tokens=call_result_summary.provider_reasoning_tokens or 0,
+    )
+
+
+class CallPrice(NamedTuple):
+    """
+    What one call cost at registry prices, and which prices were used.
+
+    Attributes:
+        usd_cost: The cost, or None when no part of the call could be priced.
+        list_pricing: The distinct registry entries the cost came from: one,
+            unless the call's requests ran on several models.
+        unpriced_requests: How many of the call's requests usd_cost leaves
+            out. 0 on a call that is one request.
+    """
+
+    usd_cost: Decimal | None
+    list_pricing: list[AIModelPricing]
+    unpriced_requests: int = 0
+
+    def shared(self, str_field: str) -> Any:
+        """The field's value when every price used agrees on it, else None."""
+        list_values: list[Any] = [
+            getattr(pricing, str_field) for pricing in self.list_pricing
+        ]
+        # Normal return with the one value, or None when there are several.
+        return (
+            list_values[0]
+            if list_values and all(value == list_values[0] for value in list_values)
+            else None
+        )
+
+
+def _pricing_for_reported_model(
+    call_context: AiApiCallContextModel, str_model: str
+) -> AIModelPricing | None:
+    """
+    Pricing for the model a provider says answered. A dated snapshot
+    (`claude-haiku-4-5-20251001`) is priced as the model it is a snapshot of.
+    None when neither name is on record: the request is then unpriced, not
+    priced as the model the client happens to be set to.
+    """
+    # Loop over the exact name, then the name without its snapshot date.
+    for str_name in dict.fromkeys(
+        (str_model, PATTERN_SNAPSHOT_DATE.sub("", str_model))
+    ):
+        pricing: AIModelPricing | None = resolve_call_pricing(
+            replace(
+                call_context,
+                model_name=str_name,
+                # The call's own pricing name is for the client's model.
+                dict_metadata={
+                    str_key: value
+                    for str_key, value in call_context.dict_metadata.items()
+                    if str_key != PRICING_MODEL_METADATA_KEY
+                },
+            )
+        )
+        if pricing is not None:
+            # Early return with the priced entry.
+            return pricing
+    # Normal return: the model has no price on record.
+    return None
+
+
+def price_call(
+    call_context: AiApiCallContextModel,
+    call_result_summary: AiApiCallResultSummaryModel,
+) -> CallPrice:
+    """
+    Prices one call at registry rates. The per-call cost event and the
+    request line item both use it, so the two never disagree.
+
+    A call made of several requests is the sum of them, each at the rates of
+    the model the provider says answered it, or of the call's model when the
+    provider named none.
+
+    Args:
+        call_context: Provider-boundary call metadata.
+        call_result_summary: Provider-result usage for the call.
+
+    Returns:
+        The cost, the prices it came from, and how many requests it omits.
+    """
+    if call_context.operation in FROZENSET_FREE_OPERATIONS:
+        # Early return: the tokens reported are a measurement, not usage.
+        return CallPrice(None, [])
+    pricing_call: AIModelPricing | None = resolve_call_pricing(call_context)
+    if not call_result_summary.provider_request_usages:
+        # Early return with the price of a call that is one request.
+        return CallPrice(
+            (
+                compute_call_cost(pricing_call, call_result_summary)
+                if pricing_call is not None
+                else None
+            ),
+            [pricing_call] if pricing_call is not None else [],
+        )
+    list_costs: list[Decimal] = []
+    list_pricing: list[AIModelPricing] = []
+    int_unpriced: int = 0
+    # Looked up once per model: a batch can hold 100,000 requests.
+    dict_pricing: dict[str | None, AIModelPricing | None] = {None: pricing_call}
+    # Loop over the requests so each is priced alone, as its own model.
+    for usage in call_result_summary.provider_request_usages:
+        str_model: str | None = usage.provider_reported_model
+        if str_model is not None and str_model not in dict_pricing:
+            dict_pricing[str_model] = _pricing_for_reported_model(
+                call_context, str_model
+            )
+        pricing: AIModelPricing | None = dict_pricing[str_model]
+        usd_request: Decimal | None = (
+            compute_call_cost(
+                pricing, replace(call_result_summary, provider_request_usages=(usage,))
+            )
+            if pricing is not None
+            else None
+        )
+        if pricing is None or usd_request is None:
+            int_unpriced += 1
+            continue
+        list_costs.append(usd_request)
+        if pricing not in list_pricing:
+            list_pricing.append(pricing)
+    # Normal return with the priced requests' sum.
+    return CallPrice(
+        sum(list_costs, Decimal("0")) if list_costs else None,
+        list_pricing,
+        int_unpriced,
     )
 
 
@@ -633,22 +836,23 @@ def build_line_item(
             fallback_reason=str_fallback_reason,
             elapsed_ms=float_elapsed_ms,
             turn_id=RESUMED_TURN_ID.get(),
+            batch_id=call_context.dict_metadata.get(BATCH_ID_METADATA_KEY),
         )
-    pricing: AIModelPricing | None = None
     usd_cost: Decimal | None
     str_pricing_source: str | None = None
     pricing_effective_date: date | None = None
+    int_unpriced_requests: int = 0
     reported: tuple[Decimal, str | None] | None = reported_call_cost(
         call_result_summary
     )
     if reported is not None:
         usd_cost, str_pricing_source = reported
     else:
-        pricing = resolve_call_pricing(call_context)
-        usd_cost = compute_call_cost(pricing, call_result_summary) if pricing else None
-        if pricing is not None:
-            str_pricing_source = pricing.source
-            pricing_effective_date = pricing.effective_date
+        price: CallPrice = price_call(call_context, call_result_summary)
+        usd_cost = price.usd_cost
+        str_pricing_source = price.shared("source")
+        pricing_effective_date = price.shared("effective_date")
+        int_unpriced_requests = price.unpriced_requests
     dict_builtin_uses, usd_builtin, tuple_builtin_unpriced = builtin_tool_pricing(
         call_context, call_result_summary
     )
@@ -689,6 +893,13 @@ def build_line_item(
         builtin_tool_unpriced=tuple_builtin_unpriced,
         provider_reported_model=call_result_summary.provider_reported_model,
         provider_response_id=call_result_summary.provider_response_id,
+        uncharged=(
+            call_result_summary.uncharged
+            if call_result_summary.uncharged is not None
+            else call_context.operation in FROZENSET_UNCHARGED_OPERATIONS
+        ),
+        batch_id=call_context.dict_metadata.get(BATCH_ID_METADATA_KEY),
+        unpriced_requests=int_unpriced_requests,
     )
 
 
