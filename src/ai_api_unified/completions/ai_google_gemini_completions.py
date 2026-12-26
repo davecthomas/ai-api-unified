@@ -48,6 +48,7 @@ from ai_api_unified.ai_completions_exceptions import (
 from ai_api_unified.ai_google_base import (
     AIGoogleBase,
     classify_gemini_fallback_reason,
+    gemini_audio_input_tokens,
 )
 
 from ..conversation_media import (
@@ -1063,16 +1064,19 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
         return genai.types.GenerateContentConfig(**config_kwargs)
 
     @staticmethod
-    def _gemini_reported_kwargs(response: Any) -> dict[str, str | None]:
+    def _gemini_reported_kwargs(response: Any) -> dict[str, Any]:
         """
-        The model version and response id Gemini wrote in one response, as
-        keyword arguments for an observed result. None is allowed (a stream
-        that sent no chunk).
+        The model version, response id, and audio share of the prompt Gemini
+        wrote in one response, as keyword arguments for an observed result.
+        None is allowed (a stream that sent no chunk).
         """
         # Normal return with whatever Gemini reported.
-        return provider_reported_kwargs(
-            response, str_model_field="model_version", str_id_field="response_id"
-        )
+        return {
+            **provider_reported_kwargs(
+                response, str_model_field="model_version", str_id_field="response_id"
+            ),
+            "provider_audio_input_tokens": gemini_audio_input_tokens(response),
+        }
 
     @staticmethod
     def _extract_gemini_finish_reason(response: GenerateContentResponse) -> str | None:

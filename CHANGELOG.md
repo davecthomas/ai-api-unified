@@ -4,6 +4,34 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.29.0
+
+### Added
+
+- Voice clients write a request cost record for each call and keep it as
+  `last_request_cost`: `text_to_voice()`, `stream_audio()`,
+  `text_to_voice_with_emotion_prompt()`, and `speech_to_text()`. Before, a
+  speech call was recorded only inside a caller's `request_cost_scope()`, and
+  `speech_to_text()` was not recorded at all.
+- `speech_to_text_with_fallback()` and its async twin write one record with a
+  call for every engine they reached, failed ones included. Gemini calls carry
+  a dollar cost. A model with no price on record counts in `unpriced_calls`.
+- Transcriptions emit call events with the capability `speech_to_text`. The
+  events and records hold the sizes of the audio and the transcript, never
+  their content.
+- `AITokenRates.audio_input_per_1m` is the rate for audio input where a model
+  has one: $0.50 on `gemini-3.1-flash-lite` and $0.30 on
+  `gemini-2.5-flash-lite`.
+
+### Fixed
+
+- Gemini completions priced audio attachments at the text rate on those two
+  models, which understated their cost.
+- `AISpeechToTextResult.output_tokens` left out Gemini's thinking tokens, which
+  Google bills as output.
+
+This release renames and removes nothing.
+
 ## 4.28.0
 
 ### Added

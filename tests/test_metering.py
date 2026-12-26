@@ -115,6 +115,47 @@ class TestGeminiThinkingTokens:
         )
 
 
+class TestGeminiAudioTokens:
+    @pytest.mark.parametrize("bool_stream", [False, True])
+    def test_audio_with_its_own_price_is_billed_at_it(self, bool_stream: bool) -> None:
+        with patch.object(
+            GoogleGeminiCompletions,
+            "_initialize_client",
+            lambda self: setattr(self, "client", Mock()),
+        ):
+            engine = GoogleGeminiCompletions(model="gemini-2.5-flash-lite")
+        response = Mock(
+            candidates=[
+                Mock(
+                    content=Mock(parts=[genai.types.Part(text="hi")]),
+                    finish_reason="FinishReason.STOP",
+                )
+            ],
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=1_100,
+                candidates_token_count=10,
+                thoughts_token_count=None,
+                total_token_count=1_110,
+                cached_content_token_count=None,
+                prompt_tokens_details=[
+                    SimpleNamespace(modality="MediaModality.TEXT", token_count=100),
+                    SimpleNamespace(modality="MediaModality.AUDIO", token_count=1_000),
+                ],
+            ),
+            text="hi",
+        )
+        engine.client.models.generate_content.return_value = response
+        engine.client.models.generate_content_stream.return_value = iter([response])
+        if bool_stream:
+            list(engine.send_prompt_streaming("What is said here?"))
+        else:
+            engine.send_prompt("What is said here?")
+        # $0.10 per 1M text tokens, $0.30 audio, $0.40 output.
+        assert engine.last_request_cost.total_usd == (
+            100 * Decimal("0.10") + 1_000 * Decimal("0.30") + 10 * Decimal("0.40")
+        ) / Decimal(1_000_000)
+
+
 class TestAttribution:
     def test_service_from_models_json_tags_every_request(self, tmp_path: Any) -> None:
         path = tmp_path / "models.json"

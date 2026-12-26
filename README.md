@@ -1,4 +1,4 @@
-# ai-api-unified 4.28.0
+# ai-api-unified 4.29.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -2354,9 +2354,11 @@ like a radio advertisement when it gets no prompt.
   refuses that family's voices when a call uses one, in SSML too. SSML that is
   not well formed then raises `ValueError`.
 
-Call events and cost reports name the model used. The OpenAI Realtime models
-report their tokens, so their calls also carry a dollar cost. Other speech
-models report none.
+Each call writes a [request cost record](#per-request-cost), kept as
+`voice.last_request_cost` from 4.29.0. `speech_to_text` writes one too, naming
+the transcription model. The OpenAI Realtime models report their tokens, so
+their calls carry a dollar cost. Calls to other speech models count in
+`unpriced_calls`.
 
 #### OpenAI speech on the Realtime models
 
@@ -2456,7 +2458,18 @@ result.text, result.engine, result.model, result.attempts
   raises `AiSpeechToTextInputError` before any call.
 - The result carries what the provider reports: `audio_seconds` (OpenAI
   models billed by duration), or `input_tokens`, `output_tokens`, and
-  `audio_input_tokens`. It is not priced in dollars.
+  `audio_input_tokens`.
+- Each transcription writes one [request cost record](#per-request-cost) with a
+  call for every engine it reached. Gemini calls carry a dollar cost. OpenAI and
+  Cloud Speech-to-Text calls count in `unpriced_calls`. This function has no
+  client to keep the record, so open a scope to read it:
+
+  ```python
+  with request_cost_scope("transcribe-memo") as scope:
+      speech_to_text_with_fallback(audio_bytes, "audio/webm", candidates)
+  scope.report.total_usd, scope.report.unpriced_calls
+  ```
+
 - `aspeech_to_text_with_fallback` is the async twin.
 
 ### Speech to speech

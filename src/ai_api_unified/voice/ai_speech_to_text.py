@@ -648,6 +648,7 @@ def _gemini_transcribe(
     from ai_api_unified.ai_google_base import (
         GEMINI_DEVELOPER_API_VERSION,
         GEMINI_DEVELOPER_BASE_URL,
+        gemini_audio_input_tokens,
     )
 
     # The host is explicit so the key never goes to a host from the
@@ -674,11 +675,6 @@ def _gemini_transcribe(
             config=genai_types.GenerateContentConfig(temperature=0.0),
         )
         usage: Any = getattr(response, "usage_metadata", None)
-        int_audio_tokens: int | None = None
-        # Loop over the per-modality prompt counts for the audio share.
-        for detail in getattr(usage, "prompt_tokens_details", None) or []:
-            if "AUDIO" in str(getattr(detail, "modality", "")).upper():
-                int_audio_tokens = _as_int(getattr(detail, "token_count", None))
         # Gemini reports thinking apart from the answer and bills both as
         # output.
         int_output: int | None = _as_int(getattr(usage, "candidates_token_count", None))
@@ -691,7 +687,7 @@ def _gemini_transcribe(
                 text=str(getattr(response, "text", None) or "").strip(),
                 engine=STT_ENGINE_GOOGLE,
                 model=str_model,
-                audio_input_tokens=int_audio_tokens,
+                audio_input_tokens=gemini_audio_input_tokens(response),
                 input_tokens=_as_int(getattr(usage, "prompt_token_count", None)),
                 output_tokens=int_output,
             ),
