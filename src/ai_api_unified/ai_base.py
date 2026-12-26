@@ -2266,6 +2266,37 @@ def provider_reported_kwargs(
     return dict_reported
 
 
+def keep_provider_reported(
+    dict_kept: dict[str, str | None] | None,
+    dict_seen: dict[str, str | None],
+) -> dict[str, str | None]:
+    """
+    Merges what one stream chunk reported into what earlier chunks reported.
+
+    A later chunk can leave a field out (a usage-only last chunk, say), so
+    each field keeps its last non-empty value on its own.
+
+    Args:
+        dict_kept: What the stream has reported so far, or None before the
+            first chunk.
+        dict_seen: What `provider_reported_kwargs` read from the new chunk.
+
+    Returns:
+        Both fields, each holding its last non-empty value or None.
+    """
+    dict_merged: dict[str, str | None] = {
+        "provider_reported_model": None,
+        "provider_response_id": None,
+        **(dict_kept or {}),
+    }
+    # Loop over the new chunk's fields and keep each one it filled.
+    for str_key, value in dict_seen.items():
+        if value:
+            dict_merged[str_key] = value
+    # Normal return with the merged fields.
+    return dict_merged
+
+
 @dataclass(frozen=True)
 class AiApiObservedCompletionsResultModel(Generic[CompletionsReturnType]):
     """

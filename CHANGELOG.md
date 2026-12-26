@@ -15,9 +15,9 @@ version lives in `pyproject.toml` (see the README release section).
   `model` is never copied into them.
 - The fields are on each line item of the request record
   (`report.calls[n]`, and `calls` in the `ai_api_request_cost` event), on the
-  `ai_api_call_cost` and `ai_api_call_output` events, and on spans as
-  `gen_ai.response.model` and `gen_ai.response.id`. Structured log records
-  export both by default.
+  `ai_api_call_cost` and `ai_api_call_output` events, and on the spans of
+  calls that succeeded as `gen_ai.response.model` and `gen_ai.response.id`.
+  Structured log records export both by default.
 - The `openai`, `azure-openai`, `openai-compatible`, `openai-responses`,
   `claude`, and `google-gemini` engines report both, blocking and streamed.
   `bedrock` reports the AWS request id and no model, because Converse names

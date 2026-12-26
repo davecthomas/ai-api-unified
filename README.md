@@ -4685,14 +4685,25 @@ never copies `model` into `provider_reported_model`, so `null` means unknown.
 A streamed call reports the same values as a blocking one. The line item
 (`report.calls[n]`), the per-call `ai_api_call_cost` event, and the
 `ai_api_call_output` event have both fields. With `opentelemetry` on, the span
-has them as `gen_ai.response.model` and `gen_ai.response.id`.
+of a call that succeeded has them as `gen_ai.response.model` and
+`gen_ai.response.id`.
+
+One line can record several provider requests: `send_prompt` on the
+`openai` engine asks again when an answer stops at the length limit and you
+set no `max_response_tokens`. That line sums the usage of every request and
+names the last one.
 
 #### Keeping the request record
 
-The request record has no prompt text, answer text, or exception message.
-It holds ids, token counts, costs, times, and fixed labels. A test
-(`tests/test_provider_reported_model.py`) fails when someone adds a field
-without that check.
+The library copies no prompt text, answer text, or exception message into
+the request record. It writes ids, token counts, costs, times, and fixed
+labels. A test (`tests/test_provider_reported_model.py`) fails when someone
+adds a field without that check.
+
+Two kinds of value come from outside the library, and it stores them as
+given: your `caller_id`, `session_id`, `workflow_id`, and tags, and the
+provider's model name and response id. Keep prompt and answer text out of
+the ids and tags you set.
 
 To store each record, turn `emit_cost` on and attach a `logging.Handler` to
 the cost topic. The library opens no database:
@@ -4706,11 +4717,15 @@ class RecordStore(logging.Handler):
         if str_event == "ai_api_request_cost":
             save(dict_fields)  # your own insert: one row per request
 
-logging.getLogger("ai_api_unified.observability.cost").addHandler(RecordStore())
+logger_cost = logging.getLogger("ai_api_unified.observability.cost")
+logger_cost.setLevel(logging.INFO)  # the observability `log_level`; INFO by default
+logger_cost.addHandler(RecordStore())
 ```
 
-The handler runs on the thread that made the request, so hand slow writes to
-a queue. This shape of `record.args` holds while `structured_fields` is off.
+Python drops INFO records unless a logger's level allows them, so set the
+level as shown. The handler runs on the thread that made the request, so
+hand slow writes to a queue. This shape of `record.args` holds while
+`structured_fields` is off.
 
 ### PII Redaction
 

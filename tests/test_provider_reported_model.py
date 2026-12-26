@@ -23,17 +23,20 @@ import pytest
 from ai_api_unified import AIRequestCostReport, request_cost_scope
 from ai_api_unified.ai_base import (
     AiApiObservedCompletionsResultModel,
+    keep_provider_reported,
     provider_reported_kwargs,
 )
 from ai_api_unified.middleware.middleware_config import ObservabilitySettingsModel
 from ai_api_unified.middleware.observability import (
     COST_LOGGER_NAME,
+    OBSERVABILITY_METADATA_COLLISION_PREFIX,
     LoggerBackedObservabilityMiddleware,
     NoOpObservabilityMiddleware,
 )
 from ai_api_unified.middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
     execute_observed_call,
+    execute_observed_streaming_call,
 )
 from ai_api_unified.middleware.request_cost import (
     OBSERVABILITY_EVENT_REQUEST_COST,
@@ -66,6 +69,7 @@ from tests.test_conversation_streaming_engines import (  # noqa: E402
     MESSAGES,
     TOOL,
     _chunk,
+    _gemini,
     _openai_client,
     _openai_error,
     _SdkStream,
@@ -244,7 +248,7 @@ class TestRecordAndEvents:
         assert call["model"] == "gpt-5.4"
         assert call[MODEL_FIELD] == MODEL and call[ID_FIELD] == ANSWER_ID
 
-    def test_the_output_event_has_them_only_when_reported(self) -> None:
+    def test_the_output_event_has_both_and_null_when_unknown(self) -> None:
         mw = LoggerBackedObservabilityMiddleware(ObservabilitySettingsModel())
         reported: dict[str, object] = {}
         mw._merge_result_summary_fields(
@@ -255,7 +259,26 @@ class TestRecordAndEvents:
         mw._merge_result_summary_fields(
             dict_event_fields=unknown, call_result_summary=_summary(None, None)
         )
-        assert MODEL_FIELD not in unknown and ID_FIELD not in unknown
+        assert unknown[MODEL_FIELD] is None and unknown[ID_FIELD] is None
+
+    def test_caller_metadata_never_fills_an_unknown_value(self) -> None:
+        mw = LoggerBackedObservabilityMiddleware(ObservabilitySettingsModel())
+        fields: dict[str, object] = {}
+        mw._merge_result_summary_fields(
+            dict_event_fields=fields,
+            call_result_summary=AiApiCallResultSummaryModel(
+                provider_elapsed_ms=1.0,
+                dict_metadata={MODEL_FIELD: "caller-set", ID_FIELD: "caller-id"},
+            ),
+        )
+        assert fields[MODEL_FIELD] is None and fields[ID_FIELD] is None
+        # The caller's values are kept under the collision prefix.
+        assert fields[f"{OBSERVABILITY_METADATA_COLLISION_PREFIX}{MODEL_FIELD}"] == (
+            "caller-set"
+        )
+        assert fields[f"{OBSERVABILITY_METADATA_COLLISION_PREFIX}{ID_FIELD}"] == (
+            "caller-id"
+        )
 
     def test_structured_log_records_export_both_by_default(self) -> None:
         extra = build_structured_extra(
@@ -293,6 +316,33 @@ class TestSpan:
         attributes = self._attributes(_summary(None, None))
         assert "gen_ai.response.model" not in attributes
         assert "gen_ai.response.id" not in attributes
+
+    def test_a_stream_that_breaks_after_reporting_sets_neither(self) -> None:
+        pytest.importorskip("opentelemetry.sdk")
+        from tests.test_otel_instrumentation import _Telemetry
+
+        def _broken_stream() -> Iterator[str]:
+            yield "Hi"
+            raise ConnectionError("the provider hung up")
+
+        telemetry = _Telemetry()
+        with pytest.raises(ConnectionError):
+            list(
+                execute_observed_streaming_call(
+                    observability_middleware=telemetry.middleware(),
+                    callable_build_call_context=lambda: _context(),
+                    callable_open_stream=_broken_stream,
+                    # What had arrived before the failure named the answer.
+                    callable_build_result_summary=lambda ms: _summary(),
+                )
+            )
+        (span,) = telemetry.finished()
+        attributes = dict(span.attributes)
+        assert attributes["error.type"] == "ConnectionError"
+        assert "gen_ai.response.model" not in attributes
+        assert "gen_ai.response.id" not in attributes
+        # The usage that arrived is still there.
+        assert attributes["gen_ai.usage.output_tokens"] == 500
 
 
 # ── Each engine, blocking and streamed ──────────────────────────────────────
@@ -392,6 +442,101 @@ class TestOpenAITextStream:
             assert "".join(client.send_prompt_streaming("hello")) == "Hi"
         call = _only_call(scope.report)
         assert (call.provider_reported_model, call.provider_response_id) == ("m", "c")
+
+    def test_a_last_chunk_that_names_neither_keeps_what_came_before(self) -> None:
+        client = _openai_client(AiOpenAICompletions)
+        client.client.chat.completions.create.return_value = iter(
+            [
+                _chunk({"content": "Hi"}),
+                _chunk({}, "stop"),
+                _chunk(usage=CHAT_USAGE).model_copy(update={"id": "", "model": ""}),
+            ]
+        )
+        with request_cost_scope("unit") as scope:
+            assert "".join(client.send_prompt_streaming("hello")) == "Hi"
+        call = _only_call(scope.report)
+        assert (call.provider_reported_model, call.provider_response_id) == ("m", "c")
+
+    def test_each_field_keeps_its_own_last_value(self) -> None:
+        assert keep_provider_reported(None, {}) == {MODEL_FIELD: None, ID_FIELD: None}
+        dict_kept = keep_provider_reported(
+            None, {MODEL_FIELD: MODEL, ID_FIELD: "first"}
+        )
+        dict_kept = keep_provider_reported(
+            dict_kept, {MODEL_FIELD: None, ID_FIELD: "second"}
+        )
+        assert dict_kept == {MODEL_FIELD: MODEL, ID_FIELD: "second"}
+
+    def test_a_continued_answer_names_its_last_request(self) -> None:
+        client = _openai_client(AiOpenAICompletions)
+
+        def _completion(str_id: str, str_finish: str) -> ChatCompletion:
+            return ChatCompletion.model_validate(
+                {
+                    "id": str_id,
+                    "created": 1,
+                    "model": MODEL,
+                    "object": "chat.completion",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": str_finish,
+                            "message": {"role": "assistant", "content": "Hi"},
+                        }
+                    ],
+                    "usage": CHAT_USAGE,
+                }
+            )
+
+        client.client.chat.completions.create.side_effect = [
+            _completion("first", "length"),
+            _completion("second", "stop"),
+        ]
+        with request_cost_scope("unit") as scope:
+            assert client.send_prompt("hello") == "HiHi"
+        call = _only_call(scope.report)
+        assert call.provider_response_id == "second"
+        assert call.provider_reported_model == MODEL
+
+
+class TestOtherTextStreams:
+    def test_gemini_keeps_what_an_earlier_chunk_named(self) -> None:
+        engine = ENGINES["google-gemini"]
+        client: Any = engine.make()
+        engine.stream_call(client).return_value = iter(
+            [
+                _with_gemini_identity(_gemini({"text": "It is "})),
+                # The last chunk has usage and a finish reason, and names neither.
+                _gemini({"text": "sunny."}, finish="STOP"),
+            ]
+        )
+        with request_cost_scope("unit") as scope:
+            assert "".join(client.send_prompt_streaming("Weather?")) == "It is sunny."
+        call = _only_call(scope.report)
+        assert call.provider_reported_model == MODEL
+        assert call.provider_response_id == ANSWER_ID
+
+    def test_a_responses_stream_cut_off_at_the_limit_still_names_the_answer(
+        self,
+    ) -> None:
+        engine = ENGINES["openai-responses"]
+        client: Any = engine.make()
+        list_events: list[Any] = [
+            (
+                SimpleNamespace(type="response.incomplete", response=event.response)
+                if getattr(event, "type", "") == "response.completed"
+                else event
+            )
+            for event in engine.events()
+        ]
+        assert any(event.type == "response.incomplete" for event in list_events)
+        engine.stream_call(client).return_value = iter(list_events)
+        with request_cost_scope("unit") as scope:
+            list(client.send_prompt_streaming("hello"))
+        call = _only_call(scope.report)
+        assert (call.provider_reported_model, call.provider_response_id) == (
+            OPENAI_FIXTURE["openai-responses"]
+        )
 
 
 class TestClaude:

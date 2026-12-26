@@ -458,7 +458,9 @@ class AiOpenAIResponsesCompletions(AiOpenAICompletions):
                         dict_stream_state["int_chunk_count"] += 1
                         dict_stream_state["list_text_parts"].append(str_chunk_text)
                         yield str_chunk_text
-                elif str_event_type == "response.completed":
+                elif str_event_type in ResponsesTurnRebuilder.TUPLE_FINAL_EVENTS:
+                    # A response cut off at the output limit ends with
+                    # "response.incomplete" and still has usage, id and model.
                     dict_stream_state["final_response"] = getattr(
                         event, "response", None
                     )

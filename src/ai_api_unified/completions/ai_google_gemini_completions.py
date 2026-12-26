@@ -60,6 +60,7 @@ from ..ai_base import (
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
+    keep_provider_reported,
     provider_reported_kwargs,
     AIFinishReason,
     AIStructuredOutputResult,
@@ -610,6 +611,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             "list_text_parts": [],
             "int_chunk_count": 0,
             "last_chunk": None,
+            "dict_reported": None,
             "bool_completed": False,
         }
 
@@ -630,6 +632,12 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             # Loop through provider chunks so callers see text as it arrives.
             for chunk in stream:
                 dict_stream_state["last_chunk"] = chunk
+                # A chunk can leave out the model version or response id, so
+                # each keeps its last non-empty value.
+                dict_stream_state["dict_reported"] = keep_provider_reported(
+                    dict_stream_state["dict_reported"],
+                    self._gemini_reported_kwargs(chunk),
+                )
                 str_chunk_text: str | None = chunk.text
                 if str_chunk_text:
                     dict_stream_state["int_chunk_count"] += 1
@@ -674,7 +682,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                         if last_chunk is not None
                         else None
                     ),
-                    **self._gemini_reported_kwargs(last_chunk),
+                    **keep_provider_reported(dict_stream_state["dict_reported"], {}),
                 )
             )
             # Normal return with the streaming summary built from accumulated chunks.

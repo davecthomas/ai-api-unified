@@ -1055,14 +1055,14 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
             )
         if call_result_summary.finish_reason is not None:
             dict_event_fields["finish_reason"] = call_result_summary.finish_reason
-        if call_result_summary.provider_reported_model is not None:
-            dict_event_fields["provider_reported_model"] = (
-                call_result_summary.provider_reported_model
-            )
-        if call_result_summary.provider_response_id is not None:
-            dict_event_fields["provider_response_id"] = (
-                call_result_summary.provider_response_id
-            )
+        # Always set, null when unknown, so caller metadata with the same
+        # key is prefixed below and can never stand in for a provider report.
+        dict_event_fields["provider_reported_model"] = (
+            call_result_summary.provider_reported_model
+        )
+        dict_event_fields["provider_response_id"] = (
+            call_result_summary.provider_response_id
+        )
         self._merge_safe_metadata_fields(
             dict_event_fields=dict_event_fields,
             dict_metadata=call_result_summary.dict_metadata,

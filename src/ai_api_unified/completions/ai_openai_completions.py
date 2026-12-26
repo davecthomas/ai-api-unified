@@ -24,6 +24,7 @@ from ..ai_base import (
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
+    keep_provider_reported,
     provider_reported_kwargs,
     AIFinishReason,
     AIStructuredOutputResult,
@@ -1913,7 +1914,8 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                             if bool_continued_response
                             else ()
                         ),
-                        # A continued answer reports its last request.
+                        # A continued answer is one line for several requests
+                        # and names the last of them (see the README).
                         **provider_reported_kwargs(response),
                     )
                 )
@@ -1989,7 +1991,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             "int_chunk_count": 0,
             "finish_reason": None,
             "usage_chunk": None,
-            "last_chunk": None,
+            "dict_reported": None,
             "bool_completed": False,
         }
 
@@ -2010,8 +2012,12 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
             )
             # Loop through provider chunks so callers see text as it arrives.
             for chunk in stream:
-                # Every chunk carries the answer's id and model.
-                dict_stream_state["last_chunk"] = chunk
+                # A chunk can leave out the answer's id or model, so each
+                # keeps its last non-empty value.
+                dict_stream_state["dict_reported"] = keep_provider_reported(
+                    dict_stream_state["dict_reported"],
+                    provider_reported_kwargs(chunk),
+                )
                 if chunk.usage is not None:
                     dict_stream_state["usage_chunk"] = chunk
                 if not chunk.choices:
@@ -2060,7 +2066,7 @@ class AiOpenAICompletions(AIOpenAIBase, AIBaseCompletions):
                         if usage_chunk is not None
                         else None
                     ),
-                    **provider_reported_kwargs(dict_stream_state["last_chunk"]),
+                    **keep_provider_reported(dict_stream_state["dict_reported"], {}),
                 )
             )
             # Normal return with the streaming summary built from accumulated chunks.
