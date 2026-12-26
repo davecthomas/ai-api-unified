@@ -245,6 +245,8 @@ class TestBedrockEngine:
         with patch("ai_api_unified.ai_bedrock_base.boto3"):
             client = AiBedrockCompletions(model=str_model)
         client.client = Mock()
+        # Structured output waits longer, on a client of its own.
+        client._create_runtime_client = Mock(return_value=client.client)
         client.client.converse.return_value = {
             "output": {"message": {"role": "assistant", "content": [{"text": "{}"}]}},
             "stopReason": "end_turn",

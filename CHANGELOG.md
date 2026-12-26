@@ -17,9 +17,15 @@ version lives in `pyproject.toml` (see the README release section).
   fields with more than one type, and about 90 seconds for the first call with
   a new schema.
 
-`strict_schema_prompt` is unchanged. On Claude 5 it still sends a plain
-request, so it keeps taking images, the call's thinking level, and schemas
-past those limits.
+### Changed
+
+- Structured output on Bedrock waits up to 150 seconds for an answer, up from
+  boto3's 60, because AWS can take about 90 to prepare a new schema. A
+  `request_timeout_seconds` or `bedrock_client` you pass still decides.
+
+`strict_schema_prompt` sends the same requests as before. On Claude 5 it still
+sends a plain one, so it keeps taking images, the call's thinking level, and
+schemas past those limits.
 
 ## 4.24.0
 

@@ -778,6 +778,29 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         # Normal return with a client that waits for a long answer.
         return self._client_for_call(self.FLOAT_NOVA_HIGH_READ_TIMEOUT_SECONDS)
 
+    # AWS can take about 90 seconds to prepare a schema it has not seen, and
+    # recommends a read timeout of at least 120. This leaves the answer the 60
+    # seconds the SDK allows by default.
+    FLOAT_STRUCTURED_OUTPUT_READ_TIMEOUT_SECONDS: ClassVar[float] = 150.0
+
+    def _client_for_structured_output(
+        self, request_timeout_seconds: float | None
+    ) -> Any:
+        """
+        The client for a native structured output request, which waits long
+        enough for a new schema unless the caller set a timeout or supplied
+        the client.
+        """
+        if request_timeout_seconds is None and not getattr(
+            self, "_bool_injected_client", False
+        ):
+            # Early return with a client that waits for a new schema.
+            return self._client_for_call(
+                self.FLOAT_STRUCTURED_OUTPUT_READ_TIMEOUT_SECONDS
+            )
+        # Normal return with the caller's timeout or client.
+        return self._client_for_call(request_timeout_seconds)
+
     def strict_schema_prompt(
         self,
         prompt: str,
@@ -2910,7 +2933,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         Reachable only on models whose capabilities flag structured-output
         support (AWS's supported-model list; see the capabilities class).
         """
-        call_client: Any = self._client_for_call(request_timeout_seconds)
+        call_client: Any = self._client_for_structured_output(request_timeout_seconds)
         dict_merge_options, str_retry_override = self._split_provider_options(
             provider_options
         )

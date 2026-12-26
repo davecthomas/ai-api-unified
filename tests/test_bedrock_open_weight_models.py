@@ -61,6 +61,8 @@ def _build_client(model: str) -> AiBedrockCompletions:
     with patch("ai_api_unified.ai_bedrock_base.boto3"):
         client = AiBedrockCompletions(model=model)
     client.client = Mock()
+    # Structured output waits longer, on a client of its own.
+    client._create_runtime_client = Mock(return_value=client.client)
     client.backoff_delays = [0.0]
     client._sleep_with_backoff = lambda base_delay: None
     return client

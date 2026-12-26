@@ -812,8 +812,9 @@ Claude Opus 5.6 and Sonnet 5.6 have no limit on optional fields or on fields
 with more than one type.
 
 The first call with a new schema can take about 90 seconds while AWS prepares
-it. AWS then keeps it for 24 hours. boto3 stops waiting after 60 seconds by
-default, so pass `request_timeout_seconds=120.0` or more.
+it. AWS then keeps it for 24 hours. The library waits up to 150 seconds, unless
+you set `request_timeout_seconds` or pass your own `bedrock_client`. AWS
+advises at least 120 seconds for either.
 
 ### Tool-use conversations (send_conversation)
 

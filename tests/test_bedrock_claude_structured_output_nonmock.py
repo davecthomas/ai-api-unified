@@ -13,12 +13,15 @@ Run with AWS credentials that can call the models:
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from ai_api_unified import AIFactory, AiProviderRequestError
 from ai_api_unified.engine_models import TUPLE_BEDROCK_COMPLETIONS_MODELS
+from tests.conftest import DICT_DUMMY_AWS_CREDENTIALS
 
 pytestmark = pytest.mark.nonmock
 
@@ -33,13 +36,30 @@ SCHEMA: dict[str, Any] = {
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _require_aws_credentials() -> None:
-    try:
-        import boto3
+def _real_aws_credentials() -> Iterator[None]:
+    """
+    Lets boto3 find real credentials, and skips when there are none.
 
-        boto3.client("sts", region_name="us-east-1").get_caller_identity()
-    except Exception as exception:  # noqa: BLE001 - any credential failure skips
-        pytest.skip(f"Skipping: no usable AWS credentials ({type(exception).__name__})")
+    Without AWS_PROFILE, conftest.py fills in placeholder keys, which hide a
+    default profile or a role, and pairs real access keys with a placeholder
+    session token. This takes the placeholders out while these tests run.
+    """
+    boto3 = pytest.importorskip("boto3")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        for str_name, str_placeholder in DICT_DUMMY_AWS_CREDENTIALS.items():
+            if str_name != "AWS_DEFAULT_REGION" and (
+                os.environ.get(str_name) == str_placeholder
+            ):
+                monkeypatch.delenv(str_name)
+        # An earlier test may have built the shared session on placeholders.
+        monkeypatch.setattr(boto3, "DEFAULT_SESSION", None)
+        try:
+            boto3.client("sts", region_name="us-east-1").get_caller_identity()
+        except Exception as exception:  # noqa: BLE001 - any credential failure skips
+            pytest.skip(
+                f"Skipping: no usable AWS credentials ({type(exception).__name__})"
+            )
+        yield
 
 
 @pytest.mark.parametrize("str_level", ["low", "high"])
@@ -55,8 +75,6 @@ def test_bedrock_returns_json_that_matches_the_schema(
             "What is the capital of France?",
             response_schema=SCHEMA,
             max_response_tokens=4096,
-            # AWS can take about 90 seconds to prepare a new schema.
-            request_timeout_seconds=180.0,
         )
     except AiProviderRequestError as exception:
         if (

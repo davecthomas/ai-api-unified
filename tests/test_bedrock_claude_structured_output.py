@@ -74,6 +74,8 @@ def _build_client(
     with patch("ai_api_unified.ai_bedrock_base.boto3"):
         client = AiBedrockCompletions(model=str_model)
     client.client = Mock()
+    # Structured output waits longer, on a client of its own.
+    client._create_runtime_client = Mock(return_value=client.client)
     client.backoff_delays = [0.0]
     client._sleep_with_backoff = lambda base_delay: None
     client.client.converse.return_value = {
@@ -176,6 +178,41 @@ class TestSendStructuredOutput:
         with pytest.raises(AiProviderCapabilityUnsupportedError):
             client.send_structured_output("Capital?", response_schema=SCHEMA)
         client.client.converse.assert_not_called()
+
+
+class TestWaitForANewSchema:
+    """AWS can take about 90 seconds to prepare a schema it has not seen."""
+
+    @pytest.mark.parametrize("str_model", ["us.anthropic.claude-opus-5-6", "zai.glm-5"])
+    def test_waits_longer_than_the_sdk_default(self, str_model: str) -> None:
+        client = _build_client(str_model)
+        for _ in range(2):
+            client.send_structured_output("Capital?", response_model=_Capital)
+        # One client, kept for later calls.
+        client._create_runtime_client.assert_called_once()
+        config = client._create_runtime_client.call_args.kwargs["config"]
+        assert config.read_timeout == 150
+
+    def test_the_callers_timeout_wins(self) -> None:
+        client = _build_client("us.anthropic.claude-opus-5-6")
+        client.send_structured_output(
+            "Capital?", response_model=_Capital, request_timeout_seconds=5
+        )
+        client._create_runtime_client.assert_called_once()
+        config = client._create_runtime_client.call_args.kwargs["config"]
+        assert config.read_timeout == 5
+
+    def test_the_callers_client_wins(self) -> None:
+        client = _build_client("us.anthropic.claude-opus-5-6")
+        client._bool_injected_client = True
+        client.send_structured_output("Capital?", response_model=_Capital)
+        client._create_runtime_client.assert_not_called()
+        client.client.converse.assert_called_once()
+
+    def test_a_plain_request_keeps_the_engines_client(self) -> None:
+        client = _build_client("us.anthropic.claude-opus-5-6")
+        client.strict_schema_prompt("Capital?", _Capital)
+        client._create_runtime_client.assert_not_called()
 
 
 class TestClassification:
