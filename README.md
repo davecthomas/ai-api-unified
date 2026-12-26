@@ -4643,10 +4643,14 @@ usage. The report then prices it and counts it in `billed_calls` and
 
 The ledger records calls whether or not the observability middleware is on.
 
-Anthropic and AWS bill a request Claude declined in two cases: Claude had
-started answering, or the refusal's category is `bio`, `frontier_llm`, or
-`reasoning_extraction`. From 4.30.0 the record follows that rule on every call.
-Any other refusal has no cost and does not count in `billed_calls`. When the
+Anthropic and AWS do not bill a request Claude declined before any output when
+the refusal's category is `cyber`, `cryptanalysis`, or `general_harms`, or when
+it has no category. They bill every other refusal: one partway through an
+answer, or one in the category `bio`, `frontier_llm`, or `reasoning_extraction`.
+From 4.30.0 the record follows that rule on every call. The library counts a
+category it does not know as billed.
+
+An unbilled refusal has no cost and does not count in `billed_calls`. When the
 call returns a result, its `usage` still holds the tokens the provider reported.
 
 `unpriced_calls` counts the billed calls with no cost on record, so
