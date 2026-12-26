@@ -30,6 +30,8 @@ version lives in `pyproject.toml` (see the README release section).
 - `AISpeechToTextResult.output_tokens` left out Gemini's thinking tokens, which
   Google bills as output.
 
+Where `emit_cost` is on, each speech call and transcription now also emits an
+`ai_api_request_cost` event, so dashboards will show more requests.
 This release renames and removes nothing.
 
 ## 4.28.0
