@@ -60,6 +60,7 @@ from ..ai_base import (
     AI_TOOL_CHOICE_ANY,
     AIBaseCompletions,
     AiApiObservedCompletionsResultModel,
+    provider_reported_kwargs,
     AIFinishReason,
     AIStructuredOutputResult,
     AIStructuredPrompt,
@@ -521,6 +522,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                         provider_total_tokens=self._extract_gemini_total_tokens(
                             response
                         ),
+                        **self._gemini_reported_kwargs(response),
                     )
 
                 raw_output_text: str = response.text.strip()
@@ -539,6 +541,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                         response
                     ),
                     provider_total_tokens=self._extract_gemini_total_tokens(response),
+                    **self._gemini_reported_kwargs(response),
                 )
 
             except Exception as generate_error:
@@ -671,6 +674,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                         if last_chunk is not None
                         else None
                     ),
+                    **self._gemini_reported_kwargs(last_chunk),
                 )
             )
             # Normal return with the streaming summary built from accumulated chunks.
@@ -797,6 +801,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                         provider_total_tokens=self._extract_gemini_total_tokens(
                             response
                         ),
+                        **self._gemini_reported_kwargs(response),
                     )
                 except json.JSONDecodeError as json_error:
                     _LOGGER.warning(
@@ -1048,6 +1053,18 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             )
 
         return genai.types.GenerateContentConfig(**config_kwargs)
+
+    @staticmethod
+    def _gemini_reported_kwargs(response: Any) -> dict[str, str | None]:
+        """
+        The model version and response id Gemini wrote in one response, as
+        keyword arguments for an observed result. None is allowed (a stream
+        that sent no chunk).
+        """
+        # Normal return with whatever Gemini reported.
+        return provider_reported_kwargs(
+            response, str_model_field="model_version", str_id_field="response_id"
+        )
 
     @staticmethod
     def _extract_gemini_finish_reason(response: GenerateContentResponse) -> str | None:
@@ -1641,6 +1658,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 "tool_call_count": len(turn_result.tool_calls),
                 **uses_metadata(turn_result.builtin_tool_uses),
             },
+            **self._gemini_reported_kwargs(response),
         )
 
     def _build_conversation_observability_metadata(
@@ -2027,6 +2045,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             provider_reasoning_tokens=structured_result.usage.reasoning_tokens,
             provider_cached_input_tokens=structured_result.usage.cached_input_tokens,
             provider_total_tokens=structured_result.usage.total_tokens,
+            **self._gemini_reported_kwargs(response),
         )
 
     def _build_structured_observability_metadata(
@@ -2251,6 +2270,7 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
                 ),
                 provider_reasoning_tokens=self._extract_gemini_thought_tokens(response),
                 provider_total_tokens=self._extract_gemini_total_tokens(response),
+                **self._gemini_reported_kwargs(response),
             )
 
         observed_result: AiApiObservedCompletionsResultModel[str] = (
