@@ -606,8 +606,12 @@ class AiRouterCompletions(AIBaseCompletions):
         return self._default_client.get_batch(batch)
 
     def get_batch_results(self, batch: str | AIBatchJob) -> list[AIBatchResultItem]:
-        # Normal return from the default client.
-        return self._default_client.get_batch_results(batch)
+        try:
+            # Normal return from the default client.
+            return self._default_client.get_batch_results(batch)
+        finally:
+            # The fetch is where a batch's cost is recorded.
+            self._last_request_cost = self._default_client.last_request_cost
 
     def cancel_batch(self, batch: str | AIBatchJob) -> AIBatchJob:
         # Normal return from the default client.
@@ -620,12 +624,15 @@ class AiRouterCompletions(AIBaseCompletions):
         timeout_seconds: float | None = None,
         poll_interval_seconds: float | None = None,
     ) -> list[AIBatchResultItem]:
-        # Normal return from the default client.
-        return self._default_client.run_batch(
-            requests,
-            timeout_seconds=timeout_seconds,
-            poll_interval_seconds=poll_interval_seconds,
-        )
+        try:
+            # Normal return from the default client.
+            return self._default_client.run_batch(
+                requests,
+                timeout_seconds=timeout_seconds,
+                poll_interval_seconds=poll_interval_seconds,
+            )
+        finally:
+            self._last_request_cost = self._default_client.last_request_cost
 
     # ── Tier clients ────────────────────────────────────────────────────────
 

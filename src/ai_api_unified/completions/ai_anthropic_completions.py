@@ -22,6 +22,7 @@ import base64
 import json
 import logging
 from collections.abc import Callable, Iterator
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, ClassVar, Type
 
@@ -3092,6 +3093,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
     # ── Batch completions (Message Batches API) ─────────────────────────────
 
     BATCH_ID_PREFIX: ClassVar[str] = "claude:"
+    # "All usage is charged at 50 percent of the standard API prices."
+    # https://platform.claude.com/docs/en/build-with-claude/batch-processing
+    # (read 2026-12-26). Cache read and write multipliers stack with it.
+    BATCH_PRICE_MULTIPLIER: ClassVar[Decimal | None] = Decimal("0.5")
 
     DICT_BATCH_PROCESSING_STATUS: ClassVar[dict[str, AIBatchStatus]] = {
         "in_progress": AIBatchStatus.IN_PROGRESS,
@@ -3111,6 +3116,11 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         if batch_id.startswith(self.BATCH_ID_PREFIX):
             return batch_id[len(self.BATCH_ID_PREFIX) :]
         return batch_id
+
+    def _canonical_batch_id(self, batch_id: str) -> str:
+        """The namespaced batch id, whether the caller passed it or the raw one."""
+        # Normal return with the id an AIBatchJob carries.
+        return f"{self.BATCH_ID_PREFIX}{self._to_provider_batch_id(batch_id)}"
 
     def _normalize_batch_job(self, batch: Any) -> AIBatchJob:
         """Map an Anthropic batch object to the provider-agnostic AIBatchJob."""

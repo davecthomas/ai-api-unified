@@ -73,6 +73,12 @@ LINE_ITEM_OUTCOME_OK: str = "ok"
 LINE_ITEM_OUTCOME_ERROR: str = "error"
 REQUEST_STATUS_OK: str = "ok"
 REQUEST_STATUS_ERROR: str = "error"
+# Operations no provider charges for: counting tokens and downloading a
+# finished video. An answer to any other operation was charged for, whether
+# or not the provider reported usage with it.
+FROZENSET_UNCHARGED_OPERATIONS: frozenset[str] = frozenset(
+    {"count_tokens", "download_video_result"}
+)
 # Call metadata naming the cataloged provider and model a call is priced as,
 # for an engine whose model name is not cataloged (an Azure deployment).
 PRICING_PROVIDER_METADATA_KEY: str = "pricing_provider"
@@ -212,8 +218,8 @@ class AIRequestCostLineItem(BaseModel):
     def unpriced(self) -> bool:
         """
         True when the call was billed and usd_cost leaves some of it out:
-        the model has no pricing, or a built-in tool it ran has no price on
-        record.
+        the model has no token pricing, the provider reported no usage, or
+        a built-in tool it ran has no price on record.
         """
         # Normal return: a billed call with a part that could not be priced.
         return self.billed and (
@@ -223,11 +229,20 @@ class AIRequestCostLineItem(BaseModel):
     @property
     def billed(self) -> bool:
         """
-        True when the provider reported usage, priced or not, or a remote
-        service reported a cost. A failed call whose exception carried usage
-        (a billed answer the library could not use) is billed too; a 529 or
-        a connection error is not.
+        True when the provider answered or reported usage, priced or not,
+        or a remote service reported a cost. An answer with no usage (an
+        image, speech, a video job, a model that reports none) was still
+        charged for, so it is billed and, with no cost, unpriced. A failed
+        call whose exception carried usage (a billed answer the library
+        could not use) is billed too; a 529 or a connection error is not.
+        An answer to an operation no provider charges for is not billed.
         """
+        if (
+            self.outcome == LINE_ITEM_OUTCOME_OK
+            and self.operation not in FROZENSET_UNCHARGED_OPERATIONS
+        ):
+            # Early return: the provider answered, so someone charged.
+            return True
         # Normal return: any usage or reported cost means someone charged.
         return self.usd_cost is not None or any(
             value is not None
@@ -308,11 +323,15 @@ class AIRequestCostReport(BaseModel):
         total_usd: Sum of every priced line item, classifier included.
         classifier_usd: Sum of priced classifier calls.
         wasted_usd: Priced attempts that answered but were not served.
-        billed_calls: Calls that answered with usage, priced or not.
+        billed_calls: Calls the provider charged for, priced or not: every
+            answer (but one to an operation no provider charges for), and a
+            failed call that reported usage.
         failed_calls: Calls that raised.
-        unpriced_calls: Billed calls on a model with no registry pricing,
-            or that ran a built-in tool with no price on record, so
-            `total_usd` understates the request by their cost.
+        unpriced_calls: Billed calls with no cost on record: the model has
+            no token pricing (images, speech, video), the provider reported
+            no usage, or the call ran a built-in tool with no price. When
+            this is above zero, `total_usd` understates the request by
+            their cost, and a `total_usd` of 0 does not mean free.
         estimated_calls: Billed calls whose tokens the library estimated, so
             `total_usd` is approximate by their cost.
         calls: Every line item, in call order.
@@ -487,6 +506,9 @@ def compute_call_cost(
     added. OpenAI's 30-minute and 12-hour writes are part of the prompt count,
     so they leave the remainder and bill at their own rates.
 
+    A summary's `price_multiplier` (0.5 for an Anthropic message batch)
+    scales the whole result once.
+
     Args:
         pricing: Registry pricing for the call's model, with token rates.
         call_result_summary: Provider-result usage for the call.
@@ -494,10 +516,24 @@ def compute_call_cost(
     Returns:
         USD cost, or None when the provider reported no usage at all.
     """
+    usd_list: Decimal | None = _list_price_call_cost(pricing, call_result_summary)
+    multiplier: Decimal | None = call_result_summary.price_multiplier
+    if usd_list is None or multiplier is None:
+        # Early return at list price, or with no usage to cost.
+        return usd_list
+    # Normal return with the provider's discount (or surcharge) applied.
+    return usd_list * multiplier
+
+
+def _list_price_call_cost(
+    pricing: AIModelPricing,
+    call_result_summary: AiApiCallResultSummaryModel,
+) -> Decimal | None:
+    """The call's cost at the model's list rates; see compute_call_cost."""
     if call_result_summary.provider_request_usages:
         # Early return with the sum of the requests, each at its own rate.
         list_costs: list[Decimal | None] = [
-            compute_call_cost(
+            _list_price_call_cost(
                 pricing,
                 replace(
                     call_result_summary,
@@ -506,6 +542,14 @@ def compute_call_cost(
                     provider_cached_input_tokens=usage.provider_cached_input_tokens,
                     provider_cache_write_30m_tokens=(
                         usage.provider_cache_write_30m_tokens
+                    ),
+                    # Anthropic's writes are per request too: the call's
+                    # own totals must not be priced again in each request.
+                    provider_cache_write_5m_tokens=(
+                        usage.provider_cache_write_5m_tokens
+                    ),
+                    provider_cache_write_1h_tokens=(
+                        usage.provider_cache_write_1h_tokens
                     ),
                     provider_request_usages=(),
                 ),

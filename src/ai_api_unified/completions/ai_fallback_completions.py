@@ -2305,9 +2305,12 @@ class AiFallbackCompletions(AIBaseCompletions):
         return self.primary.get_batch(batch)
 
     def get_batch_results(self, batch: str | AIBatchJob) -> list[AIBatchResultItem]:
-        """Fetches results on the primary."""
-        # Normal return with the primary's results.
-        return self.primary.get_batch_results(batch)
+        """Fetches results on the primary, and keeps the record of their cost."""
+        try:
+            # Normal return with the primary's results.
+            return self.primary.get_batch_results(batch)
+        finally:
+            self._last_request_cost = self.primary.last_request_cost
 
     def cancel_batch(self, batch: str | AIBatchJob) -> AIBatchJob:
         """Cancels on the primary."""
@@ -2321,13 +2324,16 @@ class AiFallbackCompletions(AIBaseCompletions):
         timeout_seconds: float | None = None,
         poll_interval_seconds: float | None = None,
     ) -> list[AIBatchResultItem]:
-        """Runs a batch end to end on the primary."""
-        # Normal return with the primary's batch results.
-        return self.primary.run_batch(
-            requests,
-            timeout_seconds=timeout_seconds,
-            poll_interval_seconds=poll_interval_seconds,
-        )
+        """Runs a batch end to end on the primary, and keeps its cost record."""
+        try:
+            # Normal return with the primary's batch results.
+            return self.primary.run_batch(
+                requests,
+                timeout_seconds=timeout_seconds,
+                poll_interval_seconds=poll_interval_seconds,
+            )
+        finally:
+            self._last_request_cost = self.primary.last_request_cost
 
 
 def _chain_first(first: Any, iterator: Iterator[Any]) -> Iterator[Any]:
