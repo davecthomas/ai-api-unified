@@ -1845,16 +1845,21 @@ price:
 results = client.get_batch_results(job)
 report = client.last_request_cost
 report.total_usd            # every succeeded request, at the batch rate
-report.tags["batch_id"]     # job.batch_id
+report.calls[0].batch_id    # job.batch_id
 ```
 
 - The usage arrives with the results, so submitting, polling, and canceling
   write no record. A batch whose results you never fetch has no recorded cost.
-- Each fetch writes a record. If you fetch the same results twice, count one
-  record per `batch_id`.
+- Each fetch adds a call with the full cost. If you fetch the same results
+  twice, count one call per `batch_id`.
 - The record's `request_id` is the batch id, unless `set_request_id()` set one.
+  Inside your own `request_cost_scope()`, the fetch is a call on your record.
+- The library prices each request as the model that answered it. Each result
+  item names that model in `provider_reported_model`.
 - The provider does not bill requests that errored, expired, or were canceled,
   so they add nothing.
+- `unpriced_requests` on the call counts succeeded requests that `total_usd`
+  leaves out, because they reported no usage or their model has no price.
 
 ### Model pricing
 
@@ -4626,8 +4631,9 @@ a `total_usd` of 0 as free.** A call is unpriced when:
   call looked free)
 - the call ran a built-in tool with no price on record
 
-Counting tokens and downloading a finished video are not billed. Neither is
-submitting a Gemini Omni video: its cost is on the call that fetches the video.
+Counting tokens is free, so from 4.28.0 it has no cost on record. Downloading a
+finished video is not billed either. Gemini Omni is the exception: submitting
+the video is free, and its cost is on the first call that fetches it.
 
 A caller can leave a streamed answer before it ends, for example when a browser
 tab closes. OpenAI and Bedrock report a stream's token counts at its end, and

@@ -21,6 +21,7 @@ pytest.importorskip("anthropic")
 
 from ai_api_unified import (
     collect_request_cost_reports,
+    request_cost_scope,
     reset_request_id,
     set_request_id,
 )
@@ -36,6 +37,7 @@ from ai_api_unified.ai_provider_exceptions import (
 )
 from ai_api_unified.completions.ai_anthropic_completions import AiAnthropicCompletions
 from ai_api_unified.middleware.observability_runtime import get_observability_context
+from ai_api_unified.pricing.pricing_registry import get_model_pricing
 
 
 def _build_client(model: str = "claude-opus-4-8") -> AiAnthropicCompletions:
@@ -543,7 +545,8 @@ class TestBatchCost:
 
         report = client.last_request_cost
         assert report.total_usd == 0 and report.unpriced_calls == 0
-        assert report.calls[0].usd_cost == 0
+        assert report.billed_calls == 0
+        assert report.calls[0].uncharged and report.calls[0].usd_cost is None
 
     def test_a_callers_request_id_wins_and_the_batch_id_stays_a_tag(self) -> None:
         client = _build_client()
@@ -618,3 +621,147 @@ class TestBatchCost:
             client.cancel_batch(job)
 
         assert list_reports == [] and client.last_request_cost is None
+
+
+def _ran_on(result: SimpleNamespace, str_model: str) -> SimpleNamespace:
+    """The succeeded result, with the model its message says answered."""
+    result.result.message.model = str_model
+    return result
+
+
+SONNET_BATCH_MODEL: str = "claude-sonnet-5"
+
+
+def _batch_cost(str_model: str, int_input: int, int_output: int) -> Decimal:
+    """What the registry says a batched request of that size costs."""
+    rates = get_model_pricing("anthropic", str_model).token_rates
+    usd_list: Decimal = (
+        int_input * rates.input_per_1m + int_output * rates.output_per_1m
+    ) / 1_000_000
+    return usd_list * BATCH_SHARE
+
+
+class TestBatchCostFollowsTheResults:
+    def _fetch(self, *results: SimpleNamespace) -> AiAnthropicCompletions:
+        """An Opus client that has fetched a batch with these results."""
+        client = _build_client()
+        client.client.messages.batches.results.return_value = iter(results)
+        client.get_batch_results(BATCH_ID)
+        return client
+
+    def test_each_request_is_priced_as_the_model_that_answered(self) -> None:
+        usage: dict[str, int] = {"input_tokens": 1000, "output_tokens": 500}
+        client = self._fetch(
+            _ran_on(_succeeded("a", **usage), SONNET_BATCH_MODEL),
+            _ran_on(_succeeded("b", **usage), "claude-opus-4-8"),
+        )
+        (item,) = client.last_request_cost.calls
+        assert item.usd_cost == _batch_cost(
+            SONNET_BATCH_MODEL, 1000, 500
+        ) + _batch_cost("claude-opus-4-8", 1000, 500)
+        assert item.unpriced_requests == 0
+        # Two models answered, so no one model is reported for the call.
+        assert item.provider_reported_model is None
+
+    def test_a_batch_from_another_model_uses_its_rates_and_names_it(self) -> None:
+        client = self._fetch(
+            _ran_on(
+                _succeeded("a", input_tokens=1000, output_tokens=500),
+                SONNET_BATCH_MODEL,
+            )
+        )
+        (item,) = client.last_request_cost.calls
+        assert item.usd_cost == _batch_cost(SONNET_BATCH_MODEL, 1000, 500)
+        assert item.provider_reported_model == SONNET_BATCH_MODEL
+
+    def test_a_dated_snapshot_is_priced_as_its_model(self) -> None:
+        client = self._fetch(
+            _ran_on(
+                _succeeded("a", input_tokens=1000, output_tokens=500),
+                f"{SONNET_BATCH_MODEL}-20260401",
+            )
+        )
+        (item,) = client.last_request_cost.calls
+        assert item.usd_cost == _batch_cost(SONNET_BATCH_MODEL, 1000, 500)
+
+    def test_an_unknown_model_is_unpriced_not_priced_as_the_clients(self) -> None:
+        client = self._fetch(
+            _ran_on(
+                _succeeded("a", input_tokens=1000, output_tokens=500),
+                "claude-not-cataloged",
+            )
+        )
+        report = client.last_request_cost
+        assert report.calls[0].usd_cost is None
+        assert report.billed_calls == 1 and report.unpriced_calls == 1
+
+    def test_a_result_item_names_the_model_that_answered(self) -> None:
+        client = _build_client()
+        client.client.messages.batches.results.return_value = iter(
+            [
+                _ran_on(
+                    _succeeded("a", input_tokens=1, output_tokens=1),
+                    SONNET_BATCH_MODEL,
+                ),
+                _errored("b"),
+            ]
+        )
+        list_results = client.get_batch_results(BATCH_ID)
+        assert [r.provider_reported_model for r in list_results] == [
+            SONNET_BATCH_MODEL,
+            None,
+        ]
+
+    def test_a_succeeded_batch_with_no_usage_is_unpriced(self) -> None:
+        client = self._fetch(_succeeded("a"), _errored("b"))
+        report = client.last_request_cost
+        assert report.calls[0].usd_cost is None
+        assert report.calls[0].input_tokens is None
+        assert report.billed_calls == 1 and report.unpriced_calls == 1
+
+    def test_one_request_with_no_usage_leaves_the_batch_partly_unpriced(self) -> None:
+        client = self._fetch(
+            _succeeded("a", input_tokens=1000, output_tokens=500), _succeeded("b")
+        )
+        report = client.last_request_cost
+        (item,) = report.calls
+        assert item.usd_cost == _batch_cost("claude-opus-4-8", 1000, 500)
+        assert item.unpriced_requests == 1 and item.unpriced
+        assert report.unpriced_calls == 1
+        assert item.to_event_fields()["unpriced_requests"] == 1
+
+    def test_the_line_item_names_the_batch_inside_a_callers_scope(self) -> None:
+        client = _build_client()
+        client.client.messages.batches.results.side_effect = lambda _: iter(
+            [_succeeded("a", input_tokens=10, output_tokens=3)]
+        )
+        with request_cost_scope("workflow-step") as scope:
+            client.get_batch_results(BATCH_ID)
+            client.get_batch_results("msgbatch_123")
+        assert [item.batch_id for item in scope.report.calls] == [BATCH_ID, BATCH_ID]
+        assert [
+            fields["batch_id"] for fields in scope.report.to_event_fields()["calls"]
+        ] == [BATCH_ID, BATCH_ID]
+
+    def test_a_failed_fetch_names_the_batch_too(self) -> None:
+        client = _build_client()
+        client.client.messages.batches.results.side_effect = (
+            TestBatchErrors._rate_limited()
+        )
+        with pytest.raises(AiProviderRequestError):
+            client.get_batch_results(BATCH_ID)
+        assert client.last_request_cost.calls[0].batch_id == BATCH_ID
+
+
+class TestCountingTokensIsFree:
+    """https://platform.claude.com/docs/en/build-with-claude/token-counting"""
+
+    def test_a_count_is_neither_priced_nor_billed(self) -> None:
+        client = _build_client()
+        client.client.messages.count_tokens.return_value = SimpleNamespace(
+            input_tokens=1_000_000
+        )
+        assert client.count_tokens("How long is this?") == 1_000_000
+        report = client.last_request_cost
+        assert report.total_usd == 0 and report.calls[0].usd_cost is None
+        assert report.billed_calls == 0 and report.unpriced_calls == 0

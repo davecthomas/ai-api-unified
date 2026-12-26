@@ -35,11 +35,11 @@ from ai_api_unified.middleware.observability_runtime import (
 from ai_api_unified.middleware.request_cost import (
     OBSERVABILITY_EVENT_REQUEST_COST,
     AIRequestCostReport,
+    CallPrice,
     RESUMED_TURN_ID,
     builtin_tool_pricing,
-    compute_call_cost,
+    price_call,
     reported_call_cost,
-    resolve_call_pricing,
 )
 from ai_api_unified.middleware.otel_instrumentation import (
     OtelCallSpan,
@@ -52,7 +52,6 @@ from ai_api_unified.middleware.structured_logging import (
     is_field_allowed,
     log_event,
 )
-from ai_api_unified.pricing.model_pricing import AIModelPricing
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 # pricing_confidence on a cost event whose dollars a remote service reported.
@@ -509,20 +508,17 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
         reported: tuple[Decimal, str | None] | None = reported_call_cost(
             call_result_summary
         )
-        pricing: AIModelPricing | None = None
+        price: CallPrice | None = None
         usd_cost: Decimal | None
         str_pricing_source: str | None = None
         if reported is not None:
             usd_cost, str_pricing_source = reported
         else:
-            pricing = resolve_call_pricing(call_context)
-            if pricing is None:
-                # Early return because this model has no token pricing on record.
-                return None
-            usd_cost = compute_call_cost(pricing, call_result_summary)
-            str_pricing_source = pricing.source
+            price = price_call(call_context, call_result_summary)
+            usd_cost = price.usd_cost
+            str_pricing_source = price.shared("source")
         if usd_cost is None:
-            # Early return because there is no usage to cost.
+            # Early return: no price on record, no usage, or a free operation.
             return None
         dict_builtin_uses, usd_builtin, tuple_builtin_unpriced = builtin_tool_pricing(
             call_context, call_result_summary
@@ -570,14 +566,20 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
                 call_result_summary.provider_cache_write_12h_tokens
             ),
             "usd_cost": str(usd_cost),
-            "currency": pricing.currency if pricing is not None else "USD",
+            "currency": (price.shared("currency") if price is not None else None)
+            or "USD",
+            # None when the call's requests ran on models whose prices took
+            # effect on different dates; the same for the two fields below.
             "pricing_effective_date": (
-                pricing.effective_date.isoformat() if pricing is not None else None
+                date_effective.isoformat()
+                if price is not None
+                and (date_effective := price.shared("effective_date")) is not None
+                else None
             ),
             "pricing_source": str_pricing_source,
             "pricing_confidence": (
-                pricing.confidence
-                if pricing is not None
+                price.shared("confidence")
+                if price is not None
                 else PRICING_CONFIDENCE_REPORTED
             ),
             "outcome": "error" if exception is not None else "ok",
@@ -589,6 +591,9 @@ class LoggerBackedObservabilityMiddleware(AiApiObservabilityMiddleware):
             # Only where the library counted some tokens itself, so other
             # events keep their shape.
             dict_cost_fields["estimated"] = True
+        if price is not None and price.unpriced_requests:
+            # Only where usd_cost leaves some of a batch's requests out.
+            dict_cost_fields["unpriced_requests"] = price.unpriced_requests
         if dict_builtin_uses:
             # Only on a call that ran a built-in tool, so other events keep
             # their shape. The fee is already inside usd_cost.

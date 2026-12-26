@@ -3187,8 +3187,14 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         int_completion_tokens: int | None = None
         int_cached_tokens: int | None = None
         dict_cache_write: dict[str, int | None] = {}
+        str_reported_model: str | None = None
         if item_status is AIBatchItemStatus.SUCCEEDED:
             message = getattr(inner, "message", None)
+            # A batch id can be fetched by a client set to another model, so
+            # the request is priced as the model its answer names.
+            str_reported_model = provider_reported_kwargs(message)[
+                "provider_reported_model"
+            ]
             str_text = self.pii_middleware.process_output(
                 self._extract_response_text(message) if message is not None else ""
             )
@@ -3213,6 +3219,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             provider_prompt_tokens=int_prompt_tokens,
             provider_completion_tokens=int_completion_tokens,
             provider_cached_input_tokens=int_cached_tokens,
+            provider_reported_model=str_reported_model,
             **dict_cache_write,
         )
 

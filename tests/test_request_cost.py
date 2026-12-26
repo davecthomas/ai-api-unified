@@ -300,6 +300,54 @@ class TestLineItems:
         assert str(item.usd_cost) == cost_capture.records[-1].args[1]["usd_cost"]
         assert item.usd_cost == OPUS_COST
 
+    def test_a_batch_on_two_models_costs_the_same_on_the_event_and_the_record(
+        self, cost_capture: _CaptureHandler
+    ) -> None:
+        mw = LoggerBackedObservabilityMiddleware(
+            ObservabilitySettingsModel(emit_cost=True)
+        )
+        ctx = replace(
+            _context(model="claude-opus-5"), provider_vendor="anthropic", dict_tags={}
+        )
+        summary = AiApiCallResultSummaryModel(
+            provider_elapsed_ms=1.0,
+            provider_request_usages=(
+                AiApiProviderRequestUsage(
+                    provider_prompt_tokens=1000,
+                    provider_completion_tokens=100,
+                    provider_reported_model="claude-sonnet-5",
+                ),
+                AiApiProviderRequestUsage(
+                    provider_prompt_tokens=1000, provider_completion_tokens=100
+                ),
+                AiApiProviderRequestUsage(
+                    provider_prompt_tokens=1000,
+                    provider_completion_tokens=100,
+                    provider_reported_model="no-such-model",
+                ),
+            ),
+            price_multiplier=Decimal("0.5"),
+        )
+        mw.after_call(ctx, summary)
+        item = build_line_item(
+            call_context=ctx, call_result_summary=summary, float_elapsed_ms=1.0
+        )
+        dict_event = cost_capture.records[-1].args[1]
+        assert str(item.usd_cost) == dict_event["usd_cost"]
+        assert item.unpriced_requests == dict_event["unpriced_requests"] == 1
+
+    def test_counting_tokens_writes_no_cost_event(
+        self, cost_capture: _CaptureHandler
+    ) -> None:
+        mw = LoggerBackedObservabilityMiddleware(
+            ObservabilitySettingsModel(emit_cost=True)
+        )
+        mw.after_call(
+            replace(_context(model="claude-opus-5"), operation="count_tokens"),
+            _summary(None, 1.0),
+        )
+        assert cost_capture.records == []
+
     def test_role_tier_and_method_come_from_tags(self) -> None:
         item = build_line_item(
             call_context=_context(
@@ -690,31 +738,54 @@ class TestPriceMultiplier:
 
 
 class TestWrappersKeepTheBatchRecord:
-    def _primed(self, client: Any, method: str) -> AIRequestCostReport:
-        """Makes `client.<method>` own a request, as a real batch fetch does."""
-        with request_cost_scope("get_batch_results") as scope:
-            pass
+    def _primed(self, client: Any, method: str) -> None:
+        """Makes `client.<method>` open a request, as a real batch fetch does."""
 
         def _fetch(*args: Any, **kwargs: Any) -> list[Any]:
-            client._last_request_cost = scope.report
+            with request_cost_scope("get_batch_results"):
+                pass
             return []
 
         setattr(client, method, _fetch)
-        return scope.report
 
-    @pytest.mark.parametrize("method", ["get_batch_results", "run_batch"])
-    def test_a_fallback_chain_keeps_its_primarys_record(self, method: str) -> None:
+    def _wrappers(self) -> list[tuple[Any, Any]]:
+        """(wrapper, the client it hands a batch to), for each wrapper."""
         chain = _chain(_PricedEngine("p"))
-        report = self._primed(chain.primary, method)
-        getattr(chain, method)("claude:msgbatch_1")
-        assert chain.last_request_cost is report
+        router, _ = TestRouter()._example_router()
+        return [(chain, chain.primary), (router, router._default_client)]
 
     @pytest.mark.parametrize("method", ["get_batch_results", "run_batch"])
-    def test_a_router_keeps_its_default_clients_record(self, method: str) -> None:
-        router, _ = TestRouter()._example_router()
-        report = self._primed(router._default_client, method)
-        getattr(router, method)("claude:msgbatch_1")
-        assert router.last_request_cost is report
+    def test_a_wrapper_keeps_the_record_of_the_fetch(self, method: str) -> None:
+        for wrapper, client in self._wrappers():
+            self._primed(client, method)
+            with collect_request_cost_reports() as list_reports:
+                getattr(wrapper, method)("claude:msgbatch_1")
+            assert wrapper.last_request_cost is list_reports[0]
+
+    @pytest.mark.parametrize("method", ["get_batch_results", "run_batch"])
+    def test_a_fetch_inside_a_callers_scope_leaves_the_record_alone(
+        self, method: str
+    ) -> None:
+        for wrapper, client in self._wrappers():
+            self._primed(client, method)
+            wrapper.send_prompt("x")
+            report_before = wrapper.last_request_cost
+            assert report_before is not None
+            with request_cost_scope("step"):
+                getattr(wrapper, method)("claude:msgbatch_1")
+            assert wrapper.last_request_cost is report_before
+
+    def test_a_batch_that_opened_no_request_leaves_the_record_alone(self) -> None:
+        def _refuse(*args: Any, **kwargs: Any) -> list[Any]:
+            raise ValueError("Batch requires at least one request item.")
+
+        for wrapper, client in self._wrappers():
+            wrapper.send_prompt("x")
+            report_before = wrapper.last_request_cost
+            client.run_batch = _refuse
+            with pytest.raises(ValueError):
+                wrapper.run_batch([])
+            assert wrapper.last_request_cost is report_before
 
 
 # ── The caller's request id ─────────────────────────────────────────────────
@@ -1067,7 +1138,9 @@ REVIEWED_LINE_ITEM_FIELDS: frozenset[str] = frozenset(
         "route_tier",
         "served",
         "turn_id",
+        "batch_id",
         "uncharged",
+        "unpriced_requests",
         "usd_cost",
     }
 )

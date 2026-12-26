@@ -108,6 +108,7 @@ FROZENSET_DEFAULT_STRUCTURED_FIELDS: frozenset[str] = frozenset(
         "total_usd",
         "turn_id",
         "unpriced_calls",
+        "unpriced_requests",
         "usd_cost",
         "usd_saved",
         "wasted_usd",

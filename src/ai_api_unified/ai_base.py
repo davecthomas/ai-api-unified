@@ -90,6 +90,7 @@ from ai_api_unified.middleware.stream_usage_estimate import (
     estimate_missing_usage,
 )
 from ai_api_unified.middleware.request_cost import (
+    BATCH_ID_METADATA_KEY,
     REQUEST_STATUS_OK,
     AIRequestCostLineItem,
     AIRequestCostReport,
@@ -97,6 +98,7 @@ from ai_api_unified.middleware.request_cost import (
     RequestCallCapture,
     RequestCostScope,
     capture_request_calls,
+    collect_request_cost_reports,
     cost_on_late_errors,
     current_request_cost_scope,
     note_call_tags,
@@ -496,6 +498,9 @@ class AIBatchResultItem(BaseModel):
     provider_cached_input_tokens: int | None = None
     provider_cache_write_5m_tokens: int | None = None
     provider_cache_write_1h_tokens: int | None = None
+    # The exact model the provider says answered, which can differ from the
+    # model of the client that fetched the batch. None when it named none.
+    provider_reported_model: str | None = None
     provider_metadata: dict[str, Any] = {}
 
 
@@ -1601,6 +1606,22 @@ class AIBase(ABC):
         # Normal return with the stored report.
         return self._last_request_cost
 
+    @contextmanager
+    def _keeping_request_record(self) -> Iterator[None]:
+        """
+        Stores the record of a request another client opens inside the block
+        as this client's `last_request_cost`. A wrapper uses it around a call
+        it hands over whole. When no request closes in the block (it joined
+        the caller's own scope, or was refused first), the record this client
+        already holds stays.
+        """
+        with collect_request_cost_reports() as list_reports:
+            try:
+                yield
+            finally:
+                if list_reports:
+                    self._last_request_cost = list_reports[-1]
+
     def _with_request_cost_scope(
         self,
         operation: str,
@@ -2660,8 +2681,9 @@ class AiApiObservedVideosResultModel(Generic[VideosReturnType]):
         default_factory=dict
     )
     # True when the provider does not charge for this call by itself, such
-    # as a submit whose cost it reports when the video is fetched.
-    uncharged: bool = False
+    # as a submit whose cost it reports when the video is fetched; False on
+    # the fetch that reports it. None leaves it to the operation.
+    uncharged: bool | None = None
 
     def __post_init__(self) -> None:
         """
@@ -6174,7 +6196,9 @@ class AIBaseCompletions(AIBase):
                 lambda: self._execute_provider_call_with_observability(
                     capability=self.CLIENT_TYPE_COMPLETIONS,
                     operation=self.OPERATION_GET_BATCH_RESULTS,
-                    dict_input_metadata=None,
+                    # On the line item too: inside a caller's own request
+                    # scope the record's tags are the caller's.
+                    dict_input_metadata={BATCH_ID_METADATA_KEY: str_record_id},
                     callable_execute=lambda: self._get_batch_results_provider(
                         str_batch_id
                     ),
@@ -6198,7 +6222,9 @@ class AIBaseCompletions(AIBase):
 
         Returns:
             The summary the fetch's cost event and line item are priced from.
-            A batch with no billed request has zero tokens, so it costs zero.
+            A batch with no succeeded request is uncharged. A succeeded one
+            that reported no usage keeps its place with no counts, so it is
+            unpriced rather than free.
         """
         list_usages: list[AiApiProviderRequestUsage] = [
             AiApiProviderRequestUsage(
@@ -6207,13 +6233,17 @@ class AIBaseCompletions(AIBase):
                 provider_cached_input_tokens=item.provider_cached_input_tokens,
                 provider_cache_write_5m_tokens=item.provider_cache_write_5m_tokens,
                 provider_cache_write_1h_tokens=item.provider_cache_write_1h_tokens,
+                provider_reported_model=item.provider_reported_model,
             )
             for item in list_results
-            # A request that errored, expired, or was canceled reports no
-            # usage and is not billed.
-            if item.provider_prompt_tokens is not None
-            or item.provider_completion_tokens is not None
+            # A request that errored, expired, or was canceled is not billed.
+            if item.status is AIBatchItemStatus.SUCCEEDED
         ]
+        if not list_usages:
+            # Early return: the provider billed none of the batch's requests.
+            return AiApiCallResultSummaryModel(
+                provider_elapsed_ms=provider_elapsed_ms, uncharged=True
+            )
 
         def _total(str_field: str) -> int | None:
             list_values: list[int] = [
@@ -6224,11 +6254,16 @@ class AIBaseCompletions(AIBase):
             # Normal return with the sum, or None when no request reported it.
             return sum(list_values) if list_values else None
 
+        set_models: set[str | None] = {
+            usage.provider_reported_model for usage in list_usages
+        }
         # Normal return with the batch's usage at the engine's batch rate.
         return AiApiCallResultSummaryModel(
             provider_elapsed_ms=provider_elapsed_ms,
-            provider_prompt_tokens=_total("provider_prompt_tokens") or 0,
-            provider_completion_tokens=_total("provider_completion_tokens") or 0,
+            # Named only when every request ran on the same model.
+            provider_reported_model=set_models.pop() if len(set_models) == 1 else None,
+            provider_prompt_tokens=_total("provider_prompt_tokens"),
+            provider_completion_tokens=_total("provider_completion_tokens"),
             provider_cached_input_tokens=_total("provider_cached_input_tokens"),
             provider_cache_write_5m_tokens=_total("provider_cache_write_5m_tokens"),
             provider_cache_write_1h_tokens=_total("provider_cache_write_1h_tokens"),

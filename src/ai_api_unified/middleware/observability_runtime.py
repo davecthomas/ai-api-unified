@@ -176,6 +176,9 @@ class AiApiProviderRequestUsage:
             cache, counted apart from the prompt tokens.
         provider_cache_write_1h_tokens: Tokens Anthropic wrote to a 1-hour
             cache, counted apart from the prompt tokens.
+        provider_reported_model: The model the provider says answered this
+            request, when it can differ from the call's (a batch another
+            client submitted). The request is priced as that model.
     """
 
     provider_prompt_tokens: int | None = None
@@ -184,6 +187,7 @@ class AiApiProviderRequestUsage:
     provider_cache_write_30m_tokens: int | None = None
     provider_cache_write_5m_tokens: int | None = None
     provider_cache_write_1h_tokens: int | None = None
+    provider_reported_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -274,7 +278,9 @@ class AiApiCallResultSummaryModel:
     # True when the provider does not charge for this call by itself: a
     # submit whose cost the provider reports with a later call. An answer
     # with no usage is otherwise counted as charged for at an unknown cost.
-    uncharged: bool = False
+    # None leaves it to the operation (a video download is uncharged); an
+    # engine sets False on a download that is where the charge is reported.
+    uncharged: bool | None = None
 
     def __post_init__(self) -> None:
         """
