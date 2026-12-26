@@ -20,6 +20,8 @@ import pytest
 pytest.importorskip("anthropic")
 pytest.importorskip("boto3")
 
+from botocore.exceptions import EndpointConnectionError  # noqa: E402
+
 from ai_api_unified import (  # noqa: E402
     AIFinishReason,
     AIStructuredPrompt,
@@ -28,6 +30,7 @@ from ai_api_unified import (  # noqa: E402
 from ai_api_unified.ai_base import AICompletionsPromptParamsBase  # noqa: E402
 from ai_api_unified.ai_provider_exceptions import (  # noqa: E402
     AiProviderRefusalError,
+    AiProviderRequestError,
 )
 from ai_api_unified.completions.ai_anthropic_completions import (  # noqa: E402
     AiAnthropicCompletions,
@@ -528,6 +531,27 @@ def test_bedrock_reasoning_before_a_refusal_is_output() -> None:
     }
     list(client.send_prompt_streaming("x"))
     _assert_recorded(client, _cost("bedrock", BEDROCK_MODEL, False))
+
+
+@pytest.mark.parametrize(
+    ("str_category", "bool_billed"), [("cyber", False), ("bio", True)]
+)
+def test_a_connection_lost_after_a_refusal_costs_what_aws_bills(
+    str_category: str, bool_billed: bool
+) -> None:
+    dict_response = _converse(str_category, False)
+    client = _bedrock(dict_response)
+
+    def _dropped() -> Any:
+        yield from _converse_stream(dict_response)["stream"]
+        raise EndpointConnectionError(endpoint_url="https://bedrock.test")
+
+    client.client.converse_stream.side_effect = lambda **_: {"stream": _dropped()}
+    with pytest.raises(AiProviderRequestError):
+        list(client.send_conversation_streaming("s", MESSAGES))
+    _assert_recorded(
+        client, _cost("bedrock", BEDROCK_MODEL, False) if bool_billed else None
+    )
 
 
 def _request(client: Any) -> dict[str, Any]:
