@@ -5,8 +5,9 @@ answer id reach the call's line item in the request record, the per-call
 events, and the span. Each is None when the provider reported none, and is
 never filled from the model that was asked for.
 
-The last class guards the request record against text: no field may hold a
-prompt, an answer, or an exception message.
+The last class sends a marker as prompt, answer, and exception message and
+checks it reaches no record. The reviewed-field lists that guard the record's
+schema are in tests/test_request_cost.py.
 """
 
 from __future__ import annotations
@@ -31,7 +32,6 @@ from ai_api_unified.middleware.observability import (
     COST_LOGGER_NAME,
     OBSERVABILITY_METADATA_COLLISION_PREFIX,
     LoggerBackedObservabilityMiddleware,
-    NoOpObservabilityMiddleware,
 )
 from ai_api_unified.middleware.observability_runtime import (
     AiApiCallResultSummaryModel,
@@ -106,10 +106,12 @@ class _CaptureHandler(logging.Handler):
 def cost_capture() -> Iterator[_CaptureHandler]:
     handler = _CaptureHandler()
     logger = logging.getLogger(COST_LOGGER_NAME)
+    int_level_before: int = logger.level
     logger.addHandler(handler)
     logger.setLevel(logging.DEBUG)
     yield handler
     logger.removeHandler(handler)
+    logger.setLevel(int_level_before)
 
 
 # ── Reading the two values from a response ──────────────────────────────────
@@ -608,76 +610,8 @@ class TestClaude:
 
 # ── The record holds no text ────────────────────────────────────────────────
 
-# Every field of the request record, reviewed to hold no prompt text, answer
-# text, or exception message text: identifiers, counts, money, times, and
-# fixed labels only. `tags` holds the caller's own correlation values.
-REVIEWED_LINE_ITEM_FIELDS: frozenset[str] = frozenset(
-    {
-        "builtin_tool_unpriced",
-        "builtin_tool_usd",
-        "builtin_tool_uses",
-        "cache_write_12h_tokens",
-        "cache_write_1h_tokens",
-        "cache_write_30m_tokens",
-        "cache_write_5m_tokens",
-        "cached_input_tokens",
-        "call_id",
-        "elapsed_ms",
-        "error_type",
-        "estimated",
-        "fallback_reason",
-        "input_tokens",
-        "model",
-        "operation",
-        "outcome",
-        "output_tokens",
-        "pricing_effective_date",
-        "pricing_source",
-        "provider",
-        "provider_engine",
-        "provider_reported_model",
-        "provider_response_id",
-        "reasoning_tokens",
-        "role",
-        "route_method",
-        "route_tier",
-        "served",
-        "turn_id",
-        "usd_cost",
-    }
-)
-REVIEWED_REPORT_FIELDS: frozenset[str] = frozenset(
-    {
-        "billed_calls",
-        "cache_hit",
-        "caller_id",
-        "calls",
-        "classifier_usd",
-        "elapsed_ms",
-        "estimated_calls",
-        "failed_calls",
-        "operation",
-        "request_id",
-        "served_by_engine",
-        "served_by_method",
-        "served_by_model",
-        "served_by_tier",
-        "session_id",
-        "started_at_utc",
-        "status",
-        "tags",
-        "total_usd",
-        "unpriced_calls",
-        "usd_saved",
-        "wasted_usd",
-        "workflow_id",
-    }
-)
-REVIEW_MESSAGE: str = (
-    "The request record gained or lost a field. A new field must hold no "
-    "prompt text, answer text, or exception message text (and no digest of "
-    "any of them). Once checked, add it to the reviewed set in this test."
-)
+# The reviewed-field lists are in tests/test_request_cost.py, which needs no
+# provider SDK and so always runs.
 MARKER: str = "zq-marker-7f3a"
 
 
@@ -701,40 +635,6 @@ def _marked_chat_response() -> Any:
 
 
 class TestTheRecordHoldsNoText:
-    def test_every_field_was_reviewed(self) -> None:
-        assert (
-            set(AIRequestCostLineItem.model_fields) == REVIEWED_LINE_ITEM_FIELDS
-        ), REVIEW_MESSAGE
-        assert (
-            set(AIRequestCostReport.model_fields) == REVIEWED_REPORT_FIELDS
-        ), REVIEW_MESSAGE
-
-    def test_the_event_adds_no_field_of_its_own(self) -> None:
-        with request_cost_scope("unit") as scope:
-            execute_observed_call(
-                observability_middleware=NoOpObservabilityMiddleware(),
-                callable_build_call_context=lambda: _context(),
-                callable_execute=lambda: "ok",
-                callable_build_result_summary=lambda result, ms: _summary(),
-            )
-        report = scope.report
-        assert report is not None
-        dict_event: dict[str, Any] = report.to_event_fields()
-        (call,) = dict_event["calls"]
-        assert set(call) <= REVIEWED_LINE_ITEM_FIELDS, REVIEW_MESSAGE
-        # The event's own keys are derived from reviewed fields.
-        derived: set[str] = {
-            "calls_count",
-            "currency",
-            "event_time_utc",
-            "purpose",
-            "served_by",
-            "service",
-            "tenant",
-        }
-        top_level: set[str] = {key for key in dict_event if not key.startswith("tag_")}
-        assert top_level <= (REVIEWED_REPORT_FIELDS | derived), REVIEW_MESSAGE
-
     def test_prompt_answer_and_error_text_stay_out(
         self, cost_capture: _CaptureHandler
     ) -> None:

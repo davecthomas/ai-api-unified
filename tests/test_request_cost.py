@@ -47,6 +47,7 @@ from ai_api_unified.middleware.observability_runtime import (
 )
 from ai_api_unified.middleware.request_cost import (
     OBSERVABILITY_EVENT_REQUEST_COST,
+    AIRequestCostLineItem,
     RequestCostScope,
     build_line_item,
     current_request_cost_scope,
@@ -79,10 +80,12 @@ class _CaptureHandler(logging.Handler):
 def cost_capture() -> Iterator[_CaptureHandler]:
     handler = _CaptureHandler()
     logger = logging.getLogger(COST_LOGGER_NAME)
+    int_level_before: int = logger.level
     logger.addHandler(handler)
     logger.setLevel(logging.DEBUG)
     yield handler
     logger.removeHandler(handler)
+    logger.setLevel(int_level_before)
 
 
 def _err(reason: R | None, status: int | None = 503) -> AiProviderRequestError:
@@ -658,3 +661,121 @@ def test_concurrent_first_calls_make_one_org_lookup() -> None:
     with request_cost_scope("unit"):
         asyncio.run(_scenario())
     assert len(engine.list_org_threads) == 1
+
+
+# ── The record holds no text ────────────────────────────────────────────────
+
+# Every field of the request record, reviewed to hold no prompt text, answer
+# text, or exception message text: identifiers, counts, money, times, and
+# fixed labels only. `tags` holds the caller's own correlation values.
+REVIEWED_LINE_ITEM_FIELDS: frozenset[str] = frozenset(
+    {
+        "builtin_tool_unpriced",
+        "builtin_tool_usd",
+        "builtin_tool_uses",
+        "cache_write_12h_tokens",
+        "cache_write_1h_tokens",
+        "cache_write_30m_tokens",
+        "cache_write_5m_tokens",
+        "cached_input_tokens",
+        "call_id",
+        "elapsed_ms",
+        "error_type",
+        "estimated",
+        "fallback_reason",
+        "input_tokens",
+        "model",
+        "operation",
+        "outcome",
+        "output_tokens",
+        "pricing_effective_date",
+        "pricing_source",
+        "provider",
+        "provider_engine",
+        "provider_reported_model",
+        "provider_response_id",
+        "reasoning_tokens",
+        "role",
+        "route_method",
+        "route_tier",
+        "served",
+        "turn_id",
+        "usd_cost",
+    }
+)
+REVIEWED_REPORT_FIELDS: frozenset[str] = frozenset(
+    {
+        "billed_calls",
+        "cache_hit",
+        "caller_id",
+        "calls",
+        "classifier_usd",
+        "elapsed_ms",
+        "estimated_calls",
+        "failed_calls",
+        "operation",
+        "request_id",
+        "served_by_engine",
+        "served_by_method",
+        "served_by_model",
+        "served_by_tier",
+        "session_id",
+        "started_at_utc",
+        "status",
+        "tags",
+        "total_usd",
+        "unpriced_calls",
+        "usd_saved",
+        "wasted_usd",
+        "workflow_id",
+    }
+)
+REVIEW_MESSAGE: str = (
+    "The request record gained or lost a field. A new field must hold no "
+    "prompt text, answer text, or exception message text (and no digest of "
+    "any of them). Once checked, add it to the reviewed set in this test."
+)
+
+
+class TestTheRecordHoldsNoText:
+    def test_every_field_was_reviewed(self) -> None:
+        assert (
+            set(AIRequestCostLineItem.model_fields) == REVIEWED_LINE_ITEM_FIELDS
+        ), REVIEW_MESSAGE
+        assert (
+            set(AIRequestCostReport.model_fields) == REVIEWED_REPORT_FIELDS
+        ), REVIEW_MESSAGE
+
+    def test_the_event_adds_no_field_of_its_own(self) -> None:
+        with request_cost_scope("unit") as scope:
+            execute_observed_call(
+                observability_middleware=NoOpObservabilityMiddleware(),
+                callable_build_call_context=lambda: _context(),
+                callable_execute=lambda: "ok",
+                callable_build_result_summary=lambda result, ms: (
+                    AiApiCallResultSummaryModel(
+                        provider_elapsed_ms=ms,
+                        provider_prompt_tokens=1000,
+                        provider_completion_tokens=500,
+                        provider_reported_model="provider-model-2026-01-15",
+                        provider_response_id="answer-123",
+                    )
+                ),
+            )
+        report = scope.report
+        assert report is not None
+        dict_event: dict[str, Any] = report.to_event_fields()
+        (call,) = dict_event["calls"]
+        assert set(call) <= REVIEWED_LINE_ITEM_FIELDS, REVIEW_MESSAGE
+        # The event's own keys are derived from reviewed fields.
+        derived: set[str] = {
+            "calls_count",
+            "currency",
+            "event_time_utc",
+            "purpose",
+            "served_by",
+            "service",
+            "tenant",
+        }
+        top_level: set[str] = {key for key in dict_event if not key.startswith("tag_")}
+        assert top_level <= (REVIEWED_REPORT_FIELDS | derived), REVIEW_MESSAGE

@@ -4697,7 +4697,7 @@ names the last one.
 
 The library copies no prompt text, answer text, or exception message into
 the request record. It writes ids, token counts, costs, times, and fixed
-labels. A test (`tests/test_provider_reported_model.py`) fails when someone
+labels. A test (`tests/test_request_cost.py`) fails when someone
 adds a field without that check.
 
 Two kinds of value come from outside the library, and it stores them as
