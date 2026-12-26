@@ -11,8 +11,8 @@ version lives in `pyproject.toml` (see the README release section).
 - `AIBatchResultItem.uncharged` is `True` on a batch request that Claude
   declined and Anthropic does not bill. The item still holds the tokens the
   provider reported, so leave them out of a cost you work out yourself.
-- `AiProviderRefusalError` has a `usage` attribute when Anthropic bills the
-  refusal.
+- `AiProviderRefusalError.usage` holds the tokens the provider bills for the
+  declined request. It is `None` when the provider bills nothing.
 
 ### Fixed
 

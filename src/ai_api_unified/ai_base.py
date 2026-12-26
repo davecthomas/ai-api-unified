@@ -45,6 +45,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     ValidationError,
     field_validator,
     model_validator,
@@ -905,6 +906,14 @@ class AITurnResult(BaseModel):
     # extend_messages_with_turn carries it to the next call of a turn that is
     # not finished, so its files are still there.
     container_id: str | None = None
+    # The part of `usage` the provider bills, or None for all of it. Less than
+    # all when Claude declined and the refusal is not billed.
+    _billed_usage: AITokenUsage | None = PrivateAttr(default=None)
+
+    def _usage_to_bill(self) -> AITokenUsage:
+        """The tokens of this turn that the provider bills."""
+        # Normal return: all of them, unless the engine set the billed part.
+        return self.usage if self._billed_usage is None else self._billed_usage
 
 
 class AIConversationStreamEvent(BaseModel):
@@ -7006,9 +7015,15 @@ class AIBaseCompletions(AIBase):
                 to run a tool.
         """
         if turn.finish_reason == AIFinishReason.REFUSAL:
-            raise AiProviderRefusalError(
+            error: AiProviderRefusalError = AiProviderRefusalError(
                 f"The provider declined the request for model '{self.model_name}'."
             )
+            usage_billed: AITokenUsage = turn._usage_to_bill()
+            if usage_billed != AITokenUsage():
+                # The turn's own call is already on the cost record; this is
+                # for the caller.
+                error.usage = usage_billed
+            raise error
         if turn.finish_reason == AIFinishReason.PAUSED:
             raise AiProviderTurnPausedError(
                 f"Model '{self.model_name}' was still running built-in tools "

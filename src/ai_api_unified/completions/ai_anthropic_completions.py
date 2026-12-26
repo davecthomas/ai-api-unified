@@ -1088,8 +1088,7 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         report: AIBuiltinToolReport = AIToolAdapterAnthropic.report(
             list_raw_blocks, offered_kinds=set_offered_kinds
         )
-        # Normal return with the provider-neutral turn result.
-        return AITurnResult(
+        turn: AITurnResult = AITurnResult(
             text=str_text if str_text else None,
             thinking_text=str_thinking_text or None,
             tool_calls=list_tool_calls,
@@ -1104,6 +1103,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             builtin_tool_calls=report.calls,
             container_id=self._container_id(response),
         )
+        if self._is_unbilled_response(response):
+            turn._billed_usage = AITokenUsage()
+        # Normal return with the provider-neutral turn result.
+        return turn
 
     @staticmethod
     def _container_id(response: Any) -> str | None:
@@ -1181,7 +1184,19 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         )
 
     @staticmethod
-    def _merge_resumed_turns(list_turns: list[AITurnResult]) -> AITurnResult:
+    def _sum_usages(list_usages: list[AITokenUsage]) -> AITokenUsage:
+        """Adds up usages; a count that none of them reports stays None."""
+        dict_usage: dict[str, int] = {}
+        # Loop over the counts each usage reports.
+        for usage in list_usages:
+            for str_field, value in usage.model_dump().items():
+                if isinstance(value, int):
+                    dict_usage[str_field] = dict_usage.get(str_field, 0) + value
+        # Normal return with the total.
+        return AITokenUsage(**dict_usage)
+
+    @classmethod
+    def _merge_resumed_turns(cls, list_turns: list[AITurnResult]) -> AITurnResult:
         """
         One turn from a paused turn and its resumes: their blocks in order,
         so the caller replays one assistant turn, with their text, tool
@@ -1193,15 +1208,10 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
             return list_turns[0]
         list_raw_blocks: list[Any] = []
         list_tool_calls: list[AIToolCall] = []
-        dict_usage: dict[str, int] = {}
         # Loop over the turns, adding each to the whole.
         for turn in list_turns:
             list_raw_blocks.extend(turn.raw_content or [])
             list_tool_calls.extend(turn.tool_calls)
-            # Loop over the usage counts the turn reported.
-            for str_field, value in turn.usage.model_dump().items():
-                if isinstance(value, int):
-                    dict_usage[str_field] = dict_usage.get(str_field, 0) + value
         # Read from all the blocks together: a pause can fall between a
         # tool's request and its result, which are one call.
         report: AIBuiltinToolReport = AIToolAdapterAnthropic.report(
@@ -1214,14 +1224,13 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
         str_thinking_text: str = "\n\n".join(
             turn.thinking_text for turn in list_turns if turn.thinking_text
         )
-        # Normal return with the merged turn.
-        return list_turns[-1].model_copy(
+        merged: AITurnResult = list_turns[-1].model_copy(
             update={
                 "text": str_text or None,
                 "thinking_text": str_thinking_text or None,
                 "tool_calls": list_tool_calls,
                 "raw_content": list_raw_blocks,
-                "usage": AITokenUsage(**dict_usage),
+                "usage": cls._sum_usages([turn.usage for turn in list_turns]),
                 "builtin_tool_uses": report.uses,
                 "sources": report.sources,
                 "builtin_tool_calls": report.calls,
@@ -1235,6 +1244,13 @@ class AiAnthropicCompletions(AIAnthropicBase, AIBaseCompletions):
                 ),
             }
         )
+        # The paused calls are billed even when the last one is an unbilled
+        # refusal.
+        merged._billed_usage = cls._sum_usages(
+            [turn._usage_to_bill() for turn in list_turns]
+        )
+        # Normal return with the merged turn.
+        return merged
 
     def _build_structured_messages(
         self,

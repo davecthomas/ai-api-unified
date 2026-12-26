@@ -27,7 +27,11 @@ from ..thinking import (
     nova_thinking_capabilities,
     nova_thinking_request_fields,
 )
-from .ai_bedrock_streams import ConverseTurnRebuilder, bedrock_stream_interrupter
+from .ai_bedrock_streams import (
+    ConverseTurnRebuilder,
+    bedrock_stream_interrupter,
+    delta_has_content,
+)
 from .ai_bedrock_tools import SERVER_TOOL_USE_TYPE, AIToolAdapterBedrock
 from .ai_conversation_stream import OpenTurnStream, stream_conversation_turn
 from .ai_tool_adapter import AIToolRequest
@@ -1299,10 +1303,12 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             # Loop through ConverseStream events so callers see text as it arrives.
             for event in response.get("stream", []):
                 if "contentBlockDelta" in event:
-                    dict_stream_state["bool_had_output"] = True
-                    str_chunk_text: str = (
-                        event["contentBlockDelta"].get("delta", {}).get("text", "")
+                    dict_delta: dict[str, Any] = (
+                        event["contentBlockDelta"].get("delta") or {}
                     )
+                    if delta_has_content(dict_delta):
+                        dict_stream_state["bool_had_output"] = True
+                    str_chunk_text: str = dict_delta.get("text", "")
                     if str_chunk_text:
                         dict_stream_state["int_chunk_count"] += 1
                         dict_stream_state["list_text_parts"].append(str_chunk_text)
@@ -2389,8 +2395,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         )
         str_text: str = "".join(list_text_parts)
         report: AIBuiltinToolReport = AIToolAdapterBedrock.report(list_content)
-        # Normal return with the provider-neutral turn result.
-        return AITurnResult(
+        turn: AITurnResult = AITurnResult(
             text=str_text if str_text else None,
             thinking_text="\n\n".join(list_thinking_parts) or None,
             tool_calls=list_tool_calls,
@@ -2401,6 +2406,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             sources=report.sources,
             builtin_tool_calls=report.calls,
         )
+        if self._is_unbilled_converse_response(dict_response):
+            turn._billed_usage = AITokenUsage()
+        # Normal return with the provider-neutral turn result.
+        return turn
 
     def _observed_converse_turn_result(
         self, dict_response: dict[str, Any]

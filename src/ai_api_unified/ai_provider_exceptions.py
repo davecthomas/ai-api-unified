@@ -12,6 +12,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from ai_api_unified.ai_base import AITokenUsage
     from ai_api_unified.middleware.request_cost import AIRequestCostReport
 
 
@@ -338,9 +339,12 @@ class AiProviderRefusalError(AiProviderRuntimeError):
     handlers keep working. Not an AiProviderRequestError: a fallback chain
     does not move a refused request to another model.
 
-    When Anthropic bills a prompt that Claude declined, the error has a
-    `usage` attribute with the tokens, and the failed call is costed.
+    Attributes:
+        usage: The tokens the provider bills for the declined request, or None
+            when it bills none or reported none.
     """
+
+    usage: AITokenUsage | None = None
 
 
 class AiProviderTurnPausedError(AiProviderRuntimeError):

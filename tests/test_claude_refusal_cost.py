@@ -267,11 +267,58 @@ def test_a_claude_refusal_costs_what_anthropic_bills(
     )
 
 
-def test_a_billed_refusal_error_carries_its_usage() -> None:
-    client = _anthropic(_message("bio", False), stream=False)
+WEB_SEARCH: AICompletionsPromptParamsBase = AICompletionsPromptParamsBase(
+    builtin_tools=["web_search"]
+)
+
+# (whether the answer arrives as a stream, a call that raises on a refusal)
+RAISING_PATHS: dict[str, tuple[bool, Callable[[Any], Any]]] = {
+    "send_prompt": (False, lambda c: c.send_prompt("x")),
+    "asend_prompt": (False, lambda c: asyncio.run(c.asend_prompt("x"))),
+    "strict_schema_prompt": (False, lambda c: c.strict_schema_prompt("x", _Answer)),
+    "send_prompt_builtin_tools": (
+        False,
+        lambda c: c.send_prompt("x", other_params=WEB_SEARCH),
+    ),
+    "asend_prompt_builtin_tools": (
+        False,
+        lambda c: asyncio.run(c.asend_prompt("x", other_params=WEB_SEARCH)),
+    ),
+    "send_prompt_streaming_builtin_tools": (
+        True,
+        lambda c: list(c.send_prompt_streaming("x", other_params=WEB_SEARCH)),
+    ),
+}
+
+
+@pytest.mark.parametrize("str_path", list(RAISING_PATHS))
+@pytest.mark.parametrize(("str_category", "bool_output", "bool_billed"), REFUSALS)
+def test_a_refusal_error_has_the_tokens_the_provider_bills(
+    str_path: str, str_category: str | None, bool_output: bool, bool_billed: bool
+) -> None:
+    bool_stream, callable_call = RAISING_PATHS[str_path]
+    client = _anthropic(_message(str_category, bool_output), stream=bool_stream)
     with pytest.raises(AiProviderRefusalError) as caught:
-        client.send_prompt("x")
-    assert caught.value.usage.input_tokens == INT_INPUT
+        callable_call(client)
+    if bool_billed:
+        assert caught.value.usage.input_tokens == INT_INPUT
+    else:
+        assert caught.value.usage is None
+
+
+@pytest.mark.parametrize(
+    ("str_category", "int_billed"), [("cyber", INT_INPUT), ("bio", 2 * INT_INPUT)]
+)
+def test_a_resumed_turn_that_ends_in_a_refusal_has_only_its_billed_tokens(
+    str_category: str, int_billed: int
+) -> None:
+    paused = _message(None, True)
+    paused.stop_reason, paused.stop_details = "pause_turn", None
+    client = _anthropic(paused, stream=False)
+    client.client.messages.create.side_effect = [paused, _message(str_category, False)]
+    with pytest.raises(AiProviderRefusalError) as caught:
+        client.send_prompt("x", other_params=WEB_SEARCH)
+    assert caught.value.usage.input_tokens == int_billed
 
 
 def test_an_unbilled_refusal_still_reports_its_tokens_to_the_caller() -> None:
@@ -440,6 +487,47 @@ def test_a_bedrock_claude_refusal_costs_what_aws_bills(
         client,
         _cost("bedrock", BEDROCK_MODEL, bool_output) if bool_billed else None,
     )
+
+
+@pytest.mark.parametrize(
+    "str_path", ["send_prompt_streaming", "send_conversation_streaming"]
+)
+@pytest.mark.parametrize(
+    "dict_delta",
+    [{"text": ""}, {}, {"reasoningContent": {"text": ""}}],
+    ids=["text", "nothing", "reasoning"],
+)
+def test_an_empty_bedrock_delta_is_not_output(
+    str_path: str, dict_delta: dict[str, Any]
+) -> None:
+    dict_response = _converse("cyber", False)
+    client = _bedrock(dict_response)
+
+    def _open(**_: Any) -> dict[str, Any]:
+        event = {"contentBlockDelta": {"contentBlockIndex": 0, "delta": dict_delta}}
+        return {
+            "stream": iter([event, *_converse_stream(dict_response)["stream"]]),
+        }
+
+    client.client.converse_stream.side_effect = _open
+    BEDROCK_PATHS[str_path](client)
+    _assert_recorded(client, None)
+
+
+def test_bedrock_reasoning_before_a_refusal_is_output() -> None:
+    dict_response = _converse("cyber", False)
+    client = _bedrock(dict_response)
+    event = {
+        "contentBlockDelta": {
+            "contentBlockIndex": 0,
+            "delta": {"reasoningContent": {"text": "Hm."}},
+        }
+    }
+    client.client.converse_stream.side_effect = lambda **_: {
+        "stream": iter([event, *_converse_stream(dict_response)["stream"]])
+    }
+    list(client.send_prompt_streaming("x"))
+    _assert_recorded(client, _cost("bedrock", BEDROCK_MODEL, False))
 
 
 def _request(client: Any) -> dict[str, Any]:

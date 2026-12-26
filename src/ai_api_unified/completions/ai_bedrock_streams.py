@@ -30,6 +30,18 @@ FROZENSET_BLOCKED_STOP_REASONS: frozenset[str] = frozenset(
 )
 
 
+def delta_has_content(dict_delta: dict[str, Any]) -> bool:
+    """
+    Whether a contentBlockDelta's delta brings anything: `{"text": ""}` and
+    `{"reasoningContent": {"text": ""}}` do not.
+    """
+    # Normal return: each value is the content or a dict of its fields.
+    return any(
+        any(value.values()) if isinstance(value, dict) else bool(value)
+        for value in dict_delta.values()
+    )
+
+
 @dataclass
 class _StreamedBlock:
     """One content block, as its deltas arrive."""
