@@ -396,6 +396,12 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_media_typed_errors.py": ("core", "embeddings", "middleware"),
     "test_capability_startup_checks.py": ("core", "embeddings", "images", "voice"),
     "test_billed_failures.py": ("middleware", "pricing", "completions", "core"),
+    "test_claude_refusal_cost.py": (
+        "middleware",
+        "completions",
+        "engine_anthropic",
+        "engine_bedrock",
+    ),
     "test_discarded_answers_billed.py": (
         "middleware",
         "completions",

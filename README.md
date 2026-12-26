@@ -1,4 +1,4 @@
-# ai-api-unified 4.29.0
+# ai-api-unified 4.30.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -1858,6 +1858,9 @@ report.calls[0].batch_id    # job.batch_id
   item names that model in `provider_reported_model`.
 - The provider does not bill requests that errored, expired, or were canceled,
   so they add nothing.
+- A request Claude declined comes back as `succeeded`. When Anthropic does not
+  bill it, the result item has `uncharged` set and adds nothing. Leave out its
+  tokens if you work out a cost from the items yourself.
 - A batch submitted outside this library can run built-in tools. Anthropic
   gives no batch discount on web searches, so they add their regular fee.
 - `unpriced_requests` on the call counts succeeded requests that `total_usd`
@@ -4629,12 +4632,26 @@ dimension, such as a feature or an experiment arm, is a caller tag: see
 `observability_tags` under Observability.
 
 A failed attempt is a line item with no cost and no tokens; it still counts
-as a call. A failed attempt the provider billed, a structured answer that
-could not be parsed or validated (`StructuredOutputValidationError`) or a
-truncated one (`StructuredResponseTokenLimitError`), keeps the usage the
-exception carries, so the report prices it and counts it in `billed_calls`
-and `wasted_usd`; its per-call cost event has `outcome: "error"`.
+as a call. When the provider billed the failed attempt, the exception has its
+usage. The report then prices it and counts it in `billed_calls` and
+`wasted_usd`, and its per-call cost event has `outcome: "error"`. This covers:
+
+- a structured answer that could not be parsed or validated
+  (`StructuredOutputValidationError`)
+- a truncated structured answer (`StructuredResponseTokenLimitError`)
+- a prompt Claude declined, when Anthropic bills it (`AiProviderRefusalError`)
+
 The ledger records calls whether or not the observability middleware is on.
+
+Anthropic and AWS do not bill a request Claude declined before any output when
+the refusal's category is `cyber`, `cryptanalysis`, or `general_harms`, or when
+it has no category. They bill every other refusal: one partway through an
+answer, or one in the category `bio`, `frontier_llm`, or `reasoning_extraction`.
+From 4.30.0 the record follows that rule on every call. The library counts a
+category it does not know as billed.
+
+An unbilled refusal has no cost and does not count in `billed_calls`. When the
+call returns a result, its `usage` still holds the tokens the provider reported.
 
 `unpriced_calls` counts the billed calls with no cost on record, so
 `total_usd` understates the request by their cost. **Check it before you read

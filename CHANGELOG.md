@@ -4,6 +4,32 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.30.0
+
+### Added
+
+- `AIBatchResultItem.uncharged` is `True` on a batch request that Claude
+  declined and Anthropic does not bill. The item still holds the tokens the
+  provider reported, so leave them out of a cost you work out yourself.
+- `AiProviderRefusalError.usage` holds the tokens the provider bills for the
+  declined request. It is `None` when the provider bills nothing.
+
+### Fixed
+
+- The record had the wrong cost for requests Claude declined, on the Claude API
+  and on Bedrock. The provider bills one when Claude had started answering, or
+  when its category is `bio`, `frontier_llm`, or `reasoning_extraction`. On the
+  Claude API, `send_prompt()`, `asend_prompt()`, and `strict_schema_prompt()`
+  recorded every refusal as free. All other calls, batches included, recorded
+  every refusal as billed. The record now follows the provider's rule. A
+  refusal in a category this release does not know counts as billed.
+
+Requests to Claude on Bedrock now ask for the refusal's category, with
+`additionalModelResponseFieldPaths: ["/stop_details"]`. The library adds it to
+any paths you pass in `provider_options`. Bedrock takes ten paths, so if you
+pass ten the library adds none and counts every refusal as billed.
+This release renames and removes nothing.
+
 ## 4.29.0
 
 ### Added

@@ -27,10 +27,15 @@ from ..thinking import (
     nova_thinking_capabilities,
     nova_thinking_request_fields,
 )
-from .ai_bedrock_streams import ConverseTurnRebuilder, bedrock_stream_interrupter
+from .ai_bedrock_streams import (
+    ConverseTurnRebuilder,
+    bedrock_stream_interrupter,
+    delta_has_content,
+)
 from .ai_bedrock_tools import SERVER_TOOL_USE_TYPE, AIToolAdapterBedrock
 from .ai_conversation_stream import OpenTurnStream, stream_conversation_turn
 from .ai_tool_adapter import AIToolRequest
+from .claude_refusals import has_output, is_unbilled_refusal
 from ..builtin_tools import (
     AIBuiltinToolReport,
     builtin_tools_for_call,
@@ -106,6 +111,12 @@ _LOGGER: logging.Logger = logging.getLogger(__name__)
 # Converse's inline limits per image and per document (AWS Bedrock docs).
 INT_CONVERSE_MAX_IMAGE_BYTES: int = 3_750_000
 INT_CONVERSE_MAX_DOCUMENT_BYTES: int = 4_500_000
+# How Converse reports a Claude refusal, and the path of its details (AWS
+# "Fallback credit for refused requests").
+STOP_REASON_CONTENT_FILTERED: str = "content_filtered"
+REFUSAL_DETAILS_PATH: str = "/stop_details"
+# Converse refuses a request with more response field paths than this.
+INT_CONVERSE_MAX_RESPONSE_FIELD_PATHS: int = 10
 
 
 class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
@@ -925,8 +936,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                         ),
                         inferenceConfig=inference_config,
                         **dict_thinking_kwargs,
+                        **self._refusal_detail_kwargs(),
                     )
-                    list_answers.append(resp)
+                    if not self._is_unbilled_converse_response(resp):
+                        list_answers.append(resp)
                     str_stop_reason: str = (
                         str(resp.get("stopReason", "")).strip().lower()
                     )
@@ -1145,6 +1158,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                         ),
                         inferenceConfig=inference_config,
                         **dict_thinking_kwargs,
+                        **self._refusal_detail_kwargs(),
                     )
                     content = (
                         response.get("output", {}).get("message", {}).get("content", [])
@@ -1169,6 +1183,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                                 response
                             ),
                             **self._bedrock_reported_kwargs(response),
+                            uncharged=self._is_unbilled_converse_response(response),
                         )
                     )
                     # Normal return with raw Bedrock text output and provider usage metadata.
@@ -1264,6 +1279,8 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             "list_text_parts": [],
             "int_chunk_count": 0,
             "finish_reason": None,
+            "dict_model_fields": None,
+            "bool_had_output": False,
             "metadata_event": None,
             # What converse_stream returned: it holds the AWS request id.
             "dict_open_response": {},
@@ -1282,14 +1299,18 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 ),
                 inferenceConfig=inference_config,
                 **dict_thinking_kwargs,
+                **self._refusal_detail_kwargs(),
             )
             dict_stream_state["dict_open_response"] = response
             # Loop through ConverseStream events so callers see text as it arrives.
             for event in response.get("stream", []):
                 if "contentBlockDelta" in event:
-                    str_chunk_text: str = (
-                        event["contentBlockDelta"].get("delta", {}).get("text", "")
+                    dict_delta: dict[str, Any] = (
+                        event["contentBlockDelta"].get("delta") or {}
                     )
+                    if delta_has_content(dict_delta):
+                        dict_stream_state["bool_had_output"] = True
+                    str_chunk_text: str = dict_delta.get("text", "")
                     if str_chunk_text:
                         dict_stream_state["int_chunk_count"] += 1
                         dict_stream_state["list_text_parts"].append(str_chunk_text)
@@ -1297,6 +1318,9 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 elif "messageStop" in event:
                     dict_stream_state["finish_reason"] = str(
                         event["messageStop"].get("stopReason", "")
+                    )
+                    dict_stream_state["dict_model_fields"] = event["messageStop"].get(
+                        "additionalModelResponseFields"
                     )
                 elif "metadata" in event:
                     dict_stream_state["metadata_event"] = event["metadata"]
@@ -1329,6 +1353,11 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                     ),
                     **self._bedrock_reported_kwargs(
                         dict_stream_state["dict_open_response"]
+                    ),
+                    uncharged=self._is_unbilled_converse_stop(
+                        dict_stream_state["finish_reason"],
+                        dict_stream_state["dict_model_fields"],
+                        bool_had_output=dict_stream_state["bool_had_output"],
                     ),
                 )
             )
@@ -2183,6 +2212,86 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 caller_value=inference_config.get("temperature"),
             )
         )
+        dict_request_kwargs.update(
+            self._refusal_detail_kwargs(
+                dict_request_kwargs.get("additionalModelResponseFieldPaths")
+            )
+        )
+
+    @property
+    def _is_claude_model(self) -> bool:
+        """Whether the model id names an Anthropic Claude model."""
+        # Normal return; an application inference profile's id names no model.
+        return "anthropic.claude" in str(self.model or "").lower()
+
+    def _refusal_detail_kwargs(self, caller_paths: Any = None) -> dict[str, Any]:
+        """
+        Asks Converse for a Claude refusal's `stop_details`, which it leaves
+        out by default: the category in it decides whether AWS bills the
+        refusal. AWS ignores the path on an answer that has none.
+
+        Args:
+            caller_paths: The response field paths the caller asked for,
+                kept ahead of this one. A full list is sent as it is.
+
+        Returns:
+            The request's `additionalModelResponseFieldPaths`, or nothing for
+            another vendor's model.
+        """
+        if not self._is_claude_model:
+            # Early return: only Claude has the field.
+            return {}
+        list_paths: list[str] = list(caller_paths or [])
+        if (
+            REFUSAL_DETAILS_PATH not in list_paths
+            and len(list_paths) < INT_CONVERSE_MAX_RESPONSE_FIELD_PATHS
+        ):
+            list_paths.append(REFUSAL_DETAILS_PATH)
+        # Normal return with a new list, so the caller's own stays unchanged.
+        return {"additionalModelResponseFieldPaths": list_paths}
+
+    def _is_unbilled_converse_stop(
+        self,
+        str_stop_reason: str | None,
+        dict_model_fields: dict[str, Any] | None,
+        *,
+        bool_had_output: bool,
+    ) -> bool:
+        """
+        Whether AWS bills nothing for an answer that stopped this way: Claude
+        declined before any output, in a category AWS does not bill. Converse
+        reports a refusal as `content_filtered`.
+
+        Args:
+            str_stop_reason: The Converse stop reason.
+            dict_model_fields: The answer's `additionalModelResponseFields`,
+                which hold the refusal's `stop_details`.
+            bool_had_output: Whether the answer had any content.
+        """
+        dict_fields: dict[str, Any] = dict_model_fields or {}
+        # Normal return: only a Claude refusal can be unbilled. Without the
+        # field, the category is unknown, so the refusal counts as billed.
+        return (
+            self._is_claude_model
+            and (str_stop_reason or "").strip().lower() == STOP_REASON_CONTENT_FILTERED
+            and "stop_details" in dict_fields
+            and is_unbilled_refusal(
+                dict_fields["stop_details"], bool_had_output=bool_had_output
+            )
+        )
+
+    def _is_unbilled_converse_response(self, dict_response: dict[str, Any]) -> bool:
+        """_is_unbilled_converse_stop for a whole Converse response."""
+        dict_message: dict[str, Any] = (dict_response.get("output") or {}).get(
+            "message"
+        ) or {}
+        # Normal return: a refusal before any output has no content, or only
+        # an empty text block.
+        return self._is_unbilled_converse_stop(
+            dict_response.get("stopReason"),
+            dict_response.get("additionalModelResponseFields"),
+            bool_had_output=has_output(dict_message.get("content")),
+        )
 
     def _converse_temperature_reject_reason(
         self, dict_request_kwargs: dict[str, Any]
@@ -2294,8 +2403,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
         )
         str_text: str = "".join(list_text_parts)
         report: AIBuiltinToolReport = AIToolAdapterBedrock.report(list_content)
-        # Normal return with the provider-neutral turn result.
-        return AITurnResult(
+        turn: AITurnResult = AITurnResult(
             text=str_text if str_text else None,
             thinking_text="\n\n".join(list_thinking_parts) or None,
             tool_calls=list_tool_calls,
@@ -2306,6 +2414,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             sources=report.sources,
             builtin_tool_calls=report.calls,
         )
+        if self._is_unbilled_converse_response(dict_response):
+            turn._billed_usage = AITokenUsage()
+        # Normal return with the provider-neutral turn result.
+        return turn
 
     def _observed_converse_turn_result(
         self, dict_response: dict[str, Any]
@@ -2330,6 +2442,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 **uses_metadata(turn_result.builtin_tool_uses),
             },
             **self._bedrock_reported_kwargs(dict_response),
+            uncharged=self._is_unbilled_converse_response(dict_response),
         )
 
     def _build_conversation_observability_metadata(
@@ -3077,6 +3190,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 **self._cache_write_kwargs(dict_response),
                 provider_total_tokens=usage.total_tokens,
                 **self._bedrock_reported_kwargs(dict_response),
+                uncharged=self._is_unbilled_converse_response(dict_response),
             )
 
         observed_result: AiApiObservedCompletionsResultModel[

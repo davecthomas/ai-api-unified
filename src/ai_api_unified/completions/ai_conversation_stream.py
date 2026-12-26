@@ -284,11 +284,14 @@ def stream_conversation_turn(
     dict_input_metadata["response_streaming"] = True
 
     def _known_usage() -> AITokenUsage | None:
-        """The tokens reported so far, or None when there are none yet."""
+        """
+        The billed tokens reported so far, or None when there are none: none
+        yet, or a refusal the provider does not bill.
+        """
         try:
             usage: AITokenUsage = callable_observe(
                 rebuilder.response()
-            ).return_value.usage
+            ).return_value._usage_to_bill()
         except Exception:
             # Early return: a half-read response that cannot be built must
             # not hide the failure that cut it short.
