@@ -297,6 +297,15 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_speech_to_speech_openai_realtime.py": ("speech_to_speech", "engine_openai"),
     "test_speech_to_speech_nonmock.py": ("speech_to_speech", "engine_bedrock"),
     "test_bedrock_claude_strict_schema.py": ("completions", "engine_bedrock"),
+    "test_bedrock_claude_structured_output.py": (
+        "completions",
+        "classification",
+        "engine_bedrock",
+    ),
+    "test_bedrock_claude_structured_output_nonmock.py": (
+        "completions",
+        "engine_bedrock",
+    ),
     "test_openai_compatible_completions.py": ("completions", "engine_openai"),
     "test_azure_openai_completions.py": ("completions", "engine_openai"),
     "test_azure_openai_nonmock.py": ("completions", "engine_openai"),

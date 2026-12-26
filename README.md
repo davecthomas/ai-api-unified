@@ -1,4 +1,4 @@
-# ai-api-unified 4.24.0
+# ai-api-unified 4.25.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -69,7 +69,7 @@ models is a configuration change: set the capability's engine and model in
 | Classification | OpenAI Decisions API | `openai-decisions` | `gpt-6-luna` (default) |
 | Classification | Google Gemini Decisions API | `google-gemini-decisions` | `gemini-decision-1` (default) |
 | Classification | TypeSafe Jev | `jev` | `jev-latest` (default), `jev-1.14.0`, `jev-1.13.0` |
-| Classification | Any completions engine with structured output | `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` | the engine's completions models above; on Bedrock, only Ergo, DeepSeek V3.2, Qwen, and GLM |
+| Classification | Any completions engine with structured output | `openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`, `anthropic` | the engine's completions models above; on Bedrock, only Claude, Ergo, DeepSeek V3.2, Qwen, and GLM |
 | Images | OpenAI | `openai` | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst` (default), `gpt-image-2.5-flare`, `gpt-image-2` ⚠ until 2027-02-10 |
 | Images | Google | `google-gemini` | `gemini-nano-banana-3`, `gemini-nano-banana-2.1` (default), `gemini-3.1-flash-image` ⚠, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-2.5-flash-image` ⚠ until 2027-03-15 |
 | Images | Amazon Bedrock: Nova Canvas | `nova-canvas`, `bedrock`, `nova` | none: `amazon.nova-canvas-v1:0` retired 2026-09-30 |
@@ -739,8 +739,8 @@ accumulates internally above its non-streaming budget); `openai` and
 `openai-responses` use the `json_schema` response format in schema-guided
 mode; `openai-compatible` uses `json_schema`, or `json_object` with the
 schema in the system prompt; `google-gemini` uses `response_json_schema`;
-Bedrock uses Converse `outputConfig` on the models AWS supports (Claude 4.5
-and Opus 4.6, DeepSeek V3.2, Qwen3, and GLM).
+Bedrock uses Converse `outputConfig` on Claude 4.5, Opus 4.6, and every
+Claude 5 model, and on Ergo, DeepSeek V3.2, Qwen3, and GLM.
 
 ```python
 result = client.send_structured_output(
@@ -798,6 +798,22 @@ Claude, the library moves these into the field's `description`:
 `response_model`, an answer that breaks one raises
 `StructuredOutputValidationError`. With `response_schema`, check the answer
 yourself.
+
+AWS adds its own limits to [structured output on
+Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html),
+and rejects a request that breaks one:
+
+- At most 12 optional fields, counting nested objects. A field with a default
+  is optional, and so is the `prompt` field every `AIStructuredPrompt` has.
+- At most 16 fields that allow more than one type, such as `str | None`.
+- No schema that refers to itself.
+
+Claude Opus 5.6 and Sonnet 5.6 have no limit on optional fields or on fields
+with more than one type.
+
+The first call with a new schema can take about 90 seconds while AWS prepares
+it. AWS then keeps it for 24 hours. boto3 stops waiting after 60 seconds by
+default, so pass `request_timeout_seconds=120.0` or more.
 
 ### Tool-use conversations (send_conversation)
 
@@ -2635,7 +2651,7 @@ bills every input token.
 | `openai`, `openai-responses`, `openai-compatible` | Structured output (a one-field enum schema) | Every model the engine lists |
 | `claude` | Structured output | Every model the engine lists |
 | `google-gemini` | Structured output | Every model the engine lists |
-| `bedrock`, `anthropic` | Structured output | Models whose capabilities include `supports_structured_output`. Of the models this README lists for Bedrock, those are Ergo, DeepSeek V3.2, Qwen, and GLM. Nova, DeepSeek R1, and the Claude 5 models cannot classify there. Bedrock's Claude 4.5 and Opus 4.6 ids can, though the library does not list them. The engine has no default that can classify, so name a model |
+| `bedrock`, `anthropic` | Structured output | Models whose capabilities include `supports_structured_output`. Of the models this README lists for Bedrock, those are Claude, Ergo, DeepSeek V3.2, Qwen, and GLM. Nova and DeepSeek R1 cannot classify there. Bedrock's Claude 4.5 and Opus 4.6 ids can, though the library does not list them. The engine has no default that can classify, so name a model. The first call with a new set of choices can take about 90 seconds; see [AWS's limits](#structured-output-extraction-send_structured_output) |
 
 Through structured output, a predicate answer is a hard yes or no
 (`probability` 1.0 or 0.0) and a score is the picked level's position on the
@@ -4766,6 +4782,10 @@ open-weight models use native structured output, and the rest (Sonnet 4.6,
 Claude 4.7 and later, DeepSeek R1) send a plain request and extract the JSON
 from the reply. Claude 4.7 and later also get no `temperature`, which they
 reject.
+
+The plain request takes images on Claude and is free of AWS's schema limits,
+but nothing holds the reply to the schema until the library checks it. On a
+Claude 5 model, call `send_structured_output` to have AWS enforce the schema.
 
 ## Testing
 

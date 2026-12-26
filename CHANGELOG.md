@@ -4,6 +4,23 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.25.0
+
+### Added
+
+- `send_structured_output` works on the Claude 5 models on Bedrock: Fable 5.1
+  and 5.2, Opus 5, 5.5, and 5.6, Sonnet 5, 5.5, and 5.6, and Haiku 5.5. The
+  library refused them before calling AWS.
+- Those nine models can classify on the `bedrock` and `anthropic` engines, and
+  `get_model_catalog()` lists that use for them.
+- The README gives AWS's limits for structured output: 12 optional fields, 16
+  fields with more than one type, and about 90 seconds for the first call with
+  a new schema.
+
+`strict_schema_prompt` is unchanged. On Claude 5 it still sends a plain
+request, so it keeps taking images, the call's thinking level, and schemas
+past those limits.
+
 ## 4.24.0
 
 ### Added
