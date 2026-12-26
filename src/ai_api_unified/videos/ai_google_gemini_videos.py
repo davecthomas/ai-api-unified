@@ -589,6 +589,10 @@ class AIGoogleGeminiVideos(AIGoogleBase, AIBaseVideos):
                 generated_video_count=google_properties.num_videos,
                 total_output_bytes=0,
                 dict_metadata={"job_status": job.status.value},
+                # Omni bills by tokens and reports them with the finished
+                # video, so its cost is on that later call. Veo bills by the
+                # second, which the library has no price for.
+                uncharged=bool_omni,
             )
 
         observed_result: AiApiObservedVideosResultModel[AIVideoGenerationJob] = (

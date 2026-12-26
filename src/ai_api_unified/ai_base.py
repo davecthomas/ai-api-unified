@@ -2659,6 +2659,9 @@ class AiApiObservedVideosResultModel(Generic[VideosReturnType]):
     dict_metadata: Mapping[str, ObservabilityMetadataValue] = field(
         default_factory=dict
     )
+    # True when the provider does not charge for this call by itself, such
+    # as a submit whose cost it reports when the video is fetched.
+    uncharged: bool = False
 
     def __post_init__(self) -> None:
         """
@@ -9129,6 +9132,7 @@ class AIBaseVideos(AIBase):
                 "total_output_bytes": observed_result.total_output_bytes,
                 **observed_result.dict_metadata,
             },
+            uncharged=observed_result.uncharged,
         )
 
     def _resolve_video_output_dir(

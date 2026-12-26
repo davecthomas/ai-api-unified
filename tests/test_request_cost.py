@@ -608,6 +608,23 @@ class TestAnswerWithNoUsage:
         )
         assert item.outcome == "ok" and not item.billed and not item.unpriced
 
+    def test_a_call_its_engine_marks_uncharged_is_not_billed(self) -> None:
+        summary = replace(_no_usage_summary(None, 1.0), uncharged=True)
+        item = build_line_item(
+            call_context=_context_for("submit_video_generation"),
+            call_result_summary=summary,
+            float_elapsed_ms=1.0,
+        )
+        assert item.uncharged and not item.billed and not item.unpriced
+
+    def test_an_uncharged_call_that_reports_usage_is_billed(self) -> None:
+        item = build_line_item(
+            call_context=_context_for("download_video_result", model="gpt-5.4"),
+            call_result_summary=_summary(None, 1.0),
+            float_elapsed_ms=1.0,
+        )
+        assert item.uncharged and item.billed and item.usd_cost == GPT_COST
+
 
 class TestPriceMultiplier:
     def test_the_multiplier_scales_the_whole_token_cost(self) -> None:
@@ -1050,6 +1067,7 @@ REVIEWED_LINE_ITEM_FIELDS: frozenset[str] = frozenset(
         "route_tier",
         "served",
         "turn_id",
+        "uncharged",
         "usd_cost",
     }
 )

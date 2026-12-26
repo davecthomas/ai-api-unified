@@ -73,9 +73,10 @@ LINE_ITEM_OUTCOME_OK: str = "ok"
 LINE_ITEM_OUTCOME_ERROR: str = "error"
 REQUEST_STATUS_OK: str = "ok"
 REQUEST_STATUS_ERROR: str = "error"
-# Operations no provider charges for: counting tokens and downloading a
-# finished video. An answer to any other operation was charged for, whether
-# or not the provider reported usage with it.
+# Operations no provider charges for by themselves: counting tokens and
+# downloading a finished video. An answer to any other operation was charged
+# for, whether or not the provider reported usage with it, unless its engine
+# marks the call's summary `uncharged`.
 FROZENSET_UNCHARGED_OPERATIONS: frozenset[str] = frozenset(
     {"count_tokens", "download_video_result"}
 )
@@ -213,6 +214,10 @@ class AIRequestCostLineItem(BaseModel):
     builtin_tool_unpriced: tuple[str, ...] = ()
     provider_reported_model: str | None = None
     provider_response_id: str | None = None
+    # True when the provider does not charge for this call by itself: a
+    # token count, a download, or a submit whose cost the provider reports
+    # with a later call. An answer with no usage is then not billed.
+    uncharged: bool = False
 
     @property
     def unpriced(self) -> bool:
@@ -235,12 +240,10 @@ class AIRequestCostLineItem(BaseModel):
         charged for, so it is billed and, with no cost, unpriced. A failed
         call whose exception carried usage (a billed answer the library
         could not use) is billed too; a 529 or a connection error is not.
-        An answer to an operation no provider charges for is not billed.
+        An answer the provider does not charge for by itself (`uncharged`)
+        is billed only when it reported usage.
         """
-        if (
-            self.outcome == LINE_ITEM_OUTCOME_OK
-            and self.operation not in FROZENSET_UNCHARGED_OPERATIONS
-        ):
+        if self.outcome == LINE_ITEM_OUTCOME_OK and not self.uncharged:
             # Early return: the provider answered, so someone charged.
             return True
         # Normal return: any usage or reported cost means someone charged.
@@ -733,6 +736,10 @@ def build_line_item(
         builtin_tool_unpriced=tuple_builtin_unpriced,
         provider_reported_model=call_result_summary.provider_reported_model,
         provider_response_id=call_result_summary.provider_response_id,
+        uncharged=(
+            call_result_summary.uncharged
+            or call_context.operation in FROZENSET_UNCHARGED_OPERATIONS
+        ),
     )
 
 

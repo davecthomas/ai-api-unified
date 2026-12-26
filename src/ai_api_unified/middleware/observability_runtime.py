@@ -271,6 +271,10 @@ class AiApiCallResultSummaryModel:
     # The share of the model's list price the provider charges for this
     # call: 0.5 for an Anthropic message batch. None means list price.
     price_multiplier: Decimal | None = None
+    # True when the provider does not charge for this call by itself: a
+    # submit whose cost the provider reports with a later call. An answer
+    # with no usage is otherwise counted as charged for at an unknown cost.
+    uncharged: bool = False
 
     def __post_init__(self) -> None:
         """
