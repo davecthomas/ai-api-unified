@@ -26,7 +26,8 @@ version lives in `pyproject.toml` (see the README release section).
 
 Requests to Claude on Bedrock now ask for the refusal's category, with
 `additionalModelResponseFieldPaths: ["/stop_details"]`. The library adds it to
-any paths you pass in `provider_options`.
+any paths you pass in `provider_options`. Bedrock takes ten paths, so if you
+pass ten the library adds none and counts every refusal as billed.
 This release renames and removes nothing.
 
 ## 4.29.0

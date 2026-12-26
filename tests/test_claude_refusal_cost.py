@@ -556,6 +556,27 @@ def test_a_callers_own_response_paths_are_kept() -> None:
     ]
 
 
+@pytest.mark.parametrize("bool_stream", [False, True])
+def test_a_full_list_of_response_paths_is_sent_as_it_is(bool_stream: bool) -> None:
+    # Bedrock refuses an eleventh path, so the category stays unknown and the
+    # refusal is billed, never recorded as free.
+    list_paths = [f"/field_{int_at}" for int_at in range(10)]
+    dict_response = _converse("cyber", False)
+    dict_response["additionalModelResponseFields"] = None
+    client = _bedrock(dict_response)
+    dict_options = {"additionalModelResponseFieldPaths": list_paths}
+    if bool_stream:
+        list(
+            client.send_conversation_streaming(
+                "s", MESSAGES, provider_options=dict_options
+            )
+        )
+    else:
+        client.send_conversation("s", MESSAGES, provider_options=dict_options)
+    assert _request(client)["additionalModelResponseFieldPaths"] == list_paths
+    _assert_recorded(client, _cost("bedrock", BEDROCK_MODEL, False))
+
+
 def test_another_vendors_model_on_bedrock_is_left_as_it_was() -> None:
     # The rule is Anthropic's: a filtered Nova answer stays billed.
     str_model: str = "amazon.nova-lite-v1:0"

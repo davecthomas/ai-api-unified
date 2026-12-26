@@ -115,6 +115,8 @@ INT_CONVERSE_MAX_DOCUMENT_BYTES: int = 4_500_000
 # "Fallback credit for refused requests").
 STOP_REASON_CONTENT_FILTERED: str = "content_filtered"
 REFUSAL_DETAILS_PATH: str = "/stop_details"
+# Converse refuses a request with more response field paths than this.
+INT_CONVERSE_MAX_RESPONSE_FIELD_PATHS: int = 10
 
 
 class AICompletionsCapabilitiesBedrock(AICompletionsCapabilitiesBase):
@@ -2230,7 +2232,7 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
 
         Args:
             caller_paths: The response field paths the caller asked for,
-                kept ahead of this one.
+                kept ahead of this one. A full list is sent as it is.
 
         Returns:
             The request's `additionalModelResponseFieldPaths`, or nothing for
@@ -2240,7 +2242,10 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
             # Early return: only Claude has the field.
             return {}
         list_paths: list[str] = list(caller_paths or [])
-        if REFUSAL_DETAILS_PATH not in list_paths:
+        if (
+            REFUSAL_DETAILS_PATH not in list_paths
+            and len(list_paths) < INT_CONVERSE_MAX_RESPONSE_FIELD_PATHS
+        ):
             list_paths.append(REFUSAL_DETAILS_PATH)
         # Normal return with a new list, so the caller's own stays unchanged.
         return {"additionalModelResponseFieldPaths": list_paths}
@@ -2263,13 +2268,15 @@ class AiBedrockCompletions(AIBedrockBase, AIBaseCompletions):
                 which hold the refusal's `stop_details`.
             bool_had_output: Whether the answer had any content.
         """
-        # Normal return: only a Claude refusal can be unbilled.
+        dict_fields: dict[str, Any] = dict_model_fields or {}
+        # Normal return: only a Claude refusal can be unbilled. Without the
+        # field, the category is unknown, so the refusal counts as billed.
         return (
             self._is_claude_model
             and (str_stop_reason or "").strip().lower() == STOP_REASON_CONTENT_FILTERED
+            and "stop_details" in dict_fields
             and is_unbilled_refusal(
-                (dict_model_fields or {}).get("stop_details"),
-                bool_had_output=bool_had_output,
+                dict_fields["stop_details"], bool_had_output=bool_had_output
             )
         )
 
