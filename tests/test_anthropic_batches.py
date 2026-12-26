@@ -13,6 +13,7 @@ import asyncio
 import os
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
@@ -765,3 +766,80 @@ class TestCountingTokensIsFree:
         report = client.last_request_cost
         assert report.total_usd == 0 and report.calls[0].usd_cost is None
         assert report.billed_calls == 0 and report.unpriced_calls == 0
+
+
+class _Block(SimpleNamespace):
+    """A content block that dumps to a dict, as the SDK's blocks do."""
+
+    def model_dump(self, **_: Any) -> dict[str, Any]:
+        return dict(vars(self))
+
+
+def _searched(result: SimpleNamespace, *, bool_blocks: bool = True) -> SimpleNamespace:
+    """The succeeded result, after one web search the provider ran."""
+    message: SimpleNamespace = result.result.message
+    if bool_blocks:
+        message.content = [
+            _Block(type="server_tool_use", id="s1", name="web_search"),
+            _Block(
+                type="web_search_tool_result",
+                tool_use_id="s1",
+                content=[{"type": "web_search_result", "url": "https://a.example"}],
+            ),
+            *message.content,
+        ]
+    message.usage.server_tool_use = SimpleNamespace(web_search_requests=1)
+    return result
+
+
+class TestBatchToolFees:
+    """
+    "Web search tool calls through the Message Batches API are priced the same
+    as those in regular Messages API requests."
+    https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool
+    """
+
+    @pytest.mark.parametrize("bool_blocks", [True, False])
+    def test_a_search_is_added_at_its_full_price(self, bool_blocks: bool) -> None:
+        # The blocks are missing when the request set response_inclusion to
+        # "excluded"; the usage still counts the search.
+        client = _build_client()
+        usage: dict[str, int] = {"input_tokens": 1000, "output_tokens": 500}
+        client.client.messages.batches.results.return_value = iter(
+            [
+                _searched(_succeeded("a", **usage), bool_blocks=bool_blocks),
+                _searched(_succeeded("b", **usage), bool_blocks=bool_blocks),
+                _succeeded("c", **usage),
+            ]
+        )
+        list_results = client.get_batch_results(BATCH_ID)
+        assert [r.builtin_tool_uses for r in list_results] == [
+            {"web_search": 1},
+            {"web_search": 1},
+            {},
+        ]
+        report = client.last_request_cost
+        (item,) = report.calls
+        assert item.builtin_tool_uses == {"web_search": 2}
+        assert item.builtin_tool_usd == Decimal("0.02")
+        assert item.usd_cost == 3 * _batch_cost("claude-opus-4-8", 1000, 500) + (
+            Decimal("0.02")
+        )
+        assert report.unpriced_calls == 0
+
+    def test_a_tool_with_no_price_leaves_the_batch_partly_unpriced(self) -> None:
+        client = _build_client()
+        result = _succeeded("a", input_tokens=1000, output_tokens=500)
+        result.result.message.content = [
+            _Block(type="server_tool_use", id="s1", name="bash_code_execution"),
+            _Block(
+                type="bash_code_execution_tool_result",
+                tool_use_id="s1",
+                content={"type": "bash_code_execution_result", "return_code": 0},
+            ),
+        ]
+        client.client.messages.batches.results.return_value = iter([result])
+        client.get_batch_results(BATCH_ID)
+        report = client.last_request_cost
+        assert report.calls[0].builtin_tool_unpriced == ("code_execution",)
+        assert report.unpriced_calls == 1

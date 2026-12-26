@@ -1858,6 +1858,8 @@ report.calls[0].batch_id    # job.batch_id
   item names that model in `provider_reported_model`.
 - The provider does not bill requests that errored, expired, or were canceled,
   so they add nothing.
+- A batch submitted outside this library can run built-in tools. Anthropic
+  gives no batch discount on web searches, so they add their regular fee.
 - `unpriced_requests` on the call counts succeeded requests that `total_usd`
   leaves out, because they reported no usage or their model has no price.
 

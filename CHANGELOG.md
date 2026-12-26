@@ -15,6 +15,8 @@ version lives in `pyproject.toml` (see the README release section).
   one. Each fetch adds a call with the full cost, so count one per `batch_id`.
 - The library prices each batched request as the model that answered it.
   `AIBatchResultItem.provider_reported_model` names that model.
+- `AIBatchResultItem.builtin_tool_uses` counts the built-in tools a request
+  ran. Web searches add their regular fee, which has no batch discount.
 - `unpriced_requests` on a call counts the batched requests its cost leaves
   out. It is on the per-call cost event too when it is above 0.
 - A fallback chain and a router keep that record as their

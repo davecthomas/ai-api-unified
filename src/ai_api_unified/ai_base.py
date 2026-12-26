@@ -117,6 +117,7 @@ from ai_api_unified.builtin_tools import (
     AISource,
     check_builtin_tool,
     normalize_builtin_tools,
+    uses_metadata,
 )
 from ai_api_unified.pricing.model_pricing import AIModelPricing
 from ai_api_unified.middleware.pii_redactor import (
@@ -501,6 +502,9 @@ class AIBatchResultItem(BaseModel):
     # The exact model the provider says answered, which can differ from the
     # model of the client that fetched the batch. None when it named none.
     provider_reported_model: str | None = None
+    # How many times each built-in tool ran on this request, by kind name. A
+    # batch submitted outside this library can offer them.
+    builtin_tool_uses: dict[str, int] = Field(default_factory=dict)
     provider_metadata: dict[str, Any] = {}
 
 
@@ -6257,8 +6261,18 @@ class AIBaseCompletions(AIBase):
         set_models: set[str | None] = {
             usage.provider_reported_model for usage in list_usages
         }
-        # Normal return with the batch's usage at the engine's batch rate.
+        dict_tool_uses: dict[str, int] = {}
+        # Loop over the succeeded requests, adding up their built-in tool uses.
+        for item in list_results:
+            if item.status is AIBatchItemStatus.SUCCEEDED:
+                for str_kind, int_count in item.builtin_tool_uses.items():
+                    dict_tool_uses[str_kind] = (
+                        dict_tool_uses.get(str_kind, 0) + int_count
+                    )
+        # Normal return with the batch's usage at the engine's batch rate,
+        # which covers tokens only: a tool use keeps its regular fee.
         return AiApiCallResultSummaryModel(
+            dict_metadata=uses_metadata(dict_tool_uses),
             provider_elapsed_ms=provider_elapsed_ms,
             # Named only when every request ran on the same model.
             provider_reported_model=set_models.pop() if len(set_models) == 1 else None,
