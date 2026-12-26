@@ -1367,6 +1367,8 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
             cached_input_tokens=self._extract_gemini_cached_tokens(response),
             total_tokens=self._extract_gemini_total_tokens(response),
             reasoning_tokens=self._extract_gemini_thought_tokens(response),
+            audio_input_tokens=gemini_audio_input_tokens(response),
+            cached_audio_input_tokens=gemini_audio_input_tokens(response, cached=True),
         )
 
     @staticmethod

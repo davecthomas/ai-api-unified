@@ -1048,6 +1048,12 @@ def summary_from_exception_usage(
         provider_cache_write_1h_tokens=tuple_counts[5],
         provider_cache_write_30m_tokens=tuple_counts[6],
         provider_cache_write_12h_tokens=tuple_counts[7],
+        # Shares of the counts above, which some models price apart.
+        provider_reasoning_tokens=getattr(usage, "reasoning_tokens", None),
+        provider_audio_input_tokens=getattr(usage, "audio_input_tokens", None),
+        provider_cached_audio_input_tokens=getattr(
+            usage, "cached_audio_input_tokens", None
+        ),
         provider_reported_usd_cost=usd_reported,
         provider_reported_cost_source=str_reported_source,
         dict_metadata=uses_metadata(

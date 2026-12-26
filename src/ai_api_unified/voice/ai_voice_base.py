@@ -422,6 +422,7 @@ class AIVoiceBase(BaseModel, ABC):
             originating_caller_id=resolved_caller_id,
             originating_caller_id_source=caller_id_source,
             dict_metadata=dict_context_metadata,
+            dict_tags=observability_context.tags,
         )
         # Normal return with immutable voice provider call metadata.
         return ai_api_call_context

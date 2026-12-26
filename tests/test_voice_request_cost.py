@@ -32,6 +32,9 @@ from ai_api_unified.engine_models import (  # noqa: E402
     DEFAULT_ELEVENLABS_STT_MODEL,
     GOOGLE_CLOUD_STT_MODEL,
 )
+from ai_api_unified.middleware.observability_tags import (  # noqa: E402
+    observability_tags,
+)
 from ai_api_unified.voice import ai_voice_google, ai_voice_openai  # noqa: E402
 from tests.test_observability_tts_phase_f import (  # noqa: E402
     TEST_OPENAI_AUDIO_BYTES,
@@ -85,6 +88,14 @@ class TestSpeechSynthesis:
         (item,) = report.calls
         assert item.provider == "openai" and item.model == TEST_OPENAI_MODEL
         assert item.served
+
+    def test_the_call_event_carries_the_callers_tags(self) -> None:
+        client = _openai_client()
+        with observability_tags({"customer": "acme"}):
+            _speak(client)
+        ((context, _),) = client._observability_middleware.list_after_events
+        assert context.dict_tags["customer"] == "acme"
+        assert context.dict_tags["request_id"] == client.last_request_cost.request_id
 
     def test_a_model_with_no_price_is_unpriced_not_free(self) -> None:
         client = _openai_client()

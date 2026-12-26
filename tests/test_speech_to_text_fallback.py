@@ -33,6 +33,7 @@ from ai_api_unified.ai_provider_exceptions import (
     AiProviderDependencyUnavailableError,
     AiProviderRequestError,
 )
+from ai_api_unified.middleware.observability_tags import observability_tags
 from ai_api_unified.pricing.pricing_registry import get_model_pricing
 from ai_api_unified.voice import ai_speech_to_text as stt
 
@@ -475,6 +476,22 @@ def test_the_async_twin_writes_the_record_with_the_callers_id() -> None:
 
     (report,) = asyncio.run(_run())
     assert report.request_id == "caller-1"
+
+
+def test_the_call_carries_the_callers_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    list_contexts: list[Any] = []
+    build = stt._build_call_context
+
+    def _keep(*args: Any) -> Any:
+        list_contexts.append(build(*args))
+        return list_contexts[-1]
+
+    monkeypatch.setattr(stt, "_build_call_context", _keep)
+    with observability_tags({"customer": "acme"}):
+        _, report = _transcribe_with_report(GEMINI_STT)
+    (context,) = list_contexts
+    assert context.dict_tags["customer"] == "acme"
+    assert context.dict_tags["request_id"] == report.request_id
 
 
 def test_cloud_speech_to_text_is_recorded_once(

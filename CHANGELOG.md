@@ -26,8 +26,10 @@ version lives in `pyproject.toml` (see the README release section).
 - When a voice client's `speech_to_text()` fails partway through long audio, the
   failed call counts as billed, and `unpriced_requests` says how many requests
   the provider had answered.
-- A failed call's `fallback_reason` is set even when the client raises the
+- A failed call records its `fallback_reason` even when the client raises the
   provider's own error, as Cloud Speech-to-Text does.
+- `AITokenUsage.audio_input_tokens` and `cached_audio_input_tokens` hold the
+  audio share of a Gemini call's input.
 
 ### Fixed
 
@@ -35,6 +37,8 @@ version lives in `pyproject.toml` (see the README release section).
   models, which understated their cost.
 - `AISpeechToTextResult.output_tokens` left out Gemini's thinking tokens, which
   Google bills as output.
+- Speech call events left out the caller's tags and the `request_id` that ties
+  them to the request cost record.
 
 Where `emit_cost` is on, each speech call and transcription now also emits an
 `ai_api_request_cost` event, so dashboards will show more requests.

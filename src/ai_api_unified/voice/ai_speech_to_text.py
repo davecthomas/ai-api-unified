@@ -522,6 +522,7 @@ def _build_call_context(
         originating_caller_id=str_caller,
         originating_caller_id_source=str_caller_source,
         dict_metadata=dict_metadata,
+        dict_tags=context.tags,
     )
 
 

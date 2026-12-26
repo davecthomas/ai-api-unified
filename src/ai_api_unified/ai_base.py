@@ -808,6 +808,9 @@ class AITokenUsage(BaseModel):
             fields above, a subset of input_tokens.
         cache_write_12h_tokens: Tokens OpenAI wrote to a 12-hour-TTL prompt
             cache, at a higher premium. Also a subset of input_tokens.
+        audio_input_tokens: The audio share of input_tokens, when reported
+            separately (Gemini). Some models bill it at its own rate.
+        cached_audio_input_tokens: The audio share of cached_input_tokens.
     """
 
     input_tokens: int | None = None
@@ -820,6 +823,8 @@ class AITokenUsage(BaseModel):
     cache_write_1h_tokens: int | None = None
     cache_write_30m_tokens: int | None = None
     cache_write_12h_tokens: int | None = None
+    audio_input_tokens: int | None = None
+    cached_audio_input_tokens: int | None = None
 
 
 class AITurnResult(BaseModel):
