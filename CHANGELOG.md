@@ -4,6 +4,24 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.27.0
+
+### Added
+
+- `set_request_id()` sets the request id a service got from its own caller.
+  Every request record the library opens in that context has it as
+  `request_id`, and each provider call has it as `tag_request_id`. A routed
+  call uses it too; the router's `route_id` stays a tag. A response cache hit
+  uses it. An id passed to `request_cost_scope(request_id=...)` still wins.
+  `reset_request_id()` restores the earlier id.
+- `collect_request_cost_reports()` collects the report of every request that
+  closes inside a block, failed requests and response cache hits included.
+  It reads the record of a call that returns no result envelope (embeddings,
+  images, speech, video) without opening `request_cost_scope()` around it.
+
+This release renames and removes nothing. With no id set, request ids are
+generated as before.
+
 ## 4.26.0
 
 ### Added

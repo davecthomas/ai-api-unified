@@ -1227,8 +1227,8 @@ def set_request_id(request_id: str | None) -> Token[str | None]:
     on the router's events as the `route_id` tag). An id passed to
     `request_cost_scope(request_id=...)` wins over this one.
 
-    Several requests can close in one context, so several records can have
-    the same id; their `operation` says which is which.
+    Two library calls made in one context write two records with the same
+    id. Open `request_cost_scope()` around them to get one record for both.
 
     Args:
         request_id: The id to use, stored as given after trimming. None or a
