@@ -26,6 +26,9 @@ from ai_api_unified.ai_provider_exceptions import (  # noqa: E402
     AiProviderCapabilityUnsupportedError,
     AiProviderRequestError,
 )
+from ai_api_unified.middleware.observability_runtime import (  # noqa: E402
+    get_observability_context,
+)
 from ai_api_unified.voice.ai_voice_google import AIVoiceGoogle  # noqa: E402
 from tests.test_observability_tts_phase_f import (  # noqa: E402
     RecordingObservabilityMiddleware,
@@ -125,7 +128,14 @@ class TestWhatTheCallerReceives:
         assert speech.voice_config.prebuilt_voice_config.voice_name == "Puck"
 
     @pytest.mark.parametrize(
-        "str_mime", ["audio/wav", "audio/l16; rate=48000", "audio/mulaw"]
+        "str_mime",
+        [
+            "audio/wav",
+            "audio/mulaw",
+            "audio/l16; rate=48000",
+            "audio/l16; rate=24000; channels=2",
+            "audio/l160; rate=24000",
+        ],
     )
     def test_audio_in_another_format_is_an_error(
         self, voice: AIVoiceGoogle, str_mime: str
@@ -133,6 +143,29 @@ class TestWhatTheCallerReceives:
         _use(voice, _Provider(_pieces(b"aa", mime=str_mime)))
         with pytest.raises(RuntimeError, match="not 24 kHz PCM"):
             next(voice.stream_audio_chunks(TEXT))
+
+    @pytest.mark.parametrize(
+        "str_mime", ["audio/L16;codec=pcm;rate=24000", "audio/l16", PCM_MIME]
+    )
+    def test_each_way_to_name_the_format_is_accepted(
+        self, voice: AIVoiceGoogle, str_mime: str
+    ) -> None:
+        _use(voice, _Provider(_pieces(b"aa", mime=str_mime)))
+        assert list(voice.stream_audio_chunks(TEXT)) == [b"aa"]
+
+    def test_the_model_checked_is_the_model_used(self, voice: AIVoiceGoogle) -> None:
+        provider = _Provider(_pieces(b"aa"))
+        _use(voice, provider)
+        chunks = voice.stream_audio_chunks(TEXT)
+        voice.selected_model = next(
+            m
+            for m in voice.list_models_capabilities
+            if m.name == "gemini-3.8-flash-lite-tts"
+        )
+        list(chunks)
+        assert provider.list_requests[0]["model"] == "gemini-3.8-flash-tts"
+        (item,) = voice.last_request_cost.calls
+        assert item.model == "gemini-3.8-flash-tts"
 
     def test_a_stream_with_no_audio_is_an_error(self, voice: AIVoiceGoogle) -> None:
         _use(voice, _Provider(_pieces()))
@@ -246,6 +279,20 @@ class TestRecords:
         assert summary.dict_metadata["stream_chunk_count"] == 2
         assert summary.dict_metadata["stream_completed"] is True
         assert TEXT not in str(context) and TEXT not in str(summary)
+
+    def test_a_call_between_chunks_is_its_own_request(
+        self, voice: AIVoiceGoogle
+    ) -> None:
+        voice.set_config_identity("cfg-1", service="narrator")
+        _use(voice, _Provider(_pieces(b"aa", b"bb")))
+        chunks = voice.stream_audio_chunks(TEXT)
+        next(chunks)
+        assert get_observability_context().tags == {}
+        with request_cost_scope("another-call") as scope:
+            pass
+        assert scope.bool_owner
+        assert list(chunks) == [b"bb"]
+        assert voice.last_request_cost.status == "ok"
 
     def test_a_stream_joins_the_callers_scope(self, voice: AIVoiceGoogle) -> None:
         voice.set_config_identity("cfg-1", service="narrator")

@@ -93,7 +93,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         file_extension=".pcm",
         sample_rate_hz=24_000,
     )
-    _PCM_MIME_TYPE_PREFIX: ClassVar[str] = "audio/l16"
+    _PCM_MIME_TYPE: ClassVar[str] = "audio/l16"
     _WAV_LINEAR16_24K_SAMPLE_RATE_HZ: ClassVar[int] = 24_000
     LIST_IDENTIFYING_GEMINI_TTS_MODELS: ClassVar[list[str]] = ["gemini", "tts"]
     STT_MAX_SYNC_REQUEST_BYTES: ClassVar[int] = 10 * 1024 * 1024
@@ -873,11 +873,11 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
     def _open_audio_chunks(
         self,
         *,
+        str_model: str,
         text: str,
         voice: AIVoiceSelectionBase,
         emotion_prompt: str | None,
     ) -> Iterator[bytes]:
-        str_model: str = self.model_name
         # Normal return with the Gemini API's audio as it arrives.
         return self._stream_speech_request(
             self._speech_request(
@@ -961,12 +961,23 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         Raises RuntimeError unless the audio is what AUDIO_CHUNK_FORMAT says:
         a caller plays the chunks as that, and anything else is noise.
         """
+        str_type, *list_parameters = str_mime_type.lower().replace(" ", "").split(";")
+        # Gemini names the channels only sometimes; its speech is mono.
+        str_channels: str = next(
+            (
+                str_parameter.removeprefix("channels=")
+                for str_parameter in list_parameters
+                if str_parameter.startswith("channels=")
+            ),
+            str(self._RAW_CHANNELS),
+        )
         if (
-            not str_mime_type.lower().startswith(self._PCM_MIME_TYPE_PREFIX)
+            str_type != self._PCM_MIME_TYPE
+            or str_channels != str(self._RAW_CHANNELS)
             or self._pcm_rate(str_mime_type) != self.AUDIO_CHUNK_FORMAT.sample_rate_hz
         ):
             raise RuntimeError(
-                f"The Gemini API streamed {str_mime_type!r}, not 24 kHz PCM."
+                f"The Gemini API streamed {str_mime_type!r}, not 24 kHz PCM in mono."
             )
 
     def _pcm_rate(self, str_mime_type: str) -> int:

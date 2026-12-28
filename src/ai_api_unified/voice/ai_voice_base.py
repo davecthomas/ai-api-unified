@@ -603,19 +603,52 @@ class AIVoiceBase(BaseModel, ABC):
         operation: str,
         dict_input_metadata: dict[str, ObservabilityMetadataValue],
         audio_format: AudioFormat,
-        callable_open_stream: Callable[[], Iterator[bytes]],
+        callable_open_stream: Callable[[str], Iterator[bytes]],
     ) -> Iterator[bytes]:
         """
-        Streaming twin of _execute_voice_call_with_observability: yields the
-        audio as it arrives, records the call and its cost once the stream
-        ends or the caller stops, and raises provider failures typed.
+        Streaming twin of _execute_voice_call_with_observability: checks the
+        model is allowed, yields the audio as it arrives, records the call and
+        its cost once the stream ends or the caller stops, and raises provider
+        failures typed.
 
         Args:
             operation: Public operation name such as `stream_audio_chunks`.
             dict_input_metadata: Scalar request metadata safe for event logs.
             audio_format: Format of the chunks.
-            callable_open_stream: Opens the provider stream.
+            callable_open_stream: Opens the provider stream for the model it
+                is given.
+
+        Raises:
+            AiModelDeniedError: models.json denies the selected model.
         """
+        from ai_api_unified.ai_base import iterate_in_copied_context
+
+        # The stream opens later, at its first chunk. It uses the model
+        # checked here even if the caller selects another one before then.
+        str_model: str = self.model_name
+        self._require_model_allowed(str_model)
+        # Normal return with the stream. Its cost scope and tags stay out of
+        # the caller's context, so a call between chunks is its own request.
+        return iterate_in_copied_context(
+            lambda: self._recorded_stream(
+                operation=operation,
+                str_model=str_model,
+                dict_input_metadata=dict_input_metadata,
+                audio_format=audio_format,
+                callable_open_stream=lambda: callable_open_stream(str_model),
+            )
+        )
+
+    def _recorded_stream(
+        self,
+        *,
+        operation: str,
+        str_model: str,
+        dict_input_metadata: dict[str, ObservabilityMetadataValue],
+        audio_format: AudioFormat,
+        callable_open_stream: Callable[[], Iterator[bytes]],
+    ) -> Iterator[bytes]:
+        """The generator behind _stream_recorded_call."""
         int_chunk_count: int = 0
         int_byte_count: int = 0
         bool_completed: bool = False
@@ -645,7 +678,9 @@ class AIVoiceBase(BaseModel, ABC):
             try:
                 # Normal return with a context that names the configuration.
                 return self._build_observability_call_context(
-                    operation=operation, dict_metadata=dict_input_metadata
+                    operation=operation,
+                    dict_metadata=dict_input_metadata,
+                    model_name=str_model,
                 )
             finally:
                 reset_observability_context(token)
@@ -1118,7 +1153,6 @@ class AIVoiceBase(BaseModel, ABC):
         if not text or not text.strip():
             raise ValueError("Text cannot be empty or None")
         audio_format: AudioFormat = self._require_audio_chunk_format()
-        self._require_model_allowed(self.model_name)
         chosen_voice: AIVoiceSelectionBase = (
             voice or self.selected_voice or self.get_default_voice()
         )
@@ -1135,7 +1169,8 @@ class AIVoiceBase(BaseModel, ABC):
                 emotion_prompt=emotion_prompt,
             ),
             audio_format=audio_format,
-            callable_open_stream=lambda: self._open_audio_chunks(
+            callable_open_stream=lambda str_model: self._open_audio_chunks(
+                str_model=str_model,
                 text=text.strip(),
                 voice=chosen_voice,
                 emotion_prompt=(emotion_prompt or "").strip() or None,
@@ -1145,6 +1180,7 @@ class AIVoiceBase(BaseModel, ABC):
     def _open_audio_chunks(
         self,
         *,
+        str_model: str,
         text: str,
         voice: AIVoiceSelectionBase,
         emotion_prompt: str | None,
