@@ -863,6 +863,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
 
     def _dialogue_request(
         self,
+        str_model: str,
         turns: Sequence[AIVoiceDialogueTurn],
         speaker_voices: Mapping[str, AIVoiceSelectionBase],
     ) -> dict[str, Any]:
@@ -882,7 +883,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         }
         # Normal return with the request.
         return self._gemini_audio_request(
-            self.model_name,
+            str_model,
             [
                 genai_types.Part(
                     text=turn.text,
@@ -951,8 +952,11 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         speaker_voices: Mapping[str, AIVoiceSelectionBase],
         audio_format: AudioFormat,
     ) -> bytes:
-        enforce_model_lifecycle(PROVIDER_GOOGLE, self.model_name)
-        dict_request: dict[str, Any] = self._dialogue_request(turns, speaker_voices)
+        str_model: str = self.model_name
+        enforce_model_lifecycle(PROVIDER_GOOGLE, str_model)
+        dict_request: dict[str, Any] = self._dialogue_request(
+            str_model, turns, speaker_voices
+        )
         # Normal return with the audio in the caller's format.
         return self._convert_audio_bytes(
             audio_bytes=self._retry_with_exponential_backoff(
@@ -964,12 +968,13 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
     def _open_dialogue_chunks(
         self,
         *,
+        str_model: str,
         turns: Sequence[AIVoiceDialogueTurn],
         speaker_voices: Mapping[str, AIVoiceSelectionBase],
     ) -> Iterator[bytes]:
         # Normal return with the Gemini API's audio as it arrives.
         return self._stream_speech_request(
-            self._dialogue_request(turns, speaker_voices)
+            self._dialogue_request(str_model, turns, speaker_voices)
         )
 
     @staticmethod

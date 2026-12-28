@@ -1281,7 +1281,6 @@ class AIVoiceBase(BaseModel, ABC):
                 f"The dialogue has {len(list_speakers)} speakers; model "
                 f"'{self.model_name}' takes at most {capabilities.max_speakers}."
             )
-        self._require_model_allowed(self.model_name)
         # Normal return with only the voices the dialogue uses.
         return {
             str_speaker: speaker_voices[str_speaker] for str_speaker in list_speakers
@@ -1415,21 +1414,24 @@ class AIVoiceBase(BaseModel, ABC):
             turns, speaker_voices
         )
         audio_format: AudioFormat = self._require_audio_chunk_format()
+        # The caller may change its list before the stream opens.
+        tuple_turns: tuple[AIVoiceDialogueTurn, ...] = tuple(turns)
         # Normal return with the stream, which opens at its first chunk.
         return self._stream_recorded_call(
             operation="stream_dialogue_chunks",
             dict_input_metadata=self._dialogue_input_metadata(
-                turns, dict_voices, audio_format, bool_is_streaming=True
+                tuple_turns, dict_voices, audio_format, bool_is_streaming=True
             ),
             audio_format=audio_format,
-            callable_open_stream=lambda: self._open_dialogue_chunks(
-                turns=turns, speaker_voices=dict_voices
+            callable_open_stream=lambda str_model: self._open_dialogue_chunks(
+                str_model=str_model, turns=tuple_turns, speaker_voices=dict_voices
             ),
         )
 
     def _open_dialogue_chunks(
         self,
         *,
+        str_model: str,
         turns: Sequence[AIVoiceDialogueTurn],
         speaker_voices: Mapping[str, AIVoiceSelectionBase],
     ) -> Iterator[bytes]:

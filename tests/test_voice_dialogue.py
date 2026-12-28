@@ -135,6 +135,24 @@ class TestTheRequest:
         stream = client._genai_tts_client.models.generate_content_stream
         assert stream.call_args.kwargs == _request(client)
 
+    def test_a_stream_speaks_what_it_was_given(self, client: AIVoiceGoogle) -> None:
+        list_turns = list(TURNS)
+        chunks = client.stream_dialogue_chunks(
+            list_turns, _voices(client, Joe="Puck", Jane="Kore")
+        )
+        list_turns.clear()
+        client.selected_model = next(
+            m
+            for m in client.list_models_capabilities
+            if m.name == "gemini-3.8-flash-lite-tts"
+        )
+        list(chunks)
+        request = (
+            client._genai_tts_client.models.generate_content_stream.call_args.kwargs
+        )
+        assert len(request["contents"][0].parts) == 3
+        assert request["model"] == "gemini-3.8-flash-tts"
+
     def test_the_async_twins(self, client: AIVoiceGoogle) -> None:
         dict_voices = _voices(client, Joe="Puck", Jane="Kore")
 
