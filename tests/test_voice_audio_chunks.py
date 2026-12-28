@@ -135,6 +135,9 @@ class TestWhatTheCallerReceives:
             "audio/l16; rate=48000",
             "audio/l16; rate=24000; channels=2",
             "audio/l160; rate=24000",
+            "audio/L16;RATE=48000",
+            'audio/L16;rate="48000"',
+            "",
         ],
     )
     def test_audio_in_another_format_is_an_error(
@@ -143,9 +146,17 @@ class TestWhatTheCallerReceives:
         _use(voice, _Provider(_pieces(b"aa", mime=str_mime)))
         with pytest.raises(RuntimeError, match="not 24 kHz PCM"):
             next(voice.stream_audio_chunks(TEXT))
+        # Gemini made the audio, so it bills it.
+        assert voice.last_request_cost.billed_calls == 1
 
     @pytest.mark.parametrize(
-        "str_mime", ["audio/L16;codec=pcm;rate=24000", "audio/l16", PCM_MIME]
+        "str_mime",
+        [
+            "audio/L16;codec=pcm;rate=24000",
+            'audio/L16; Rate="24000"; Channels=1',
+            "audio/l16",
+            PCM_MIME,
+        ],
     )
     def test_each_way_to_name_the_format_is_accepted(
         self, voice: AIVoiceGoogle, str_mime: str

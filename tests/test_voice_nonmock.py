@@ -313,7 +313,9 @@ def test_audio_arrives_while_gemini_is_still_speaking() -> None:
     ):
         list_arrivals.append(time.monotonic() - started)
         list_chunks.append(bytes_chunk)
-    assert len(list_chunks) > 1 and list_arrivals[0] < list_arrivals[-1] / 2
+    # Measured from the first chunk, so a slow start on a busy machine is no
+    # failure. Audio returned whole would arrive in one moment.
+    assert len(list_chunks) > 1 and list_arrivals[-1] - list_arrivals[0] > 0.3
     # 16-bit samples at 24 kHz: more than two seconds of speech.
     assert len(b"".join(list_chunks)) > 2 * 2 * 24_000
     assert ai_voice_client.last_request_cost.status == "ok"

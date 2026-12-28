@@ -19,9 +19,9 @@ Reference: https://cloud.google.com/text-to-speech/docs
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from email.message import Message
 from io import BytesIO
 import logging
-import re
 import time
 import wave
 from typing import Any, ClassVar
@@ -37,6 +37,7 @@ from ai_api_unified.engine_models import (
     FROZENSET_AUDIO_CHUNK_TTS_MODELS,
     GOOGLE_CLOUD_STT_MODEL,
 )
+from ai_api_unified.middleware.request_cost import note_billed_answers
 from ai_api_unified.pricing.pricing_registry import (
     PROVIDER_GOOGLE,
     enforce_model_lifecycle,
@@ -961,33 +962,37 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         Raises RuntimeError unless the audio is what AUDIO_CHUNK_FORMAT says:
         a caller plays the chunks as that, and anything else is noise.
         """
-        str_type, *list_parameters = str_mime_type.lower().replace(" ", "").split(";")
+        mime: Message = self._parsed_mime_type(str_mime_type)
         # Gemini names the channels only sometimes; its speech is mono.
-        str_channels: str = next(
-            (
-                str_parameter.removeprefix("channels=")
-                for str_parameter in list_parameters
-                if str_parameter.startswith("channels=")
-            ),
-            str(self._RAW_CHANNELS),
-        )
+        str_channels: str = str(mime.get_param("channels", self._RAW_CHANNELS))
         if (
-            str_type != self._PCM_MIME_TYPE
+            mime.get_content_type() != self._PCM_MIME_TYPE
             or str_channels != str(self._RAW_CHANNELS)
             or self._pcm_rate(str_mime_type) != self.AUDIO_CHUNK_FORMAT.sample_rate_hz
         ):
-            raise RuntimeError(
+            error: RuntimeError = RuntimeError(
                 f"The Gemini API streamed {str_mime_type!r}, not 24 kHz PCM in mono."
             )
+            # Gemini bills the audio it made, though the caller gets none.
+            note_billed_answers(error, [None])
+            raise error
+
+    @staticmethod
+    def _parsed_mime_type(str_mime_type: str) -> Message:
+        """A MIME type with its parameters, in any case and quoted or not."""
+        message: Message = Message()
+        message["Content-Type"] = str_mime_type
+        # Normal return with the parsed header.
+        return message
 
     def _pcm_rate(self, str_mime_type: str) -> int:
         """The sample rate a PCM MIME type names, else the API's default."""
-        match_rate: re.Match[str] | None = re.search(r"rate=(\d+)", str_mime_type)
+        str_rate: str = str(
+            self._parsed_mime_type(str_mime_type).get_param("rate", "") or ""
+        )
         # Normal return with the rate in hertz.
         return (
-            int(match_rate.group(1))
-            if match_rate
-            else self.GEMINI_API_TTS_SAMPLE_RATE_HZ
+            int(str_rate) if str_rate.isdigit() else self.GEMINI_API_TTS_SAMPLE_RATE_HZ
         )
 
     def _as_wav(self, bytes_audio: bytes, str_mime_type: str) -> bytes:
