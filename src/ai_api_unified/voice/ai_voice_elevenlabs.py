@@ -442,9 +442,12 @@ class AIVoiceElevenLabs(AIVoiceBase):
             voice_settings=voice_settings,
         )
         if isinstance(raw_audio, Iterator):
-            combined_audio_bytes: bytes = b"".join(raw_audio)
+            combined_audio_bytes: bytes = self._joined_audio(
+                raw_audio, model_id, text_to_convert
+            )
             # Early return with the aggregated iterator payload returned by ElevenLabs.
             return combined_audio_bytes
+        self._note_character_cost({model_id: len(text_to_convert)})
         # Normal return with the direct ElevenLabs audio payload.
         return raw_audio
 
@@ -509,7 +512,9 @@ class AIVoiceElevenLabs(AIVoiceBase):
             voice_id=voice.voice_id,
             model_id=model_id,
         )
-        combined_audio_bytes: bytes = b"".join(audio_stream)
+        combined_audio_bytes: bytes = self._joined_audio(
+            iter(audio_stream), model_id, text_to_convert
+        )
         if not is_hex_enabled():
             stream(iter([combined_audio_bytes]))
         # Normal return with the fully aggregated streaming audio payload.
@@ -527,13 +532,14 @@ class AIVoiceElevenLabs(AIVoiceBase):
         enforce_model_lifecycle(PROVIDER_ELEVENLABS, DEFAULT_ELEVENLABS_STT_MODEL)
         list_ids: list[str | None] = [None]
 
-        def _convert(note_answer: Callable[[], None]) -> str:
+        def _convert(note_answer: Callable[[float | None], None]) -> str:
             result = self.client.speech_to_text.convert(
                 file=BytesIO(audio_bytes),
                 model_id=DEFAULT_ELEVENLABS_STT_MODEL,
                 tag_audio_events=False,
             )
-            note_answer()
+            seconds: Any = getattr(result, "audio_duration_secs", None)
+            note_answer(seconds if isinstance(seconds, (int, float)) else None)
             list_ids.append(getattr(result, "transcription_id", None))
             # Normal return with the transcript.
             return result.text

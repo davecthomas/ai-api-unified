@@ -6,6 +6,7 @@ speech-to-text. No provider is reached.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -99,6 +100,9 @@ class TestSpeechSynthesis:
 
     def test_a_model_with_no_price_is_unpriced_not_free(self) -> None:
         client = _openai_client()
+        client.selected_model = client.selected_model.model_copy(
+            update={"name": "a-model-with-no-price"}
+        )
         _speak(client)
         report = client.last_request_cost
         assert report.total_usd == 0
@@ -176,7 +180,9 @@ class TestSpeechToText:
         assert report.operation == "speech_to_text"
         (item,) = report.calls
         assert item.provider == "openai" and item.model == client.STT_MODEL
-        assert item.billed and item.unpriced and item.served
+        # Two windows, of 30 s and 15 s.
+        assert item.billed and item.served
+        assert item.usd_cost == Decimal("45") * Decimal("0.0045") / 60
         assert TRANSCRIPT not in report.model_dump_json()
 
     def test_audio_transcribed_before_a_failure_is_billed(
@@ -190,8 +196,9 @@ class TestSpeechToText:
 
         report = client.last_request_cost
         (item,) = report.calls
-        assert item.outcome == "error" and item.unpriced_requests == 1
-        assert report.billed_calls == 1 and report.unpriced_calls == 1
+        assert item.outcome == "error"
+        assert report.billed_calls == 1 and report.unpriced_calls == 0
+        assert item.usd_cost == Decimal("30") * Decimal("0.0045") / 60
         assert item.fallback_reason == AiFallbackReason.AUTH_REJECTED.value
         assert TRANSCRIPT not in report.model_dump_json()
 
@@ -267,7 +274,7 @@ class TestSpeechToText:
         (item,) = client.last_request_cost.calls
         assert item.error_type == "Forbidden"
         assert item.fallback_reason == AiFallbackReason.AUTH_REJECTED.value
-        assert item.billed and item.unpriced_requests == 1
+        assert item.billed and item.usd_cost == Decimal("0.012")
 
     def test_google_cloud_names_its_transcription_model(
         self, monkeypatch: pytest.MonkeyPatch
@@ -281,15 +288,18 @@ class TestSpeechToText:
         assert TRANSCRIPT in client.speech_to_text(b"audio")
         (item,) = client.last_request_cost.calls
         assert item.provider == "google" and item.model == GOOGLE_CLOUD_STT_MODEL
-        assert item.unpriced
+        assert item.usd_cost == Decimal("0.004")
 
-    def test_elevenlabs_names_its_transcription_model(self) -> None:
+    @pytest.mark.parametrize(("seconds", "usd"), [(1800.0, "0.1"), (None, None)])
+    def test_elevenlabs_names_its_transcription_model(
+        self, seconds: float | None, usd: str | None
+    ) -> None:
         client = _build_elevenlabs_voice_client(
             middleware=RecordingObservabilityMiddleware(), callable_stream=Mock()
         )
         client.client.speech_to_text = SimpleNamespace(
             convert=lambda **_: SimpleNamespace(
-                text=TRANSCRIPT, transcription_id="tr-1"
+                text=TRANSCRIPT, transcription_id="tr-1", audio_duration_secs=seconds
             )
         )
         assert client.speech_to_text(b"audio") == TRANSCRIPT
@@ -297,3 +307,8 @@ class TestSpeechToText:
         assert item.provider == "elevenlabs"
         assert item.model == DEFAULT_ELEVENLABS_STT_MODEL
         assert item.provider_response_id == "tr-1"
+        if usd is None:
+            # The answer did not say how long the audio was.
+            assert item.unpriced
+        else:
+            assert round(item.usd_cost, 10) == Decimal(usd)

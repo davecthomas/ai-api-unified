@@ -1,4 +1,4 @@
-# ai-api-unified 4.32.1
+# ai-api-unified 4.33.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -2018,6 +2018,9 @@ document = catalog.model_dump_json()   # prices are strings, so none is rounded
 - Token prices are `None` when the registry has no price or the model is billed
   another way. `use.pricing` has the full price, with cached rates and
   long-prompt tiers. For text to speech, the input price is the text rate.
+- From 4.33.0 prices are those of the day you call `get_model_catalog()`, and
+  `use.pricing.upcoming` has rates a provider has announced for a later date. A
+  server that keeps the catalog should build it again each day (UTC).
 - `use.speech` (from 4.31.0) says what a text-to-speech model can do:
   `supports_audio_chunks`, and from 4.32.0 `supports_multi_speaker` and
   `max_speakers`. It is `None` for other capabilities.
@@ -2338,7 +2341,14 @@ if capabilities.supports_audio_chunks:
   them as a file, join them and add a WAV header.
 - The library retries a failed request until the first chunk arrives. After
   that it raises the error, because a retry would repeat audio.
-- Closing the iterator ends the request. `last_request_cost` has the record.
+- Closing the iterator ends the request. `last_request_cost` has the record,
+  with an estimated cost.
+- Gemini can stop before the end of the text. From 4.33.0 the stream then raises
+  after its last chunk: `AiProviderRefusalError` when Gemini blocked the rest,
+  otherwise `AiProviderRequestError`. A stream that stops without Gemini saying
+  it finished raises that too. `text_to_voice()` and
+  `dialogue_to_voice()` raise the same errors and return no partial audio. The
+  call still counts as billed.
 - `astream_audio_chunks()` is the async twin.
 
 To ask which models support it without building a client, read `use.speech` in
@@ -2446,9 +2456,22 @@ like a radio advertisement when it gets no prompt.
 
 Each call writes a [request cost record](#per-request-cost), kept as
 `voice.last_request_cost` from 4.29.0. `speech_to_text` writes one too, naming
-the transcription model. The OpenAI Realtime models report their tokens, so
-their calls carry a dollar cost. Calls to other speech models count in
-`unpriced_calls`.
+the transcription model. From 4.33.0 both carry a dollar cost:
+
+| Models | Priced from |
+| --- | --- |
+| Gemini 3.8 speech, OpenAI Realtime, `gpt-4o-mini-tts` | the token counts the provider returns |
+| older Gemini speech models | token counts the library estimates from the text and the length of the audio, so the call counts in `estimated_calls` |
+| ElevenLabs, Azure, `tts-1`, `tts-1-hd` | the characters sent; Azure counts a Chinese character as two and bills SSML tags |
+| `gpt-transcribe`, `scribe_v2`, Google Cloud Speech-to-Text | the length of the audio |
+
+- The rates are the providers' published pay-as-you-go prices. They do not
+  include your discounts, plan credits, or free allowance. Azure's US government
+  regions cost more than the rate on record.
+- Google doubles the price of both Gemini 3.8 speech models on 2027-01-01. The
+  library switches to the new rates that day (UTC) with no upgrade.
+- Azure publishes no price for the HD form of the OpenAI voices, such as
+  `en-US-AlloyMultilingualNeuralHD`. Those calls count in `unpriced_calls`.
 
 #### OpenAI speech on the Realtime models
 
@@ -2550,9 +2573,9 @@ result.text, result.engine, result.model, result.attempts
   models billed by duration), or `input_tokens`, `output_tokens`, and
   `audio_input_tokens`.
 - Each transcription writes one [request cost record](#per-request-cost) with a
-  call for every engine it reached. Gemini calls carry a dollar cost. OpenAI and
-  Cloud Speech-to-Text calls count in `unpriced_calls`. This function has no
-  client to keep the record, so open a scope to read it:
+  call for every engine it reached. Gemini, `gpt-transcribe`, and Cloud
+  Speech-to-Text calls carry a dollar cost. This function has no client to keep
+  the record, so open a scope to read it:
 
   ```python
   with request_cost_scope("transcribe-memo") as scope:
@@ -4744,8 +4767,8 @@ call returns a result, its `usage` still holds the tokens the provider reported.
 `total_usd` understates the request by their cost. **Check it before you read
 a `total_usd` of 0 as free.** A call is unpriced when:
 
-- the registry has no token price for the model, which includes images, speech,
-  and video billed by the second
+- the registry has no price for the model, which includes images and video
+  billed by the second
 - the provider answered and reported no usage (counted from 4.28.0; before, the
   call looked free)
 - the call ran a built-in tool with no price on record
@@ -4873,7 +4896,8 @@ answer:
   as a dated snapshot. `model` is still the one you asked for.
 - `provider_response_id`: the provider's own id for the answer.
 
-Each is `null` when the provider reported none or the call failed. The library
+Each is `null` when the provider reported none or the call failed, except that
+a failed Gemini speech call the provider billed keeps both. The library
 never copies `model` into `provider_reported_model`, so `null` means unknown.
 
 | Engine | `provider_reported_model` | `provider_response_id` |
@@ -4884,6 +4908,7 @@ never copies `model` into `provider_reported_model`, so `null` means unknown.
 | `google-gemini` | `model_version` | `response_id` |
 | `bedrock` | `null`: Converse names no model | the AWS request id |
 | `openai` embeddings | `model` in the response | `null` |
+| Gemini 3.8 speech (from 4.33.0) | `model_version` | `response_id` |
 | other embeddings, classification, images, videos, voice | `null` | `null` |
 
 A streamed call reports the same values as a blocking one. The line item

@@ -4,6 +4,38 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.33.0
+
+### Added
+
+- Speech calls carry a dollar cost. Text-to-speech on Google, ElevenLabs, Azure,
+  and the older OpenAI models had none, and neither did speech-to-text through a
+  voice client, so `total_usd` left them out. The README lists how each model is
+  priced. Records already written do not change.
+- The new Gemini 3.8 speech rates that Google starts on 2027-01-01 are on
+  record. `get_model_pricing()` and new calls use them from that day (UTC).
+  `AIModelPricing.upcoming` shows them before then, as `AIUpcomingRates`. Code
+  that reads `DICT_MODEL_INFO` directly gets the old rates; call
+  `get_model_pricing()` or `get_model_info()` instead.
+- Gemini 3.8 speech calls record `provider_reported_model` and
+  `provider_response_id`.
+
+### Changed
+
+- `use.pricing` in `get_model_catalog()` is set for speech models that had
+  `null`. Its `unit` can be `character` or `minute`. The rate is then in
+  `per_1m_characters_usd` or `per_minute_usd`, and `token_rates` is `null`.
+
+### Fixed
+
+- Speech that Gemini ends before the text does raises an error. It was returned
+  as if it were whole. Blocked text raises `AiProviderRefusalError`, and any
+  other early end raises `AiProviderRequestError`. A stream yields the audio it
+  has first.
+
+One speech model still has no cost: Azure publishes no price for the HD form of
+the OpenAI voices.
+
 ## 4.32.1
 
 ### Fixed

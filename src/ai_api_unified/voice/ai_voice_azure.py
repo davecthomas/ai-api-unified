@@ -32,6 +32,21 @@ PATTERN_OPENAI_VOICE: re.Pattern[str] = re.compile(
 )
 
 
+# Chinese characters, wherever they are used. Azure bills each as two.
+PATTERN_CHINESE_CHARACTER: re.Pattern[str] = re.compile(
+    "[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]"
+)
+
+# The two SSML tags Azure does not bill, with or without a namespace prefix.
+PATTERN_UNBILLED_TAG: re.Pattern[str] = re.compile(
+    r"""<(/?)(?:[\w.-]+:)?(speak|voice)(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>""",
+    re.IGNORECASE,
+)
+PATTERN_VOICE_NAME: re.Pattern[str] = re.compile(
+    r"""(?<![\w:-])name\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE
+)
+
+
 class AIVoiceSelectionAzure(AIVoiceSelectionBase):
     """Container describing an Azure voice selection."""
 
@@ -159,6 +174,53 @@ class AIVoiceAzure(AIVoiceBase):
             return "openai_hd" if match.group(1) else "openai_neural"
         # Normal return: one of the standard voices.
         return "neural"
+
+    @staticmethod
+    def _billed_characters(str_text: str) -> int:
+        """
+        The characters Azure bills for. A Chinese character counts as two,
+        and so does one used in Japanese or Korean.
+        """
+        # Normal return with the length plus one more per Chinese character.
+        return len(str_text) + len(PATTERN_CHINESE_CHARACTER.findall(str_text))
+
+    def _characters_by_model(self, str_ssml: str) -> dict[str, int]:
+        """
+        The billed characters each model family reads in an SSML document.
+        SSML can switch voices, and each family has its own price.
+        """
+        dict_characters: dict[str, int] = {}
+        # The family of each <voice> still open, innermost last.
+        list_families: list[str] = []
+        int_start: int = 0
+
+        def _count(str_text: str) -> None:
+            if str_text and list_families:
+                str_family: str = list_families[-1]
+                dict_characters[str_family] = dict_characters.get(
+                    str_family, 0
+                ) + self._billed_characters(str_text)
+
+        # Loop over the unbilled tags; the text between two is one voice's.
+        for match in PATTERN_UNBILLED_TAG.finditer(str_ssml):
+            _count(str_ssml[int_start : match.start()])
+            int_start = match.end()
+            str_closing, str_tag, str_attributes = match.groups()
+            if str_tag.lower() != "voice" or str_attributes.rstrip().endswith("/"):
+                continue
+            if str_closing:
+                # The outermost voice stays: it reads whatever is left.
+                if len(list_families) > 1:
+                    list_families.pop()
+                continue
+            name: re.Match[str] | None = PATTERN_VOICE_NAME.search(str_attributes)
+            list_families.append(
+                self.model_for_voice(name.group(1) or name.group(2) or "")
+                if name is not None
+                else list_families[-1] if list_families else "neural"
+            )
+        # Normal return with the counts.
+        return dict_characters
 
     def _require_ssml_voices_allowed(self, str_ssml: str) -> None:
         """
@@ -409,6 +471,13 @@ class AIVoiceAzure(AIVoiceBase):
             def invoke_synthesis() -> speechsdk.SpeechSynthesisResult:
                 return self.client.speak_text_async(payload).get()
 
+        dict_characters: dict[str, int] = (
+            self._characters_by_model(payload)
+            if use_ssml
+            else {
+                self.model_for_voice(voice.voice_id): self._billed_characters(payload)
+            }
+        )
         attempt_index: int = 0
         last_error_message: str | None = None
 
@@ -421,6 +490,7 @@ class AIVoiceAzure(AIVoiceBase):
                     synthesis_result.reason
                     == speechsdk.ResultReason.SynthesizingAudioCompleted
                 ):
+                    self._note_character_cost(dict_characters)
                     # Normal return with the synthesized Azure audio payload.
                     return bytes(synthesis_result.audio_data)
 

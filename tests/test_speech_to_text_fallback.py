@@ -431,10 +431,11 @@ def test_cached_audio_is_billed_at_its_cached_price(
     ) / Decimal(1_000_000)
 
 
-def test_a_transcript_billed_by_time_is_unpriced() -> None:
+def test_a_transcript_billed_by_time_costs_its_length() -> None:
     _, report = _transcribe_with_report(OPENAI_STT)
     assert report.calls[0].provider == "openai"
-    assert report.total_usd == 0 and report.unpriced_calls == 1
+    assert report.total_usd == Decimal("3.5") * Decimal("0.0045") / 60
+    assert report.unpriced_calls == 0
 
 
 def test_a_failed_engine_is_a_failed_call_on_the_same_record() -> None:
