@@ -169,9 +169,9 @@ class OtelCallSpan:
                         type(error).__name__,
                     )
 
-    def note_chunk(self, str_chunk: str) -> None:
+    def note_chunk(self, chunk: object) -> None:
         """Records the time to the first non-empty streamed chunk."""
-        if self._float_first_chunk_s is not None or not str_chunk:
+        if self._float_first_chunk_s is not None or not chunk:
             # Early return: already recorded, or not a chunk with output.
             return None
         self._float_first_chunk_s = time.perf_counter() - self._float_started

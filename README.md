@@ -1,4 +1,4 @@
-# ai-api-unified 4.30.0
+# ai-api-unified 4.31.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -380,6 +380,7 @@ sync call:
 | `generate_embeddings_multimodal` | `agenerate_embeddings_multimodal` |
 | `generate_images`, `generate_image_files` | `agenerate_images`, `agenerate_image_files` |
 | `generate_video`, `submit_video_generation`, `get_video_generation_job`, `wait_for_video_generation`, `download_video_result` | `agenerate_video`, `asubmit_video_generation`, `aget_video_generation_job`, `await_for_video_generation`, `adownload_video_result` |
+| `stream_audio_chunks` | `astream_audio_chunks` (an async iterator) |
 | `text_to_voice`, `stream_audio`, `speech_to_text`, `speech_to_text_from_file`, `text_to_voice_with_emotion_prompt` | the same names with an `a` prefix |
 
 ```python
@@ -2017,6 +2018,8 @@ document = catalog.model_dump_json()   # prices are strings, so none is rounded
 - Token prices are `None` when the registry has no price or the model is billed
   another way. `use.pricing` has the full price, with cached rates and
   long-prompt tiers. For text to speech, the input price is the text rate.
+- `use.speech` (from 4.31.0) says what a text-to-speech model can do, such as
+  `supports_audio_chunks`. It is `None` for other capabilities.
 - `elevenlabs` transcribes through its voice client, which sends `scribe_v2`.
   `scribe_v1` is deprecated and is not sent.
   `speech_to_text_with_fallback` takes only `openai` and `google`.
@@ -2304,12 +2307,50 @@ with open(f"out{voice.default_audio_format.file_extension}", "wb") as output_fil
 
 `text_to_voice` is keyword-only, and `voice` and `audio_format` are required;
 `get_default_voice()` and `default_audio_format` supply the provider's own
-defaults. Use `stream_audio(text)` for the streaming variant.
+defaults. `stream_audio(text)` takes only the text and an optional voice. It
+returns the audio whole, once all of it has arrived.
 
 `AIFactory.get_ai_voice_client()` reads `voice.engine` from `models.json` and accepts an
 explicit `voice_engine` override, matching the other capability constructors.
 It delegates to `AIVoiceFactory.create()`, which remains supported and callable
 with no arguments.
+
+#### Playing speech as it arrives
+
+`stream_audio_chunks()` (from 4.31.0) yields audio while the provider is still
+making it, so playback can start before the rest is ready:
+
+```python
+voice = AIFactory.get_ai_voice_client(
+    voice_engine="google", model_name="gemini-3.8-flash-tts"
+)
+capabilities = voice.selected_model.capabilities
+if capabilities.supports_audio_chunks:
+    print(capabilities.audio_chunk_format.key)  # pcm_24000
+    for chunk in voice.stream_audio_chunks("Hello there.", emotion_prompt="calm"):
+        speaker.write(chunk)  # your audio output
+```
+
+- `gemini-3.8-flash-tts` and `gemini-3.8-flash-lite-tts` support it. Other
+  models raise `AiProviderCapabilityUnsupportedError`.
+- Gemini's chunks are raw 16-bit mono PCM at 24 kHz with no file header. To save
+  them as a file, join them and add a WAV header.
+- The library retries a failed request until the first chunk arrives. After
+  that it raises the error, because a retry would repeat audio.
+- Closing the iterator ends the request. `last_request_cost` has the record.
+- `astream_audio_chunks()` is the async twin.
+
+To ask which models support it without building a client, read `use.speech` in
+the [model catalog](#model-catalog):
+
+```python
+from ai_api_unified import get_model_catalog
+
+for model in get_model_catalog().models:
+    for use in model.uses:
+        if use.speech and use.speech.supports_audio_chunks:
+            print(model.model)
+```
 
 #### Choosing the speech model
 

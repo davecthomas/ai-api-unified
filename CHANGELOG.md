@@ -4,6 +4,31 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.31.0
+
+### Added
+
+- `stream_audio_chunks()` on a voice client yields speech while the provider is
+  still making it, so playback can start sooner. `astream_audio_chunks()` is the
+  async twin. It works with `gemini-3.8-flash-tts` and
+  `gemini-3.8-flash-lite-tts`, which return raw 24 kHz PCM. Other models raise
+  `AiProviderCapabilityUnsupportedError`. Each stream writes a request cost
+  record, also when the caller stops early.
+- `AIVoiceCapabilities.supports_audio_chunks` says whether a model can do this,
+  and `audio_chunk_format` names the format it returns.
+- `use.speech` in `get_model_catalog()` says what each text-to-speech model can
+  do, without building a client. It is `None` for other capabilities.
+
+### Fixed
+
+- `stream_audio()` on the Google engine speaks with `selected_voice` when you
+  pass no voice. It used the first voice in the list.
+- The Google engine now says `gemini-3.1-flash-tts-preview` retired on
+  2026-12-18. It gave Google's earlier date, 2027-02-28.
+
+`stream_audio()` still returns the audio whole on every engine. This release
+renames and removes nothing.
+
 ## 4.30.0
 
 ### Added

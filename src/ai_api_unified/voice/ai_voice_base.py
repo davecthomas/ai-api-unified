@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from io import BytesIO
@@ -17,10 +18,10 @@ import uuid
 from time import sleep
 from typing import Any, ClassVar, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field
 from ai_api_unified.ai_provider_exceptions import (
+    AiProviderCapabilityUnsupportedError,
     AiProviderConfigurationError,
-    AiProviderRequestError,
 )
 from ai_api_unified.middleware.observability import (
     AiApiObservabilityMiddleware,
@@ -33,6 +34,7 @@ from ai_api_unified.middleware.observability_runtime import (
     ObservabilityMetadataValue,
     TOKEN_COUNT_SOURCE_NONE,
     execute_observed_call,
+    execute_observed_streaming_call,
     get_observability_context,
     push_observability_tags,
     reset_observability_context,
@@ -105,7 +107,14 @@ class AIVoiceCapabilities(BaseModel):
         False, description="Whether the TTS implementation supports SSML."
     )
     supports_streaming: bool = Field(
-        False, description="Whether the TTS implementation supports streaming audio."
+        False,
+        description="Whether stream_audio() asks the provider for a stream. It "
+        "still returns the audio whole; see supports_audio_chunks.",
+    )
+    audio_chunk_format: AudioFormat | None = Field(
+        default=None,
+        description="Format of the audio stream_audio_chunks() yields; None "
+        "when the model does not support it.",
     )
     supports_speech_to_text: bool = Field(
         False, description="Whether the TTS implementation supports built-in STT."
@@ -158,6 +167,13 @@ class AIVoiceCapabilities(BaseModel):
         description="Highest speaking‑rate multiplier supported; None when the "
         "model ignores the rate.",
     )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def supports_audio_chunks(self) -> bool:
+        """Whether stream_audio_chunks() works with the model."""
+        # Normal return: a model that yields chunks has a format for them.
+        return self.audio_chunk_format is not None
 
 
 class AIVoiceModelBase(BaseModel):
@@ -552,12 +568,7 @@ class AIVoiceBase(BaseModel, ABC):
         when this client opened it.
         """
         scope: RequestCostScope | JoinedRequestCostScope | None = None
-        dict_current_tags: Mapping[str, str] = get_observability_context().tags
-        dict_identity: dict[str, str] = {
-            key: value
-            for key, value in self._dict_config_tags.items()
-            if key not in dict_current_tags
-        }
+        dict_identity: dict[str, str] = self._missing_config_tags()
         token: Any = push_observability_tags(dict_identity) if dict_identity else None
         try:
             with request_cost_scope(operation) as scope:
@@ -576,27 +587,170 @@ class AIVoiceBase(BaseModel, ABC):
         # Normal return with the provider's result.
         return result
 
+    def _missing_config_tags(self) -> dict[str, str]:
+        """This client's configuration tags that the caller has not set."""
+        dict_current_tags: Mapping[str, str] = get_observability_context().tags
+        # Normal return with the tags to add for one call.
+        return {
+            key: value
+            for key, value in self._dict_config_tags.items()
+            if key not in dict_current_tags
+        }
+
+    def _stream_recorded_call(
+        self,
+        *,
+        operation: str,
+        dict_input_metadata: dict[str, ObservabilityMetadataValue],
+        audio_format: AudioFormat,
+        callable_open_stream: Callable[[str], Iterator[bytes]],
+    ) -> Iterator[bytes]:
+        """
+        Streaming twin of _execute_voice_call_with_observability: checks the
+        model is allowed, yields the audio as it arrives, records the call and
+        its cost once the stream ends or the caller stops, and raises provider
+        failures typed.
+
+        Args:
+            operation: Public operation name such as `stream_audio_chunks`.
+            dict_input_metadata: Scalar request metadata safe for event logs.
+            audio_format: Format of the chunks.
+            callable_open_stream: Opens the provider stream for the model it
+                is given.
+
+        Raises:
+            AiModelDeniedError: models.json denies the selected model.
+        """
+        from ai_api_unified.ai_base import iterate_in_copied_context
+
+        # The stream opens later, at its first chunk. It uses the model
+        # checked here even if the caller selects another one before then.
+        str_model: str = self.model_name
+        self._require_model_allowed(str_model)
+        # Normal return with the stream. Its cost scope and tags stay out of
+        # the caller's context, so a call between chunks is its own request.
+        return iterate_in_copied_context(
+            lambda: self._recorded_stream(
+                operation=operation,
+                str_model=str_model,
+                dict_input_metadata=dict_input_metadata,
+                audio_format=audio_format,
+                callable_open_stream=lambda: callable_open_stream(str_model),
+            )
+        )
+
+    def _recorded_stream(
+        self,
+        *,
+        operation: str,
+        str_model: str,
+        dict_input_metadata: dict[str, ObservabilityMetadataValue],
+        audio_format: AudioFormat,
+        callable_open_stream: Callable[[], Iterator[bytes]],
+    ) -> Iterator[bytes]:
+        """The generator behind _stream_recorded_call."""
+        int_chunk_count: int = 0
+        int_byte_count: int = 0
+        bool_completed: bool = False
+
+        def _open() -> Iterator[bytes]:
+            nonlocal int_chunk_count, int_byte_count, bool_completed
+            try:
+                # Closed here, so a caller who stops early ends the request.
+                with closing(callable_open_stream()) as iterator_audio:
+                    # Loop over the provider's audio as it arrives.
+                    for bytes_chunk in iterator_audio:
+                        int_chunk_count += 1
+                        int_byte_count += len(bytes_chunk)
+                        yield bytes_chunk
+            except Exception as exception:
+                raised: Exception = self._typed_provider_error(exception)
+                if int_chunk_count:
+                    # The provider bills the audio it sent before failing.
+                    note_billed_answers(raised, [None])
+                if raised is exception:
+                    raise
+                raise raised from exception
+            bool_completed = True
+
+        def _build_call_context() -> AiApiCallContextModel:
+            token: Any = push_observability_tags(self._missing_config_tags())
+            try:
+                # Normal return with a context that names the configuration.
+                return self._build_observability_call_context(
+                    operation=operation,
+                    dict_metadata=dict_input_metadata,
+                    model_name=str_model,
+                )
+            finally:
+                reset_observability_context(token)
+
+        def _summarize(provider_elapsed_ms: float) -> AiApiCallResultSummaryModel:
+            # Normal return with the counts of what reached the caller.
+            return self._build_tts_observability_result_summary(
+                observed_result=AiApiObservedTtsResultModel(
+                    return_value=b"",
+                    output_audio_byte_count=int_byte_count,
+                    dict_metadata={
+                        "output_audio_format": audio_format.key,
+                        "stream_chunk_count": int_chunk_count,
+                        "stream_completed": bool_completed,
+                    },
+                ),
+                provider_elapsed_ms=provider_elapsed_ms,
+            )
+
+        scope: RequestCostScope | JoinedRequestCostScope | None = None
+        try:
+            with request_cost_scope(
+                operation, dict_default_tags=self._dict_config_tags
+            ) as scope:
+                # Closed inside the scope, so a call the caller cuts short is
+                # recorded in this request's report.
+                with closing(
+                    execute_observed_streaming_call(
+                        observability_middleware=self._get_observability_middleware(),
+                        callable_build_call_context=_build_call_context,
+                        callable_open_stream=_open,
+                        callable_build_result_summary=_summarize,
+                    )
+                ) as iterator_observed:
+                    yield from iterator_observed
+                scope.mark_served()
+        finally:
+            if scope is not None and scope.bool_owner:
+                self._last_request_cost = scope.report
+
+    def _typed_provider_error(self, exception: Exception) -> Exception:
+        """
+        The AiProviderRequestError for a provider failure, with its status
+        and fallback reason, or the exception itself when it did not come
+        from a provider SDK; see ai_provider_error_mapping.py.
+        """
+        from ai_api_unified.ai_provider_error_mapping import map_provider_exception
+
+        # Normal return with the typed error, when there is one.
+        return (
+            map_provider_exception(
+                exception,
+                provider_engine=self._resolve_observability_provider_engine(),
+            )
+            or exception
+        )
+
     def _execute_with_typed_errors(
         self, callable_execute: Callable[[], bytes]
     ) -> bytes:
         """
         Runs one voice provider call so an SDK failure raises
-        AiProviderRequestError with its status and fallback reason; see
-        ai_provider_error_mapping.py.
+        AiProviderRequestError with its status and fallback reason.
         """
-        from ai_api_unified.ai_provider_error_mapping import map_provider_exception
-
         try:
             # Normal return with the provider's audio.
             return callable_execute()
-        except AiProviderRequestError:
-            raise
         except Exception as exception:
-            typed: AiProviderRequestError | None = map_provider_exception(
-                exception,
-                provider_engine=self._resolve_observability_provider_engine(),
-            )
-            if typed is None:
+            typed: Exception = self._typed_provider_error(exception)
+            if typed is exception:
                 raise
             raise typed from exception
 
@@ -928,8 +1082,136 @@ class AIVoiceBase(BaseModel, ABC):
         text: str,
         voice: AIVoiceSelectionBase | None = None,
     ) -> bytes:
-        """Stream audio for *text* and return raw bytes."""
+        """
+        Asks the provider for a stream of *text* and returns the audio whole,
+        once all of it has arrived. stream_audio_chunks() returns it as it
+        arrives.
+        """
         ...
+
+    # ─────────── Audio as it arrives ───────────
+
+    def _speech_capabilities(self) -> AIVoiceCapabilities:
+        """What the selected speech model supports."""
+        # Normal return with the model's own capabilities, else the engine's.
+        return (
+            self.selected_model.capabilities
+            if self.selected_model is not None
+            else self.common_vendor_capabilities
+        )
+
+    def _require_audio_chunk_format(self) -> AudioFormat:
+        """
+        The format the selected model streams.
+
+        Raises:
+            AiProviderCapabilityUnsupportedError: It does not stream chunks.
+        """
+        audio_format: AudioFormat | None = (
+            self._speech_capabilities().audio_chunk_format
+        )
+        if audio_format is None:
+            raise AiProviderCapabilityUnsupportedError(
+                f"{type(self).__name__} model '{self.model_name}' does not return "
+                "audio as it is made. Use text_to_voice, or a model whose "
+                "capabilities have supports_audio_chunks."
+            )
+        # Normal return with the format.
+        return audio_format
+
+    def stream_audio_chunks(
+        self,
+        text: str,
+        voice: AIVoiceSelectionBase | None = None,
+        *,
+        emotion_prompt: str | None = None,
+    ) -> Iterator[bytes]:
+        """
+        Speaks *text* and yields the audio as the provider makes it, so
+        playback can start before the rest is ready.
+
+        The request is sent when the first chunk is read. It is retried until
+        then and never after, because a retry would repeat audio. Closing the
+        iterator early ends the request.
+
+        Args:
+            text: The text to speak.
+            voice: The voice; None means the client's selected voice.
+            emotion_prompt: How to say it, for a model with
+                `supports_emotion_control`. It is not read aloud.
+
+        Returns:
+            Pieces of audio in the format the model's capabilities name as
+            `audio_chunk_format`. Joined in order they are the whole audio.
+            Raw PCM has no file header.
+
+        Raises:
+            ValueError: The text is blank.
+            AiProviderCapabilityUnsupportedError: The model does not support
+                this; see `supports_audio_chunks`.
+        """
+        if not text or not text.strip():
+            raise ValueError("Text cannot be empty or None")
+        audio_format: AudioFormat = self._require_audio_chunk_format()
+        chosen_voice: AIVoiceSelectionBase = (
+            voice or self.selected_voice or self.get_default_voice()
+        )
+        # Normal return with the stream, which opens at its first chunk.
+        return self._stream_recorded_call(
+            operation="stream_audio_chunks",
+            dict_input_metadata=self._build_tts_observability_input_metadata(
+                text_to_convert=text,
+                voice=chosen_voice,
+                audio_format=audio_format,
+                speaking_rate=1.0,
+                use_ssml=False,
+                bool_is_streaming=True,
+                emotion_prompt=emotion_prompt,
+            ),
+            audio_format=audio_format,
+            callable_open_stream=lambda str_model: self._open_audio_chunks(
+                str_model=str_model,
+                text=text.strip(),
+                voice=chosen_voice,
+                emotion_prompt=(emotion_prompt or "").strip() or None,
+            ),
+        )
+
+    def _open_audio_chunks(
+        self,
+        *,
+        str_model: str,
+        text: str,
+        voice: AIVoiceSelectionBase,
+        emotion_prompt: str | None,
+    ) -> Iterator[bytes]:
+        """
+        Yields the provider's audio for one text. An engine with a model that
+        has an `audio_chunk_format` implements this.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} declares an audio_chunk_format but does not "
+            "implement _open_audio_chunks."
+        )
+
+    def astream_audio_chunks(
+        self,
+        text: str,
+        voice: AIVoiceSelectionBase | None = None,
+        *,
+        emotion_prompt: str | None = None,
+    ) -> AsyncIterator[bytes]:
+        """
+        Async twin of stream_audio_chunks; the stream runs on a worker
+        thread. Read it with `async for`. Breaking out and closing it, or
+        cancelling the task that reads it, ends the request.
+        """
+        from ai_api_unified.ai_base import aiter_in_thread
+
+        # Normal return with the stream, which opens at its first chunk.
+        return aiter_in_thread(
+            self.stream_audio_chunks(text, voice, emotion_prompt=emotion_prompt)
+        )
 
     # ------------- async twins (worker thread) -------------------------- #
 

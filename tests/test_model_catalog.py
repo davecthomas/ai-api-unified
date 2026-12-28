@@ -341,6 +341,22 @@ class TestAgreesWithTheEngines:
             ),
         )
 
+    def test_speech_features(self) -> None:
+        dict_expected: dict[str, bool] = {
+            "gemini-3.8-flash-tts": True,
+            "gemini-3.8-flash-lite-tts": True,
+        }
+        # Loop over every use: speech models all answer, and nothing else does.
+        for model in CATALOG.models:
+            for use in model.uses:
+                if use.capability is not AIModelCapability.TEXT_TO_SPEECH:
+                    assert use.speech is None, model.model
+                    continue
+                assert use.speech is not None, model.model
+                assert use.speech.supports_audio_chunks is dict_expected.get(
+                    model.model, False
+                ), model.model
+
     def test_an_alias_loads_the_same_class_as_the_engine_it_names(self) -> None:
         for engine in CATALOG.engines:
             if engine.alias_of is None:

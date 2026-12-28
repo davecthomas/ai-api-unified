@@ -60,6 +60,7 @@ from .engine_models import (
     DEFAULT_TITAN_EMBEDDINGS_MODEL,
     DEFAULT_VOYAGE_EMBEDDINGS_MODEL,
     DICT_VOYAGE_MODEL_DIMENSIONS,
+    FROZENSET_AUDIO_CHUNK_TTS_MODELS,
     FROZENSET_DECISIONS_MODELS,
     FROZENSET_GEMINI_DECISIONS_MODELS,
     GEMINI_DECISIONS_DEFAULT_MODEL,
@@ -202,6 +203,20 @@ class AICatalogEngine(BaseModel):
     alias_of: str | None = None
 
 
+class AICatalogSpeechFeatures(BaseModel):
+    """
+    What a text-to-speech model can do through this library. A voice client
+    reports the same on `selected_model.capabilities`.
+
+    Attributes:
+        supports_audio_chunks: stream_audio_chunks() works with it.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    supports_audio_chunks: bool = False
+
+
 class AICatalogModelUse(BaseModel):
     """
     One capability of a model, and what it costs there.
@@ -213,6 +228,8 @@ class AICatalogModelUse(BaseModel):
         capability: What the model is used for.
         engines: The engine tokens that run it this way, aliases included.
         pricing: The full registry price, or None when the registry has none.
+        speech: What the model can do when it reads text aloud. Set on every
+            text_to_speech use, and None on the rest.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -220,6 +237,7 @@ class AICatalogModelUse(BaseModel):
     capability: AIModelCapability
     engines: tuple[str, ...]
     pricing: AIModelPricing | None = None
+    speech: AICatalogSpeechFeatures | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -725,6 +743,14 @@ def _catalog_engines() -> tuple[AICatalogEngine, ...]:
     return tuple(list_engines)
 
 
+def _speech_features(str_model: str) -> AICatalogSpeechFeatures:
+    """What one text-to-speech model can do."""
+    # Normal return with the features engine_models.py records for it.
+    return AICatalogSpeechFeatures(
+        supports_audio_chunks=str_model in FROZENSET_AUDIO_CHUNK_TTS_MODELS
+    )
+
+
 def _catalog_models() -> tuple[AICatalogModel, ...]:
     """Every model, with the uses of all its engines gathered."""
     # (provider, model) -> (capability, pricing key) -> engine tokens.
@@ -751,6 +777,11 @@ def _catalog_models() -> tuple[AICatalogModel, ...]:
                     capability=capability,
                     engines=tuple(list_engines),
                     pricing=priced.pricing if priced is not None else None,
+                    speech=(
+                        _speech_features(str_model)
+                        if capability is AIModelCapability.TEXT_TO_SPEECH
+                        else None
+                    ),
                 )
             )
         published: PublishedDescription | None = get_published_description(

@@ -45,6 +45,8 @@ OBSERVABILITY_CONTEXT_HOOK_FAILURE_LOG_MESSAGE: str = (
 
 ObservabilityMetadataValue = str | int | float | bool | None | tuple[str, ...]
 ProviderCallReturnType = TypeVar("ProviderCallReturnType")
+# What a stream yields: text, a conversation event, or audio.
+StreamChunkType = TypeVar("StreamChunkType")
 
 
 @dataclass(frozen=True)
@@ -778,12 +780,12 @@ def execute_observed_streaming_call(
     *,
     observability_middleware: AiApiObservabilityMiddleware,
     callable_build_call_context: Callable[[], AiApiCallContextModel],
-    callable_open_stream: Callable[[], Iterator[str]],
+    callable_open_stream: Callable[[], Iterator[StreamChunkType]],
     callable_build_result_summary: Callable[[float], AiApiCallResultSummaryModel],
     callable_estimate_usage: (
         Callable[[AiApiCallResultSummaryModel], AiApiCallResultSummaryModel] | None
     ) = None,
-) -> Iterator[str]:
+) -> Iterator[StreamChunkType]:
     """
     Wraps one streaming provider call with shared observability lifecycle emission.
 
@@ -895,17 +897,17 @@ def execute_observed_streaming_call(
         # The span is current only while the provider is called, never across
         # a yield, so the caller's code between chunks is not its child.
         with _otel_active(otel_span):
-            iterator_chunks: Iterator[str] = iter(callable_open_stream())
+            iterator_chunks: Iterator[StreamChunkType] = iter(callable_open_stream())
         # Loop through provider chunks so callers stream output while observability accrues.
         while True:
             with _otel_active(otel_span):
                 try:
-                    str_chunk: str = next(iterator_chunks)
+                    chunk: StreamChunkType = next(iterator_chunks)
                 except StopIteration:
                     break
             if otel_span is not None:
-                otel_span.note_chunk(str_chunk)
-            yield str_chunk
+                otel_span.note_chunk(chunk)
+            yield chunk
     except GeneratorExit:
         # The caller abandoned the stream; summarize what was consumed so far.
         _emit_output_event(bool_interrupted=True)

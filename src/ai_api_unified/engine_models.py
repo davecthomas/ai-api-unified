@@ -299,6 +299,12 @@ TUPLE_GOOGLE_TTS_MODELS: tuple[str, ...] = (
     "gemini-3.1-flash-tts-preview",
 )
 
+# The models stream_audio_chunks() works with. Each engine's capabilities and
+# the model catalog both read this.
+FROZENSET_AUDIO_CHUNK_TTS_MODELS: frozenset[str] = frozenset(
+    {"gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"}
+)
+
 DEFAULT_ELEVENLABS_TTS_MODEL: str = "eleven_multilingual_v2"
 TUPLE_ELEVENLABS_TTS_MODELS: tuple[str, ...] = (
     "eleven_multilingual_v2",

@@ -18,10 +18,10 @@ Reference: https://cloud.google.com/text-to-speech/docs
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from email.message import Message
 from io import BytesIO
 import logging
-import re
 import time
 import wave
 from typing import Any, ClassVar
@@ -33,7 +33,11 @@ from google.cloud import texttospeech
 from google.genai import types as genai_types
 from pydantic import PrivateAttr
 from ai_api_unified.ai_google_base import AIGoogleBase
-from ai_api_unified.engine_models import GOOGLE_CLOUD_STT_MODEL
+from ai_api_unified.engine_models import (
+    FROZENSET_AUDIO_CHUNK_TTS_MODELS,
+    GOOGLE_CLOUD_STT_MODEL,
+)
+from ai_api_unified.middleware.request_cost import note_billed_answers
 from ai_api_unified.pricing.pricing_registry import (
     PROVIDER_GOOGLE,
     enforce_model_lifecycle,
@@ -83,6 +87,14 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
     )
     # The Gemini API's audio when its MIME type names no rate.
     GEMINI_API_TTS_SAMPLE_RATE_HZ: ClassVar[int] = 24_000
+    # What the Gemini API streams: raw 16-bit mono PCM.
+    AUDIO_CHUNK_FORMAT: ClassVar[AudioFormat] = AudioFormat(
+        key="pcm_24000",
+        description="Raw 16-bit little-endian mono PCM - 24 kHz, no header",
+        file_extension=".pcm",
+        sample_rate_hz=24_000,
+    )
+    _PCM_MIME_TYPE: ClassVar[str] = "audio/l16"
     _WAV_LINEAR16_24K_SAMPLE_RATE_HZ: ClassVar[int] = 24_000
     LIST_IDENTIFYING_GEMINI_TTS_MODELS: ClassVar[list[str]] = ["gemini", "tts"]
     STT_MAX_SYNC_REQUEST_BYTES: ClassVar[int] = 10 * 1024 * 1024
@@ -119,7 +131,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         {
             "name": "gemini-3.1-flash-tts-preview",
             "display_name": "Gemini 3.1 Flash TTS (Preview)",
-            "description": "Deprecated: Google retires it on 2027-02-28. Use "
+            "description": "Deprecated: Google retired it on 2026-12-18. Use "
             "gemini-3.8-flash-tts.",
             "is_default": False,
         },
@@ -333,6 +345,8 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                 self.common_vendor_capabilities.model_copy(deep=True)
             )
             model_capabilities.supports_emotion_control = True
+            if model_def["name"] in FROZENSET_AUDIO_CHUNK_TTS_MODELS:
+                model_capabilities.audio_chunk_format = self.AUDIO_CHUNK_FORMAT
             list_models.append(
                 AIVoiceModelBase(
                     name=model_def["name"],
@@ -556,7 +570,9 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         text: str,
         voice: AIVoiceSelectionGoogle | None = None,
     ) -> bytes:
-        resolved_voice: AIVoiceSelectionGoogle = self._resolve_voice(voice)
+        resolved_voice: AIVoiceSelectionGoogle = self._resolve_voice(
+            voice or self.selected_voice
+        )
         output_audio_format: AudioFormat = self.default_audio_format
         dict_input_metadata = self._build_tts_observability_input_metadata(
             text_to_convert=text,
@@ -775,6 +791,37 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         Synthesizes one request on a Gemini 3.8 TTS model through the
         Gemini API.
 
+        Returns:
+            WAV audio.
+
+        Raises:
+            RuntimeError: The response carried no audio.
+        """
+        response: Any = self._get_genai_tts_client(str_model).models.generate_content(
+            **self._speech_request(
+                str_model=str_model,
+                voice=voice,
+                str_text=str_text,
+                str_prompt=str_prompt,
+            )
+        )
+        # Loop over the response's audio for the first payload.
+        for bytes_audio, str_mime_type in self._audio_payloads(response):
+            # Early return with the audio as WAV.
+            return self._as_wav(bytes_audio, str_mime_type)
+        raise RuntimeError(f"Gemini API TTS model {str_model} returned no audio.")
+
+    def _speech_request(
+        self,
+        *,
+        str_model: str,
+        voice: AIVoiceSelectionGoogle,
+        str_text: str,
+        str_prompt: str | None,
+    ) -> dict[str, Any]:
+        """
+        The Gemini API request that speaks one text.
+
         Args:
             str_model: The Gemini 3.8 TTS model id.
             voice: The resolved voice; its voice_id is the Gemini voice name.
@@ -782,12 +829,6 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             str_prompt: Optional delivery instruction, sent as the text's
                 speech_metadata.style, which the model follows and does not
                 speak.
-
-        Returns:
-            WAV audio.
-
-        Raises:
-            RuntimeError: The response carried no audio.
         """
         list_contents: list[genai_types.Content] = [
             genai_types.Content(
@@ -815,21 +856,144 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                 ),
             ),
         )
-        response: Any = self._get_genai_tts_client(str_model).models.generate_content(
-            model=str_model, contents=list_contents, config=config
-        )
-        # Loop over the candidates' parts for the first audio payload.
+        # Normal return with the arguments of either generate_content call.
+        return {"model": str_model, "contents": list_contents, "config": config}
+
+    @staticmethod
+    def _audio_payloads(response: Any) -> Iterator[tuple[bytes, str]]:
+        """Each piece of audio in a Gemini response, with its MIME type."""
+        # Loop over the candidates' parts, skipping those with no audio.
         for candidate in getattr(response, "candidates", None) or []:
             content: Any = getattr(candidate, "content", None)
             for part in getattr(content, "parts", None) or []:
                 inline_data: Any = getattr(part, "inline_data", None)
                 bytes_audio: bytes | None = getattr(inline_data, "data", None)
                 if bytes_audio:
-                    # Early return with the audio as WAV.
-                    return self._as_wav(
-                        bytes_audio, str(getattr(inline_data, "mime_type", "") or "")
-                    )
-        raise RuntimeError(f"Gemini API TTS model {str_model} returned no audio.")
+                    yield bytes_audio, str(getattr(inline_data, "mime_type", "") or "")
+
+    def _open_audio_chunks(
+        self,
+        *,
+        str_model: str,
+        text: str,
+        voice: AIVoiceSelectionBase,
+        emotion_prompt: str | None,
+    ) -> Iterator[bytes]:
+        # Normal return with the Gemini API's audio as it arrives.
+        return self._stream_speech_request(
+            self._speech_request(
+                str_model=str_model,
+                voice=self._resolve_voice(voice),
+                str_text=text,
+                str_prompt=emotion_prompt,
+            )
+        )
+
+    def _stream_speech_request(self, dict_request: dict[str, Any]) -> Iterator[bytes]:
+        """
+        Sends one speech request as a stream and yields its raw PCM.
+
+        Raises:
+            RuntimeError: The stream had no audio, or not in the format
+                AUDIO_CHUNK_FORMAT promises.
+        """
+        from ai_api_unified.ai_base import register_stream_closer, stream_caller_left
+        from ai_api_unified.completions.ai_google_gemini_streams import (
+            GeminiStreamInterrupter,
+            install_stream_hooks,
+            read_with_interrupter,
+        )
+
+        str_model: str = dict_request["model"]
+        enforce_model_lifecycle(PROVIDER_GOOGLE, str_model)
+        client: Any = self._get_genai_tts_client(str_model)
+        install_stream_hooks(client)
+        interrupter: GeminiStreamInterrupter = GeminiStreamInterrupter()
+        # Lets a cancelled async caller wake this thread while it waits.
+        register_stream_closer(interrupter)
+        sdk_stream: Any = None
+
+        def _audio(iterator_responses: Iterator[Any]) -> Iterator[bytes]:
+            # Loop over the responses for their audio.
+            for response in iterator_responses:
+                for bytes_audio, str_mime_type in self._audio_payloads(response):
+                    self._require_chunk_format(str_mime_type)
+                    yield bytes_audio
+
+        def _first_chunk() -> tuple[bytes, Iterator[bytes]]:
+            nonlocal sdk_stream
+            sdk_stream = iter(client.models.generate_content_stream(**dict_request))
+            iterator_audio: Iterator[bytes] = _audio(
+                read_with_interrupter(sdk_stream, interrupter)
+            )
+            bytes_first: bytes | None = next(iterator_audio, None)
+            if bytes_first is None:
+                raise RuntimeError(
+                    f"Gemini API TTS model {str_model} returned no audio."
+                )
+            # Normal return with the first audio and the rest of the stream.
+            return bytes_first, iterator_audio
+
+        try:
+            # Only opening is retried: a retry later would repeat audio.
+            bytes_first, iterator_rest = self._retry_with_exponential_backoff(
+                _first_chunk
+            )
+            yield bytes_first
+            yield from iterator_rest
+            if stream_caller_left():
+                # An interrupted read can look like the end of the audio.
+                raise GeneratorExit
+        except Exception as exception:
+            if stream_caller_left():
+                # Not a failure: the read was interrupted because the caller
+                # left. Ends the way a closed stream does.
+                raise GeneratorExit from exception
+            raise
+        finally:
+            interrupter.mark_closed()
+            close: Any = getattr(sdk_stream, "close", None)
+            if callable(close):
+                close()
+            interrupter.close_response()
+
+    def _require_chunk_format(self, str_mime_type: str) -> None:
+        """
+        Raises RuntimeError unless the audio is what AUDIO_CHUNK_FORMAT says:
+        a caller plays the chunks as that, and anything else is noise.
+        """
+        mime: Message = self._parsed_mime_type(str_mime_type)
+        # Gemini names the channels only sometimes; its speech is mono.
+        str_channels: str = str(mime.get_param("channels", self._RAW_CHANNELS))
+        if (
+            mime.get_content_type() != self._PCM_MIME_TYPE
+            or str_channels != str(self._RAW_CHANNELS)
+            or self._pcm_rate(str_mime_type) != self.AUDIO_CHUNK_FORMAT.sample_rate_hz
+        ):
+            error: RuntimeError = RuntimeError(
+                f"The Gemini API streamed {str_mime_type!r}, not 24 kHz PCM in mono."
+            )
+            # Gemini bills the audio it made, though the caller gets none.
+            note_billed_answers(error, [None])
+            raise error
+
+    @staticmethod
+    def _parsed_mime_type(str_mime_type: str) -> Message:
+        """A MIME type with its parameters, in any case and quoted or not."""
+        message: Message = Message()
+        message["Content-Type"] = str_mime_type
+        # Normal return with the parsed header.
+        return message
+
+    def _pcm_rate(self, str_mime_type: str) -> int:
+        """The sample rate a PCM MIME type names, else the API's default."""
+        str_rate: str = str(
+            self._parsed_mime_type(str_mime_type).get_param("rate", "") or ""
+        )
+        # Normal return with the rate in hertz.
+        return (
+            int(str_rate) if str_rate.isdigit() else self.GEMINI_API_TTS_SAMPLE_RATE_HZ
+        )
 
     def _as_wav(self, bytes_audio: bytes, str_mime_type: str) -> bytes:
         """
@@ -840,17 +1004,11 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         if bytes_audio.startswith(self._WAV_HEADER_PREFIX):
             # Early return: already WAV.
             return bytes_audio
-        match_rate: re.Match[str] | None = re.search(r"rate=(\d+)", str_mime_type)
-        int_rate: int = (
-            int(match_rate.group(1))
-            if match_rate
-            else self.GEMINI_API_TTS_SAMPLE_RATE_HZ
-        )
         buffer: BytesIO = BytesIO()
         with wave.open(buffer, "wb") as wav_writer:
             wav_writer.setnchannels(self._RAW_CHANNELS)
             wav_writer.setsampwidth(self._RAW_SAMPLE_WIDTH_BYTES)
-            wav_writer.setframerate(int_rate)
+            wav_writer.setframerate(self._pcm_rate(str_mime_type))
             wav_writer.writeframes(bytes_audio)
         # Normal return with the wrapped PCM.
         return buffer.getvalue()
