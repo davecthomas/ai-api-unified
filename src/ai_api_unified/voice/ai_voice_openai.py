@@ -40,7 +40,11 @@ from ai_api_unified.speech_to_speech.ai_speech_to_speech_base import (
     AISpeechUsage,
     compute_speech_to_speech_cost,
 )
-from ai_api_unified.ai_provider_exceptions import AiProviderDependencyUnavailableError
+from ai_api_unified.ai_provider_exceptions import (
+    AiFallbackReason,
+    AiProviderDependencyUnavailableError,
+    AiProviderRequestError,
+)
 from ai_api_unified.util._lazy_pydub import (
     AudioSegment,
     decode_audio,
@@ -456,13 +460,19 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
 
         Returns:
             The audio.
+
+        Raises:
+            AiProviderRequestError: The events hold an error or no audio, or
+                stop before the one that ends the speech.
         """
         if not bytes_body.startswith(self.TUPLE_EVENT_PREFIXES):
-            self._note_character_cost(str_model, len(str_text))
+            self._note_character_cost({str_model: len(str_text)})
             # Early return: the body is the audio.
             return bytes_body
         list_audio: list[bytes] = []
+        str_problem: str | None = "ended the speech early"
         answer: SpeechAnswer = current_speech_answer()
+        answer.billed = False
         # Loop over the events, joining their audio and keeping the usage.
         for bytes_line in bytes_body.splitlines():
             bytes_data: bytes = bytes_line.removeprefix(b"data:").strip()
@@ -471,12 +481,25 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             dict_event: dict[str, Any] = json.loads(bytes_data)
             if dict_event.get("audio"):
                 list_audio.append(base64.b64decode(dict_event["audio"]))
+                answer.billed = True
+            if dict_event.get("type") == "speech.audio.done":
+                str_problem = None
             dict_usage: dict[str, Any] | None = dict_event.get("usage")
             if dict_usage:
                 answer.input_tokens = dict_usage.get("input_tokens")
                 answer.output_tokens = dict_usage.get("output_tokens")
-        if not list_audio:
-            raise RuntimeError(f"OpenAI speech model {str_model} returned no audio.")
+            if dict_event.get("type") == "error" or dict_event.get("error"):
+                str_problem = f"failed: {dict_event.get('error') or dict_event}"
+                break
+        if str_problem is None and not list_audio:
+            str_problem = "returned no audio"
+        if str_problem is not None:
+            raise AiProviderRequestError(
+                f"OpenAI speech model {str_model} {str_problem}.",
+                status_code=502,
+                provider_engine=self._resolve_observability_provider_engine(),
+                fallback_reason=AiFallbackReason.UNAVAILABLE,
+            )
         # Normal return with the audio of every event.
         return b"".join(list_audio)
 
@@ -567,6 +590,8 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
                 response_content = bytes(response)
             # Normal return with the provider audio bytes for the completed synthesis request.
             return self._billed_speech(model_id, text_to_convert, response_content)
+        except AiProviderRequestError:
+            raise
         except OpenAIError as error:
             _LOGGER.error(
                 "OpenAI TTS API error: model=%s voice=%s error=%s",
@@ -761,7 +786,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             combined_audio_bytes: bytes = self._billed_speech(
                 model_id,
                 text_to_convert,
-                b"".join(chunk for chunk in response.iter_bytes()),
+                self._joined_audio(response.iter_bytes(), model_id, text_to_convert),
             )
         if not is_hex_enabled():
             self._play_bytes(combined_audio_bytes)

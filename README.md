@@ -4892,7 +4892,8 @@ answer:
   as a dated snapshot. `model` is still the one you asked for.
 - `provider_response_id`: the provider's own id for the answer.
 
-Each is `null` when the provider reported none or the call failed. The library
+Each is `null` when the provider reported none or the call failed, except that
+a failed Gemini speech call the provider billed keeps both. The library
 never copies `model` into `provider_reported_model`, so `null` means unknown.
 
 | Engine | `provider_reported_model` | `provider_response_id` |

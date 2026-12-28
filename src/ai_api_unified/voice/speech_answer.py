@@ -21,7 +21,10 @@ from ai_api_unified.middleware.observability_runtime import (
     TOKEN_COUNT_SOURCE_PROVIDER,
     AiApiCallResultSummaryModel,
 )
-from ai_api_unified.middleware.request_cost import note_billed_answers
+from ai_api_unified.middleware.request_cost import (
+    note_answer_details,
+    note_billed_answers,
+)
 
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -40,6 +43,7 @@ class SpeechAnswer:
             token counts is priced from those instead.
         cost_source: Where that price was read.
         reported: `provider_reported_model` and `provider_response_id`.
+        billed: True once audio arrived, for a call whose cost is unknown.
     """
 
     input_tokens: int | None = None
@@ -48,6 +52,7 @@ class SpeechAnswer:
     usd_cost: Decimal | None = None
     cost_source: str | None = None
     reported: dict[str, str | None] = field(default_factory=dict)
+    billed: bool = False
 
     @property
     def has_tokens(self) -> bool:
@@ -97,6 +102,11 @@ class SpeechAnswer:
 
     def on_failure(self, exception: Exception) -> None:
         """Notes on a failed call what the provider had already billed."""
+        dict_details: dict[str, str | None] = dict(self.reported)
+        if self.tokens_estimated:
+            dict_details["input_token_count_source"] = TOKEN_COUNT_SOURCE_ESTIMATED
+            dict_details["output_token_count_source"] = TOKEN_COUNT_SOURCE_ESTIMATED
+        note_answer_details(exception, dict_details)
         if self.has_tokens:
             from ai_api_unified.ai_base import AITokenUsage
 
@@ -111,6 +121,8 @@ class SpeechAnswer:
             )
         elif self.usd_cost is not None:
             note_reported_cost(exception, self.usd_cost, self.cost_source)
+        elif self.billed:
+            note_billed_answers(exception, [None])
         # Normal return after noting what is known, if anything.
         return None
 

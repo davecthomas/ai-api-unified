@@ -442,11 +442,12 @@ class AIVoiceElevenLabs(AIVoiceBase):
             voice_settings=voice_settings,
         )
         if isinstance(raw_audio, Iterator):
-            combined_audio_bytes: bytes = b"".join(raw_audio)
-            self._note_character_cost(model_id, len(text_to_convert))
+            combined_audio_bytes: bytes = self._joined_audio(
+                raw_audio, model_id, text_to_convert
+            )
             # Early return with the aggregated iterator payload returned by ElevenLabs.
             return combined_audio_bytes
-        self._note_character_cost(model_id, len(text_to_convert))
+        self._note_character_cost({model_id: len(text_to_convert)})
         # Normal return with the direct ElevenLabs audio payload.
         return raw_audio
 
@@ -511,8 +512,9 @@ class AIVoiceElevenLabs(AIVoiceBase):
             voice_id=voice.voice_id,
             model_id=model_id,
         )
-        combined_audio_bytes: bytes = b"".join(audio_stream)
-        self._note_character_cost(model_id, len(text_to_convert))
+        combined_audio_bytes: bytes = self._joined_audio(
+            iter(audio_stream), model_id, text_to_convert
+        )
         if not is_hex_enabled():
             stream(iter([combined_audio_bytes]))
         # Normal return with the fully aggregated streaming audio payload.

@@ -555,18 +555,48 @@ class AIVoiceBase(BaseModel, ABC):
             self._resolve_observability_provider_vendor(), str_model
         )
 
-    def _note_character_cost(self, str_model: str, int_characters: int) -> None:
+    def _note_character_cost(self, dict_characters: Mapping[str, int]) -> None:
         """
-        Prices a speech request the provider has answered, on a model billed
-        by the character. Does nothing on any other model.
+        Notes that the provider bills this speech request, and its cost when
+        the models are billed by the character.
+
+        Args:
+            dict_characters: The characters each model reads. One with no
+                such price leaves the cost of the whole request unknown.
         """
-        pricing: AIModelPricing | None = self._registry_pricing(str_model)
-        if pricing is not None:
-            answer: SpeechAnswer = current_speech_answer()
-            answer.usd_cost = pricing.compute_character_cost(int_characters)
+        answer: SpeechAnswer = current_speech_answer()
+        answer.billed = True
+        usd_total: Decimal = Decimal(0)
+        # Loop over the models to add up what each one reads.
+        for str_model, int_characters in dict_characters.items():
+            pricing: AIModelPricing | None = self._registry_pricing(str_model)
+            usd_cost: Decimal | None = (
+                pricing.compute_character_cost(int_characters) if pricing else None
+            )
+            if pricing is None or usd_cost is None:
+                # Early return: a sum without this one would be too low.
+                return None
+            usd_total += usd_cost
             answer.cost_source = pricing.source
-        # Normal return after noting the cost, if the model has one.
+        answer.usd_cost = usd_total
+        # Normal return after noting the cost.
         return None
+
+    def _joined_audio(
+        self, iterator_audio: Iterator[bytes], str_model: str, str_text: str
+    ) -> bytes:
+        """
+        Reads a provider's audio to its end. The request is billed from the
+        first piece on, though a later one may fail.
+        """
+        list_audio: list[bytes] = []
+        # Loop over the pieces as they arrive.
+        for bytes_piece in iterator_audio:
+            if bytes_piece and not list_audio:
+                self._note_character_cost({str_model: len(str_text)})
+            list_audio.append(bytes_piece)
+        # Normal return with the whole audio.
+        return b"".join(list_audio)
 
     def _execute_transcription(
         self,

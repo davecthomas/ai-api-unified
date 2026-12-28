@@ -60,6 +60,8 @@ OBSERVABILITY_EVENT_REQUEST_COST: str = "ai_api_request_cost"
 TAG_REQUEST_ID: str = "request_id"
 # Set on a failure by note_billed_answers.
 BILLED_ANSWERS_ATTRIBUTE: str = "billed_answers"
+# Set on a failure by note_answer_details.
+ANSWER_DETAILS_ATTRIBUTE: str = "answer_details"
 # AITokenUsage's name for each count, and the per-request record's.
 DICT_REQUEST_USAGE_FIELDS: Mapping[str, str] = {
     "input_tokens": "provider_prompt_tokens",
@@ -996,6 +998,25 @@ def note_billed_answers(exception: BaseException, list_usages: Sequence[Any]) ->
     return None
 
 
+def note_answer_details(exception: BaseException, dict_details: dict[str, Any]) -> None:
+    """
+    Records on a failure what else is known about its billed answer.
+
+    Args:
+        exception: The failure the caller will see.
+        dict_details: AiApiCallResultSummaryModel fields by name, such as
+            `provider_response_id`. They reach the call's record only when
+            the failure was billed.
+    """
+    try:
+        setattr(exception, ANSWER_DETAILS_ATTRIBUTE, dict(dict_details))
+    except (AttributeError, TypeError):
+        # As in note_billed_answers.
+        _LOGGER.debug("answer_details_not_noted")
+    # Normal return after noting the details.
+    return None
+
+
 def billed_answers_kwargs(list_usages: Sequence[Any]) -> dict[str, Any]:
     """
     The tokens of a call the provider answered several times: their sum, and
@@ -1057,13 +1078,27 @@ def summary_from_exception_usage(
             its `reported_usd_cost` and `reported_cost_source`, when
             present, are the reported cost and who reported it. Its
             `billed_answers`, from note_billed_answers, holds the usage of
-            each answer the provider billed before the failure.
+            each answer the provider billed before the failure, and
+            note_answer_details adds other fields of the summary.
         float_elapsed_ms: Wall-clock provider time for the call.
 
     Returns:
         The summary, or None when the exception carries no usage with
         tokens, no reported cost, and no billed answer.
     """
+    summary: AiApiCallResultSummaryModel | None = _billed_failure_summary(
+        exception, float_elapsed_ms
+    )
+    dict_details: dict[str, Any] = getattr(exception, ANSWER_DETAILS_ATTRIBUTE, {})
+    # Normal return with the summary, and the details noted with it.
+    return replace(summary, **dict_details) if summary and dict_details else summary
+
+
+def _billed_failure_summary(
+    exception: BaseException,
+    float_elapsed_ms: float,
+) -> AiApiCallResultSummaryModel | None:
+    """The summary from the usage and cost alone; see the caller."""
     from ai_api_unified.middleware.observability_runtime import (
         AiApiCallResultSummaryModel,
     )

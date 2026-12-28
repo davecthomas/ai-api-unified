@@ -298,6 +298,13 @@ class TestGeminiCost:
         (item,) = voice.last_request_cost.calls
         # 25 characters are 7 tokens, and 2 seconds are 50.
         assert item.usd_cost == Decimal("0.0005035") and item.estimated
+        with patch.object(
+            AIVoiceGoogle, "_convert_audio_bytes", side_effect=RuntimeError("no ffmpeg")
+        ):
+            with pytest.raises(RuntimeError, match="no ffmpeg"):
+                _whole(voice)
+        (failed,) = voice.last_request_cost.calls
+        assert failed.usd_cost == item.usd_cost and failed.estimated
 
 
 class TestSpeechThatEndsEarly:
@@ -311,6 +318,9 @@ class TestSpeechThatEndsEarly:
             way(voice)
         report = voice.last_request_cost
         assert report.status == "error" and report.total_usd == USD_FLASH_BEFORE
+        (item,) = report.calls
+        assert item.provider_reported_model == FLASH
+        assert item.provider_response_id == "resp-1"
 
     def test_a_stream_yields_its_audio_first(self) -> None:
         voice = _google(_Gemini("MAX_TOKENS"))
@@ -391,16 +401,60 @@ class TestCharacterPrices:
         )
         assert voice.last_request_cost.unpriced_calls == 1
 
-    @pytest.mark.parametrize("bool_stream", [False, True])
-    def test_elevenlabs(
-        self, monkeypatch: pytest.MonkeyPatch, bool_stream: bool
+    @pytest.mark.parametrize(
+        ("str_inner", "usd"),
+        [
+            # 1,000 characters by Jenny, and 1,000 by an HD voice.
+            ("en-US-Ava:DragonHDLatestNeural", "0.037"),
+            ("en-US-AlloyMultilingualNeuralHD", None),
+        ],
+    )
+    @pytest.mark.parametrize("str_quote", ["'", '"'])
+    def test_azure_ssml_that_switches_voices(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        str_inner: str,
+        usd: str | None,
+        str_quote: str,
     ) -> None:
-        monkeypatch.setenv("COPILOT_HEX", "1")
-        client = _build_elevenlabs_voice_client(
-            middleware=RecordingObservabilityMiddleware(),
-            callable_stream=lambda **_: iter([b"a", b"b"]),
+        voice = self._azure(monkeypatch)
+        str_tag: str = f"<voice name={str_quote}{str_inner}{str_quote} effect='a>b'>"
+        voice.text_to_voice(
+            text_to_convert="a" * 600 + f"{str_tag}{'b' * 1000}</voice>" + "c" * 400,
+            voice=AIVoiceSelectionAzure(
+                voice_id="en-US-JennyNeural", voice_name="Jenny", locale="en-US"
+            ),
+            audio_format=voice.default_audio_format,
+            use_ssml=True,
         )
-        client.client.text_to_speech.convert = lambda **_: iter([b"a", b"b"])
+        report = voice.last_request_cost
+        assert report.billed_calls == 1
+        assert report.unpriced_calls == (1 if usd is None else 0)
+        assert report.total_usd == Decimal(usd or 0)
+
+    @pytest.mark.parametrize("bool_stream", [False, True])
+    @pytest.mark.parametrize(
+        ("list_audio", "usd"), [([b"a"], "0.08"), ([b""], "0"), ([], "0")]
+    )
+    def test_elevenlabs_audio_that_stops(
+        self, bool_stream: bool, list_audio: list[bytes], usd: str
+    ) -> None:
+        def _failing(**_: Any) -> Iterator[bytes]:
+            yield from list_audio
+            raise RuntimeError("connection lost")
+
+        client = _build_elevenlabs_voice_client(
+            middleware=RecordingObservabilityMiddleware(), callable_stream=_failing
+        )
+        client.client.text_to_speech.convert = _failing
+        with pytest.raises(RuntimeError, match="connection lost"):
+            self._elevenlabs_speak(client, bool_stream)
+        report = client.last_request_cost
+        assert report.total_usd == Decimal(usd)
+        assert report.billed_calls == (1 if Decimal(usd) else 0)
+
+    @staticmethod
+    def _elevenlabs_speak(client: Any, bool_stream: bool) -> None:
         with patch("ai_api_unified.voice.ai_voice_elevenlabs.stream"):
             if bool_stream:
                 client.stream_audio("a" * 1000, client.selected_voice)
@@ -410,6 +464,15 @@ class TestCharacterPrices:
                     voice=client.selected_voice,
                     audio_format=client.default_audio_format,
                 )
+
+    @pytest.mark.parametrize("bool_stream", [False, True])
+    def test_elevenlabs(self, bool_stream: bool) -> None:
+        client = _build_elevenlabs_voice_client(
+            middleware=RecordingObservabilityMiddleware(),
+            callable_stream=lambda **_: iter([b"a", b"b"]),
+        )
+        client.client.text_to_speech.convert = lambda **_: iter([b"a", b"b"])
+        self._elevenlabs_speak(client, bool_stream)
         assert client.last_request_cost.total_usd == Decimal("0.08")
 
 
@@ -482,6 +545,31 @@ class TestOpenAISpeechEndpoint:
         client, _ = self._client(self.MINI, b"RIFFaudio")
         assert self._speak(client, False) == b"RIFFaudio"
         assert client.last_request_cost.unpriced_calls == 1
+
+    @pytest.mark.parametrize("bool_stream", [False, True])
+    @pytest.mark.parametrize(
+        ("bytes_end", "str_match"),
+        [
+            (b'data: {"type": "error", "error": {"message": "down"}}\n\n', "down"),
+            (b'event: error\ndata: {"error": {"message": "down"}}\n\n', "down"),
+            (b"", "early"),
+        ],
+    )
+    def test_audio_then_a_failure_is_an_error_and_billed(
+        self, bool_stream: bool, bytes_end: bytes, str_match: str
+    ) -> None:
+        bytes_audio: bytes = _events(b"RIFF", dict_usage=None).split(b"\n\n")[0]
+        client, _ = self._client(self.MINI, bytes_audio + b"\n\n" + bytes_end)
+        with pytest.raises(AiProviderRequestError, match=str_match):
+            self._speak(client, bool_stream)
+        report = client.last_request_cost
+        assert report.billed_calls == 1 and report.unpriced_calls == 1
+
+    def test_an_error_before_any_audio_is_not_billed(self) -> None:
+        client, _ = self._client(self.MINI, b'data: {"type": "error"}\n\n')
+        with pytest.raises(AiProviderRequestError):
+            self._speak(client, True)
+        assert client.last_request_cost.billed_calls == 0
 
     def test_events_with_no_audio_are_an_error(self) -> None:
         client, _ = self._client(self.MINI, _events(dict_usage=self.USAGE))
