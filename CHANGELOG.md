@@ -4,6 +4,18 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.32.1
+
+### Fixed
+
+- A Google speech call that gets no audio, or streamed audio in a format the
+  library does not expect, raises `AiProviderRequestError` with `status_code`
+  502. It raised a plain `RuntimeError`, which did not say the provider failed.
+- A Gemini speech call whose text Gemini blocked raises
+  `AiProviderRefusalError`.
+
+Both are `RuntimeError`s, so existing handlers still catch them.
+
 ## 4.32.0
 
 ### Added

@@ -1229,13 +1229,6 @@ class GoogleGeminiCompletions(AIBaseCompletions, AIGoogleBase):
     # Finish-reason markers matched as substrings of str(finish_reason), which
     # renders as e.g. "FinishReason.MAX_TOKENS" on the real SDK.
     TUPLE_LENGTH_FINISH_MARKERS = ("MAX_TOKENS",)
-    TUPLE_REFUSAL_FINISH_MARKERS = (
-        "SAFETY",
-        "RECITATION",
-        "BLOCKLIST",
-        "PROHIBITED_CONTENT",
-        "SPII",
-    )
 
     def _effective_max_retries(self, retry_override: str | None = None) -> int | None:
         """
