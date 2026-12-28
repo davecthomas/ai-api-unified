@@ -18,6 +18,11 @@ version lives in `pyproject.toml` (see the README release section).
   can do this. They are on `AIVoiceCapabilities`, and on `use.speech` in
   `get_model_catalog()` for every text-to-speech model.
 
+### Fixed
+
+- A speech call on the Google engine counts as billed when Google returned the
+  audio and the library could not convert it. The record had no billed call.
+
 This release renames and removes nothing.
 
 ## 4.31.0

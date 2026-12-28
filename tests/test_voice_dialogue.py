@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -259,3 +259,27 @@ def test_the_record_has_counts_and_no_words(
     str_event: str = f"{context} {summary}"
     for str_private in ("Joe", "Jane", "Tuesday", "hurried"):
         assert str_private not in str_event
+
+
+@pytest.mark.parametrize("bool_dialogue", [False, True])
+def test_audio_the_library_cannot_convert_is_still_billed(
+    client: AIVoiceGoogle, bool_dialogue: bool
+) -> None:
+    dict_voices = _voices(client, Joe="Puck", Jane="Kore")
+    with (
+        patch.object(
+            AIVoiceGoogle, "_convert_audio_bytes", side_effect=OSError("no encoder")
+        ),
+        pytest.raises(OSError, match="no encoder"),
+    ):
+        if bool_dialogue:
+            client.dialogue_to_voice(TURNS, dict_voices)
+        else:
+            client.text_to_voice(
+                text_to_convert="Hello.",
+                voice=dict_voices["Joe"],
+                audio_format=client.default_audio_format,
+            )
+    report = client.last_request_cost
+    assert report.status == "error"
+    assert report.billed_calls == 1 and report.unpriced_calls == 1

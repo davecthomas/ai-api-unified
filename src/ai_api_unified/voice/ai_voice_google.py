@@ -762,12 +762,24 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                 describe_exception(exc),
             )
             raise RuntimeError(f"Gemini TTS API call failed: {exc}") from exc
-        converted_audio_bytes: bytes = self._convert_audio_bytes(
-            audio_bytes=gemini_audio_bytes,
-            audio_format=audio_format,
-        )
         # Normal return with caller-facing converted audio bytes.
-        return converted_audio_bytes
+        return self._convert_billed_audio(gemini_audio_bytes, audio_format)
+
+    def _convert_billed_audio(
+        self, bytes_audio: bytes, audio_format: AudioFormat
+    ) -> bytes:
+        """
+        Converts audio Google returned to the caller's format. A failure here
+        counts the call as billed, because Google had made the audio.
+        """
+        try:
+            # Normal return with the converted audio.
+            return self._convert_audio_bytes(
+                audio_bytes=bytes_audio, audio_format=audio_format
+            )
+        except Exception as exception:
+            note_billed_answers(exception, [None])
+            raise
 
     def _get_genai_tts_client(self, str_model: str) -> Any:
         """
@@ -957,13 +969,11 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         dict_request: dict[str, Any] = self._dialogue_request(
             str_model, turns, speaker_voices
         )
-        # Normal return with the audio in the caller's format.
-        return self._convert_audio_bytes(
-            audio_bytes=self._retry_with_exponential_backoff(
-                lambda: self._requested_audio(dict_request)
-            ),
-            audio_format=audio_format,
+        bytes_audio: bytes = self._retry_with_exponential_backoff(
+            lambda: self._requested_audio(dict_request)
         )
+        # Normal return with the audio in the caller's format.
+        return self._convert_billed_audio(bytes_audio, audio_format)
 
     def _open_dialogue_chunks(
         self,
