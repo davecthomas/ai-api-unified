@@ -65,7 +65,10 @@ def _wav(pcm: bytes, int_rate: int) -> bytes:
 
 def _genai_response(bytes_audio: bytes, str_mime_type: str) -> Any:
     inline_data = Mock(data=bytes_audio, mime_type=str_mime_type)
-    return Mock(candidates=[Mock(content=Mock(parts=[Mock(inline_data=inline_data)]))])
+    return Mock(
+        candidates=[Mock(content=Mock(parts=[Mock(inline_data=inline_data)]))],
+        prompt_feedback=None,
+    )
 
 
 def _wav_rate(bytes_audio: bytes) -> int:
@@ -142,7 +145,9 @@ def test_raw_pcm_from_the_gemini_api_is_wrapped_and_resampled() -> None:
 def test_an_empty_gemini_api_reply_is_an_error() -> None:
     voice = _voice()
     client = Mock()
-    client.models.generate_content.return_value = Mock(candidates=[])
+    client.models.generate_content.return_value = Mock(
+        candidates=[], prompt_feedback=None
+    )
     with (
         patch.object(AIVoiceGoogle, "get_client", return_value=client),
         patch.object(

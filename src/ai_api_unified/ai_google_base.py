@@ -213,6 +213,15 @@ class AIGoogleBase:
         "network",
     )
 
+    # Markers in str(finish_reason) that mean Gemini declined to answer.
+    TUPLE_REFUSAL_FINISH_MARKERS: ClassVar[tuple[str, ...]] = (
+        "SAFETY",
+        "RECITATION",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "SPII",
+    )
+
     GOOGLE_AUTH_METHOD_API_KEY: ClassVar[str] = "api_key"
     GOOGLE_AUTH_METHOD_SERVICE_ACCOUNT: ClassVar[str] = "service_account"
 

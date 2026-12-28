@@ -65,7 +65,7 @@ def _pieces(*list_audio: bytes, mime: str = PCM_MIME) -> Callable[[], Iterator[A
         for bytes_audio in list_audio:
             yield _genai_response(bytes_audio, mime)
         # The last response has usage and no audio.
-        yield Mock(candidates=[])
+        yield Mock(candidates=[], prompt_feedback=None)
 
     return _stream
 

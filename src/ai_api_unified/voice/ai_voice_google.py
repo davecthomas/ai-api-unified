@@ -33,6 +33,12 @@ from google.cloud import texttospeech
 from google.genai import types as genai_types
 from pydantic import PrivateAttr
 from ai_api_unified.ai_google_base import AIGoogleBase
+from ai_api_unified.ai_provider_exceptions import (
+    AiFallbackReason,
+    AiProviderRefusalError,
+    AiProviderRequestError,
+    AiProviderRuntimeError,
+)
 from ai_api_unified.engine_models import (
     DICT_TTS_MAX_SPEAKERS,
     FROZENSET_AUDIO_CHUNK_TTS_MODELS,
@@ -710,7 +716,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                 )
                 audio_content: bytes = response.audio_content
                 if not audio_content:
-                    raise RuntimeError(
+                    raise self._unusable_audio_error(
                         "Google Text-to-Speech returned empty audio content."
                     )
                 # Normal return with raw provider audio bytes.
@@ -823,7 +829,8 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             WAV audio.
 
         Raises:
-            RuntimeError: The response carried no audio.
+            AiProviderRequestError: The response carried no audio.
+            AiProviderRefusalError: Gemini blocked the text.
         """
         str_model: str = dict_request["model"]
         response: Any = self._get_genai_tts_client(str_model).models.generate_content(
@@ -833,7 +840,55 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         for bytes_audio, str_mime_type in self._audio_payloads(response):
             # Early return with the audio as WAV.
             return self._as_wav(bytes_audio, str_mime_type)
-        raise RuntimeError(f"Gemini API TTS model {str_model} returned no audio.")
+        raise self._no_audio_error(str_model, self._block_reason(response))
+
+    def _unusable_audio_error(self, str_message: str) -> AiProviderRequestError:
+        """The error for a request Google accepted and answered badly."""
+        # Normal return with the error.
+        return AiProviderRequestError(
+            str_message,
+            status_code=502,
+            provider_engine=self._resolve_observability_provider_engine(),
+            fallback_reason=AiFallbackReason.UNAVAILABLE,
+        )
+
+    def _no_audio_error(
+        self, str_model: str, str_block_reason: str | None
+    ) -> AiProviderRuntimeError:
+        """
+        The error for a Gemini answer with no audio: a refusal when Gemini
+        blocked the text, since a repeat would be blocked too, else a
+        provider failure.
+        """
+        if str_block_reason is not None:
+            # Early return with the refusal.
+            return AiProviderRefusalError(
+                f"Gemini API TTS model {str_model} declined to speak the text "
+                f"({str_block_reason})."
+            )
+        # Normal return with the provider failure.
+        return self._unusable_audio_error(
+            f"Gemini API TTS model {str_model} returned no audio."
+        )
+
+    def _block_reason(self, response: Any) -> str | None:
+        """Why Gemini blocked the text, or None when it did not say so."""
+        feedback: Any = getattr(response, "prompt_feedback", None)
+        block_reason: Any = getattr(feedback, "block_reason", None)
+        if block_reason is not None:
+            # Early return: a blocked prompt has no candidate.
+            return str(block_reason)
+        # Loop over the candidates for one that ended in a refusal.
+        for candidate in getattr(response, "candidates", None) or []:
+            str_finish_reason: str = str(getattr(candidate, "finish_reason", ""))
+            if any(
+                marker in str_finish_reason.upper()
+                for marker in self.TUPLE_REFUSAL_FINISH_MARKERS
+            ):
+                # Early return with the refusal's finish reason.
+                return str_finish_reason
+        # Normal return: not blocked.
+        return None
 
     def _speech_request(
         self,
@@ -1022,8 +1077,9 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         Sends one speech request as a stream and yields its raw PCM.
 
         Raises:
-            RuntimeError: The stream had no audio, or not in the format
-                AUDIO_CHUNK_FORMAT promises.
+            AiProviderRequestError: The stream had no audio, or not in the
+                format AUDIO_CHUNK_FORMAT promises.
+            AiProviderRefusalError: Gemini blocked the text.
         """
         from ai_api_unified.ai_base import register_stream_closer, stream_caller_left
         from ai_api_unified.completions.ai_google_gemini_streams import (
@@ -1040,10 +1096,13 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         # Lets a cancelled async caller wake this thread while it waits.
         register_stream_closer(interrupter)
         sdk_stream: Any = None
+        str_block_reason: str | None = None
 
         def _audio(iterator_responses: Iterator[Any]) -> Iterator[bytes]:
+            nonlocal str_block_reason
             # Loop over the responses for their audio.
             for response in iterator_responses:
+                str_block_reason = str_block_reason or self._block_reason(response)
                 for bytes_audio, str_mime_type in self._audio_payloads(response):
                     self._require_chunk_format(str_mime_type)
                     yield bytes_audio
@@ -1056,9 +1115,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             )
             bytes_first: bytes | None = next(iterator_audio, None)
             if bytes_first is None:
-                raise RuntimeError(
-                    f"Gemini API TTS model {str_model} returned no audio."
-                )
+                raise self._no_audio_error(str_model, str_block_reason)
             # Normal return with the first audio and the rest of the stream.
             return bytes_first, iterator_audio
 
@@ -1087,8 +1144,9 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
 
     def _require_chunk_format(self, str_mime_type: str) -> None:
         """
-        Raises RuntimeError unless the audio is what AUDIO_CHUNK_FORMAT says:
-        a caller plays the chunks as that, and anything else is noise.
+        Raises AiProviderRequestError unless the audio is what
+        AUDIO_CHUNK_FORMAT says: a caller plays the chunks as that, and
+        anything else is noise.
         """
         mime: Message = self._parsed_mime_type(str_mime_type)
         # Gemini names the channels only sometimes; its speech is mono.
@@ -1098,7 +1156,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             or str_channels != str(self._RAW_CHANNELS)
             or self._pcm_rate(str_mime_type) != self.AUDIO_CHUNK_FORMAT.sample_rate_hz
         ):
-            error: RuntimeError = RuntimeError(
+            error: AiProviderRequestError = self._unusable_audio_error(
                 f"The Gemini API streamed {str_mime_type!r}, not 24 kHz PCM in mono."
             )
             # Gemini bills the audio it made, though the caller gets none.
