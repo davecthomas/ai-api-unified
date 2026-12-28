@@ -59,6 +59,7 @@ from .engine_models import (
     DEFAULT_OPENAI_VIDEOS_MODEL,
     DEFAULT_TITAN_EMBEDDINGS_MODEL,
     DEFAULT_VOYAGE_EMBEDDINGS_MODEL,
+    DICT_TTS_MAX_SPEAKERS,
     DICT_VOYAGE_MODEL_DIMENSIONS,
     FROZENSET_AUDIO_CHUNK_TTS_MODELS,
     FROZENSET_DECISIONS_MODELS,
@@ -210,11 +211,22 @@ class AICatalogSpeechFeatures(BaseModel):
 
     Attributes:
         supports_audio_chunks: stream_audio_chunks() works with it.
+        max_speakers: The most speakers one request can have, each with a
+            voice. 1 means the model reads with one voice.
+        supports_multi_speaker: dialogue_to_voice() works with it.
     """
 
     model_config = ConfigDict(frozen=True)
 
     supports_audio_chunks: bool = False
+    max_speakers: int = 1
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def supports_multi_speaker(self) -> bool:
+        """Whether one request can have more than one speaker."""
+        # Normal return with whether the limit allows a second speaker.
+        return self.max_speakers > 1
 
 
 class AICatalogModelUse(BaseModel):
@@ -747,7 +759,8 @@ def _speech_features(str_model: str) -> AICatalogSpeechFeatures:
     """What one text-to-speech model can do."""
     # Normal return with the features engine_models.py records for it.
     return AICatalogSpeechFeatures(
-        supports_audio_chunks=str_model in FROZENSET_AUDIO_CHUNK_TTS_MODELS
+        supports_audio_chunks=str_model in FROZENSET_AUDIO_CHUNK_TTS_MODELS,
+        max_speakers=DICT_TTS_MAX_SPEAKERS.get(str_model, 1),
     )
 
 

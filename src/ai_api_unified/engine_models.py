@@ -305,6 +305,13 @@ FROZENSET_AUDIO_CHUNK_TTS_MODELS: frozenset[str] = frozenset(
     {"gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"}
 )
 
+# How many speakers dialogue_to_voice() takes on each model. A model not named
+# here reads with one voice. Read like the set above.
+DICT_TTS_MAX_SPEAKERS: dict[str, int] = {
+    "gemini-3.8-flash-tts": 2,
+    "gemini-3.8-flash-lite-tts": 2,
+}
+
 DEFAULT_ELEVENLABS_TTS_MODEL: str = "eleven_multilingual_v2"
 TUPLE_ELEVENLABS_TTS_MODELS: tuple[str, ...] = (
     "eleven_multilingual_v2",

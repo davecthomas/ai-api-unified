@@ -4,6 +4,22 @@ Notable changes per release, so consumers can gate on the package version.
 Versions follow [semantic versioning](https://semver.org/); the authoritative
 version lives in `pyproject.toml` (see the README release section).
 
+## 4.32.0
+
+### Added
+
+- `dialogue_to_voice()` on a voice client speaks a conversation in one request,
+  each speaker in their own voice. It takes a list of `AIVoiceDialogueTurn` and
+  a voice for each speaker. `stream_dialogue_chunks()` yields the audio as it
+  arrives. Both have async twins. They work with `gemini-3.8-flash-tts` and
+  `gemini-3.8-flash-lite-tts`, for up to two speakers. Other models raise
+  `AiProviderCapabilityUnsupportedError`.
+- `supports_multi_speaker` and `max_speakers` say whether a text-to-speech model
+  can do this. They are on `AIVoiceCapabilities`, and on `use.speech` in
+  `get_model_catalog()` for every text-to-speech model.
+
+This release renames and removes nothing.
+
 ## 4.31.0
 
 ### Added

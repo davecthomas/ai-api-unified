@@ -24,6 +24,7 @@ from ai_api_unified.ai_provider_exceptions import (
     AiProviderConfigurationValueError,
 )
 from ai_api_unified.middleware.request_cost import request_cost_scope
+from ai_api_unified.model_catalog import get_model_catalog
 from ai_api_unified.pricing import pricing_registry
 from ai_api_unified.util.ai_model_checker import AiModelChecker
 from ai_api_unified.util.ai_model_checker import AiModelCheckStatus as S
@@ -370,7 +371,33 @@ def azure(settings: dict[str, Any]) -> Iterator[_AzureSpeech]:
         yield speech
 
 
+def _assert_features_match_the_catalog(client: Any, str_engine: str) -> None:
+    """Every model a client lists reports what the model catalog says of it."""
+    dict_catalog: dict[str, Any] = {
+        model.model: use.speech
+        for model in get_model_catalog().models
+        for use in model.uses
+        if use.speech is not None and str_engine in use.engines
+    }
+    assert client.list_models_capabilities
+    # Loop over the client's models, each of which the catalog must have.
+    for model in client.list_models_capabilities:
+        speech = dict_catalog[model.name]
+        assert model.capabilities.supports_multi_speaker is (
+            speech.supports_multi_speaker
+        ), model.name
+        assert model.capabilities.max_speakers == speech.max_speakers, model.name
+        assert model.capabilities.supports_audio_chunks is (
+            speech.supports_audio_chunks
+        ), model.name
+
+
 class TestAzureVoices:
+    def test_features_match_the_catalog(
+        self, settings: dict[str, Any], azure: _AzureSpeech
+    ) -> None:
+        _assert_features_match_the_catalog(AIFactory.get_ai_voice_client(), "azure")
+
     @pytest.mark.parametrize(
         ("str_voice_id", "str_model"),
         [
@@ -602,6 +629,9 @@ class TestADocumentForOneCall:
 
 
 class TestOpenAiModelDifferences:
+    def test_features_match_the_catalog(self, settings: dict[str, Any]) -> None:
+        _assert_features_match_the_catalog(AIFactory.get_ai_voice_client(), "openai")
+
     def test_published_capabilities(self, settings: dict[str, Any]) -> None:
         client = AIFactory.get_ai_voice_client()
         assert {
@@ -709,6 +739,9 @@ class TestGoogle:
         with pytest.raises(AiProviderConfigurationError, match="gemini-3.8-flash-tts"):
             build(model_name="gemini-9-tts")
 
+    def test_features_match_the_catalog(self, build: Any) -> None:
+        _assert_features_match_the_catalog(build(), "google")
+
     def test_no_model_claims_a_speaking_rate(self, build: Any) -> None:
         for model in build().list_models_capabilities:
             assert model.capabilities.min_speaking_rate is None
@@ -742,6 +775,9 @@ class TestElevenLabs:
         from ai_api_unified.voice.ai_voice_elevenlabs import AIVoiceElevenLabs
 
         return AIVoiceElevenLabs(engine="elevenlabs", api_key="test-key", **kwargs)
+
+    def test_features_match_the_catalog(self, sdk: Mock) -> None:
+        _assert_features_match_the_catalog(self._build(), "elevenlabs")
 
     def test_the_named_model_is_the_one_called(self, sdk: Mock) -> None:
         client = self._build(model_name="eleven_flash_v2_5")

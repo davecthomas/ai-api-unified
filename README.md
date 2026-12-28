@@ -1,4 +1,4 @@
-# ai-api-unified 4.31.0
+# ai-api-unified 4.32.0
 
 [![CI](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml/badge.svg)](https://github.com/davecthomas/ai-api-unified/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ai-api-unified.svg)](https://pypi.org/project/ai-api-unified/)
@@ -380,8 +380,8 @@ sync call:
 | `generate_embeddings_multimodal` | `agenerate_embeddings_multimodal` |
 | `generate_images`, `generate_image_files` | `agenerate_images`, `agenerate_image_files` |
 | `generate_video`, `submit_video_generation`, `get_video_generation_job`, `wait_for_video_generation`, `download_video_result` | `agenerate_video`, `asubmit_video_generation`, `aget_video_generation_job`, `await_for_video_generation`, `adownload_video_result` |
-| `stream_audio_chunks` | `astream_audio_chunks` (an async iterator) |
-| `text_to_voice`, `stream_audio`, `speech_to_text`, `speech_to_text_from_file`, `text_to_voice_with_emotion_prompt` | the same names with an `a` prefix |
+| `stream_audio_chunks`, `stream_dialogue_chunks` | `astream_audio_chunks`, `astream_dialogue_chunks` (async iterators) |
+| `dialogue_to_voice`, `text_to_voice`, `stream_audio`, `speech_to_text`, `speech_to_text_from_file`, `text_to_voice_with_emotion_prompt` | the same names with an `a` prefix |
 
 ```python
 async for chunk in client.asend_prompt_streaming("Tell me a short story."):
@@ -2018,8 +2018,9 @@ document = catalog.model_dump_json()   # prices are strings, so none is rounded
 - Token prices are `None` when the registry has no price or the model is billed
   another way. `use.pricing` has the full price, with cached rates and
   long-prompt tiers. For text to speech, the input price is the text rate.
-- `use.speech` (from 4.31.0) says what a text-to-speech model can do, such as
-  `supports_audio_chunks`. It is `None` for other capabilities.
+- `use.speech` (from 4.31.0) says what a text-to-speech model can do:
+  `supports_audio_chunks`, and from 4.32.0 `supports_multi_speaker` and
+  `max_speakers`. It is `None` for other capabilities.
 - `elevenlabs` transcribes through its voice client, which sends `scribe_v2`.
   `scribe_v1` is deprecated and is not sent.
   `speech_to_text_with_fallback` takes only `openai` and `google`.
@@ -2350,6 +2351,51 @@ for model in get_model_catalog().models:
     for use in model.uses:
         if use.speech and use.speech.supports_audio_chunks:
             print(model.model)
+```
+
+#### Several speakers in one request
+
+`dialogue_to_voice()` (from 4.32.0) speaks a conversation, each speaker in their
+own voice, and returns it as one piece of audio:
+
+```python
+from ai_api_unified import AIFactory, AIVoiceDialogueTurn
+
+voice = AIFactory.get_ai_voice_client(
+    voice_engine="google", model_name="gemini-3.8-flash-tts"
+)
+turns = [
+    AIVoiceDialogueTurn(speaker="Joe", text="Did you book the train?", style="hurried"),
+    AIVoiceDialogueTurn(speaker="Jane", text="Yes, we leave at nine.", style="calm"),
+]
+speaker_voices = {
+    "Joe": voice.get_voice(voice_id="Puck", locale="en-US"),
+    "Jane": voice.get_voice(voice_id="Kore", locale="en-US"),
+}
+if voice.selected_model.capabilities.supports_multi_speaker:
+    audio_bytes = voice.dialogue_to_voice(turns, speaker_voices)
+```
+
+- `gemini-3.8-flash-tts` and `gemini-3.8-flash-lite-tts` support it, with up to
+  two speakers. Other models raise `AiProviderCapabilityUnsupportedError`.
+- `capabilities.max_speakers` is the limit. It is 1 for a model that reads with
+  one voice. More speakers than that, or a speaker with no voice, raises
+  `ValueError` before any request.
+- Speaker names and styles are not read aloud, and no event or cost record
+  contains them.
+- `stream_dialogue_chunks(turns, speaker_voices)` yields the audio
+  [as it arrives](#playing-speech-as-it-arrives).
+
+`use.speech` in the [model catalog](#model-catalog) answers for every
+text-to-speech model, without building a client:
+
+```python
+from ai_api_unified import get_model_catalog
+
+for model in get_model_catalog().models:
+    for use in model.uses:
+        if use.speech:
+            print(model.model, use.speech.supports_multi_speaker, use.speech.max_speakers)
 ```
 
 #### Choosing the speech model

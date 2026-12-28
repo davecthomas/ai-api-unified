@@ -342,9 +342,10 @@ class TestAgreesWithTheEngines:
         )
 
     def test_speech_features(self) -> None:
-        dict_expected: dict[str, bool] = {
-            "gemini-3.8-flash-tts": True,
-            "gemini-3.8-flash-lite-tts": True,
+        # Chunks, several speakers, and how many.
+        dict_expected: dict[str, tuple[bool, bool, int]] = {
+            "gemini-3.8-flash-tts": (True, True, 2),
+            "gemini-3.8-flash-lite-tts": (True, True, 2),
         }
         # Loop over every use: speech models all answer, and nothing else does.
         for model in CATALOG.models:
@@ -353,9 +354,11 @@ class TestAgreesWithTheEngines:
                     assert use.speech is None, model.model
                     continue
                 assert use.speech is not None, model.model
-                assert use.speech.supports_audio_chunks is dict_expected.get(
-                    model.model, False
-                ), model.model
+                assert (
+                    use.speech.supports_audio_chunks,
+                    use.speech.supports_multi_speaker,
+                    use.speech.max_speakers,
+                ) == dict_expected.get(model.model, (False, False, 1)), model.model
 
     def test_an_alias_loads_the_same_class_as_the_engine_it_names(self) -> None:
         for engine in CATALOG.engines:

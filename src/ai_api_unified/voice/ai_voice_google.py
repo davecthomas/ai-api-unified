@@ -18,7 +18,7 @@ Reference: https://cloud.google.com/text-to-speech/docs
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from email.message import Message
 from io import BytesIO
 import logging
@@ -34,6 +34,7 @@ from google.genai import types as genai_types
 from pydantic import PrivateAttr
 from ai_api_unified.ai_google_base import AIGoogleBase
 from ai_api_unified.engine_models import (
+    DICT_TTS_MAX_SPEAKERS,
     FROZENSET_AUDIO_CHUNK_TTS_MODELS,
     GOOGLE_CLOUD_STT_MODEL,
 )
@@ -53,6 +54,7 @@ from ai_api_unified.voice.ai_voice_base import (
     AiApiObservedTtsResultModel,
     AIVoiceBase,
     AIVoiceCapabilities,
+    AIVoiceDialogueTurn,
     AIVoiceModelBase,
     AIVoiceSelectionBase,
 )
@@ -347,6 +349,9 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             model_capabilities.supports_emotion_control = True
             if model_def["name"] in FROZENSET_AUDIO_CHUNK_TTS_MODELS:
                 model_capabilities.audio_chunk_format = self.AUDIO_CHUNK_FORMAT
+            model_capabilities.max_speakers = DICT_TTS_MAX_SPEAKERS.get(
+                model_def["name"], 1
+            )
             list_models.append(
                 AIVoiceModelBase(
                     name=model_def["name"],
@@ -787,9 +792,20 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         str_text: str,
         str_prompt: str | None,
     ) -> bytes:
+        """Speaks one text on a Gemini 3.8 TTS model, as WAV audio."""
+        # Normal return with the audio.
+        return self._requested_audio(
+            self._speech_request(
+                str_model=str_model,
+                voice=voice,
+                str_text=str_text,
+                str_prompt=str_prompt,
+            )
+        )
+
+    def _requested_audio(self, dict_request: dict[str, Any]) -> bytes:
         """
-        Synthesizes one request on a Gemini 3.8 TTS model through the
-        Gemini API.
+        Sends one speech request to the Gemini API.
 
         Returns:
             WAV audio.
@@ -797,13 +813,9 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         Raises:
             RuntimeError: The response carried no audio.
         """
+        str_model: str = dict_request["model"]
         response: Any = self._get_genai_tts_client(str_model).models.generate_content(
-            **self._speech_request(
-                str_model=str_model,
-                voice=voice,
-                str_text=str_text,
-                str_prompt=str_prompt,
-            )
+            **dict_request
         )
         # Loop over the response's audio for the first payload.
         for bytes_audio, str_mime_type in self._audio_payloads(response):
@@ -830,34 +842,135 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                 speech_metadata.style, which the model follows and does not
                 speak.
         """
-        list_contents: list[genai_types.Content] = [
-            genai_types.Content(
-                role="user",
-                parts=[
-                    genai_types.Part(
-                        text=str_text,
-                        speech_metadata=(
-                            genai_types.SpeechMetadata(style=str_prompt)
-                            if str_prompt
-                            else None
-                        ),
-                    )
-                ],
-            )
-        ]
-        config: genai_types.GenerateContentConfig = genai_types.GenerateContentConfig(
-            response_modalities=["AUDIO"],
-            speech_config=genai_types.SpeechConfig(
+        # Normal return with the request.
+        return self._gemini_audio_request(
+            str_model,
+            [
+                genai_types.Part(
+                    text=str_text,
+                    speech_metadata=(
+                        genai_types.SpeechMetadata(style=str_prompt)
+                        if str_prompt
+                        else None
+                    ),
+                )
+            ],
+            genai_types.SpeechConfig(
                 language_code=voice.locale or self._DEFAULT_LOCALE,
-                voice_config=genai_types.VoiceConfig(
-                    prebuilt_voice_config=genai_types.PrebuiltVoiceConfig(
-                        voice_name=voice.voice_id
+                voice_config=self._voice_config(voice),
+            ),
+        )
+
+    def _dialogue_request(
+        self,
+        turns: Sequence[AIVoiceDialogueTurn],
+        speaker_voices: Mapping[str, AIVoiceSelectionBase],
+    ) -> dict[str, Any]:
+        """
+        The Gemini API request that speaks a dialogue: one part per turn,
+        and a voice for each speaker.
+        """
+        dict_voices: dict[str, AIVoiceSelectionGoogle] = {
+            str_speaker: self._resolve_voice(voice)
+            for str_speaker, voice in speaker_voices.items()
+        }
+        # Gemini refuses a list of one speaker, so a dialogue one speaker has
+        # alone goes out as plain speech.
+        bool_one_speaker: bool = len(dict_voices) == 1
+        set_locales: set[str] = {
+            voice.locale or self._DEFAULT_LOCALE for voice in dict_voices.values()
+        }
+        # Normal return with the request.
+        return self._gemini_audio_request(
+            self.model_name,
+            [
+                genai_types.Part(
+                    text=turn.text,
+                    speech_metadata=genai_types.SpeechMetadata(
+                        speaker=None if bool_one_speaker else turn.speaker,
+                        style=turn.style or None,
+                    ),
+                )
+                for turn in turns
+            ],
+            genai_types.SpeechConfig(
+                # The request takes one language. Voices set to different ones
+                # leave it out, and Gemini reads it from the text.
+                language_code=set_locales.pop() if len(set_locales) == 1 else None,
+                voice_config=(
+                    self._voice_config(next(iter(dict_voices.values())))
+                    if bool_one_speaker
+                    else None
+                ),
+                multi_speaker_voice_config=(
+                    None
+                    if bool_one_speaker
+                    else genai_types.MultiSpeakerVoiceConfig(
+                        speaker_voice_configs=[
+                            genai_types.SpeakerVoiceConfig(
+                                speaker=str_speaker,
+                                voice_config=self._voice_config(voice),
+                            )
+                            for str_speaker, voice in dict_voices.items()
+                        ]
                     )
                 ),
             ),
         )
-        # Normal return with the arguments of either generate_content call.
-        return {"model": str_model, "contents": list_contents, "config": config}
+
+    @staticmethod
+    def _voice_config(voice: AIVoiceSelectionGoogle) -> genai_types.VoiceConfig:
+        """One of Gemini's own voices, by name."""
+        # Normal return with the SDK's form of the voice.
+        return genai_types.VoiceConfig(
+            prebuilt_voice_config=genai_types.PrebuiltVoiceConfig(
+                voice_name=voice.voice_id
+            )
+        )
+
+    @staticmethod
+    def _gemini_audio_request(
+        str_model: str,
+        list_parts: list[genai_types.Part],
+        speech_config: genai_types.SpeechConfig,
+    ) -> dict[str, Any]:
+        """The arguments of either generate_content call, asking for audio."""
+        # Normal return with the arguments.
+        return {
+            "model": str_model,
+            "contents": [genai_types.Content(role="user", parts=list_parts)],
+            "config": genai_types.GenerateContentConfig(
+                response_modalities=["AUDIO"], speech_config=speech_config
+            ),
+        }
+
+    def _synthesize_dialogue(
+        self,
+        *,
+        turns: Sequence[AIVoiceDialogueTurn],
+        speaker_voices: Mapping[str, AIVoiceSelectionBase],
+        audio_format: AudioFormat,
+    ) -> bytes:
+        enforce_model_lifecycle(PROVIDER_GOOGLE, self.model_name)
+        dict_request: dict[str, Any] = self._dialogue_request(turns, speaker_voices)
+        # Normal return with the audio in the caller's format.
+        return self._convert_audio_bytes(
+            audio_bytes=self._retry_with_exponential_backoff(
+                lambda: self._requested_audio(dict_request)
+            ),
+            audio_format=audio_format,
+        )
+
+    def _open_dialogue_chunks(
+        self,
+        *,
+        turns: Sequence[AIVoiceDialogueTurn],
+        speaker_voices: Mapping[str, AIVoiceSelectionBase],
+    ) -> Iterator[bytes]:
+        # Normal return with the Gemini API's audio as it arrives.
+        return self._stream_speech_request(
+            self._dialogue_request(turns, speaker_voices)
+        )
 
     @staticmethod
     def _audio_payloads(response: Any) -> Iterator[tuple[bytes, str]]:

@@ -14,6 +14,7 @@ from ai_api_unified.ai_provider_exceptions import (
 # Import interfaces for type hints
 from ai_api_unified.voice import (
     AIVoiceBase,
+    AIVoiceDialogueTurn,
     AIVoiceFactory,
     AIVoiceSelectionBase,
     AudioFormat,
@@ -319,3 +320,30 @@ def test_audio_arrives_while_gemini_is_still_speaking() -> None:
     # 16-bit samples at 24 kHz: more than two seconds of speech.
     assert len(b"".join(list_chunks)) > 2 * 2 * 24_000
     assert ai_voice_client.last_request_cost.status == "ok"
+
+
+@pytest.mark.nonmock
+def test_gemini_speaks_a_dialogue_whole_and_as_it_arrives() -> None:
+    """Two speakers, in one request, on both paths."""
+    pytest.importorskip("google.genai")
+    if not os.environ.get("GOOGLE_GEMINI_API_KEY"):
+        pytest.skip("Skipping: GOOGLE_GEMINI_API_KEY is not set.")
+    ai_voice_client: AIVoiceBase = AIVoiceFactory.create(
+        voice_engine="google", model_name="gemini-3.8-flash-tts"
+    )
+    list_turns: list[AIVoiceDialogueTurn] = [
+        AIVoiceDialogueTurn(speaker="Joe", text="Did you book it?", style="hurried"),
+        AIVoiceDialogueTurn(speaker="Jane", text="Yes, we leave at nine."),
+    ]
+    dict_voices: dict[str, AIVoiceSelectionBase] = {
+        "Joe": ai_voice_client.get_voice(voice_id="Puck", locale="en-US"),
+        "Jane": ai_voice_client.get_voice(voice_id="Kore", locale="en-US"),
+    }
+    bytes_audio: bytes = ai_voice_client.dialogue_to_voice(list_turns, dict_voices)
+    assert ai_voice_client.get_audio_duration(bytes_audio) > 1.5
+    list_chunks: list[bytes] = list(
+        ai_voice_client.stream_dialogue_chunks(list_turns, dict_voices)
+    )
+    assert len(list_chunks) > 1 and len(b"".join(list_chunks)) > 1.5 * 2 * 24_000
+    # One speaker alone, which Gemini refuses in a multi-speaker request.
+    assert ai_voice_client.dialogue_to_voice(list_turns[:1], dict_voices)
