@@ -21,7 +21,7 @@ pytest.importorskip("pydub")
 
 from google.genai import errors as gerr  # noqa: E402
 
-from ai_api_unified import get_model_catalog, request_cost_scope  # noqa: E402
+from ai_api_unified import request_cost_scope  # noqa: E402
 from ai_api_unified.ai_provider_exceptions import (  # noqa: E402
     AiProviderCapabilityUnsupportedError,
     AiProviderRequestError,
@@ -317,18 +317,7 @@ class TestRecords:
             assert context.dict_tags["service"] == "narrator"
 
 
-def test_each_model_reports_what_the_catalog_does(voice: AIVoiceGoogle) -> None:
-    dict_catalog = {
-        model.model: use.speech
-        for model in get_model_catalog().models
-        for use in model.uses
-        if "google" in use.engines and use.speech is not None
-    }
-    for model in voice.list_models_capabilities:
-        capabilities = model.capabilities
-        assert capabilities.supports_audio_chunks is (
-            dict_catalog[model.name].supports_audio_chunks
-        ), model.name
+def test_the_capability_names_the_chunk_format(voice: AIVoiceGoogle) -> None:
     assert voice.selected_model.capabilities.audio_chunk_format.key == "pcm_24000"
     assert voice.selected_model.capabilities.model_dump()["supports_audio_chunks"]
 

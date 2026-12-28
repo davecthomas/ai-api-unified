@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -102,6 +102,24 @@ class AIVoiceSelectionBase(BaseModel):
         )
 
 
+class AIVoiceDialogueTurn(BaseModel):
+    """
+    One thing one speaker says in a dialogue.
+
+    Attributes:
+        speaker: The speaker's name, a key of the call's `speaker_voices`.
+            It is not read aloud.
+        text: What the speaker says.
+        style: How to say it, such as "calm, amused". It is not read aloud.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    speaker: str = Field(..., min_length=1)
+    text: str = Field(..., min_length=1)
+    style: str | None = None
+
+
 class AIVoiceCapabilities(BaseModel):
     supports_ssml: bool = Field(
         False, description="Whether the TTS implementation supports SSML."
@@ -115,6 +133,11 @@ class AIVoiceCapabilities(BaseModel):
         default=None,
         description="Format of the audio stream_audio_chunks() yields; None "
         "when the model does not support it.",
+    )
+    max_speakers: int = Field(
+        default=1,
+        ge=1,
+        description="The most speakers one request can have, each with a voice.",
     )
     supports_speech_to_text: bool = Field(
         False, description="Whether the TTS implementation supports built-in STT."
@@ -174,6 +197,13 @@ class AIVoiceCapabilities(BaseModel):
         """Whether stream_audio_chunks() works with the model."""
         # Normal return: a model that yields chunks has a format for them.
         return self.audio_chunk_format is not None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def supports_multi_speaker(self) -> bool:
+        """Whether dialogue_to_voice() works with the model."""
+        # Normal return with whether the limit allows a second speaker.
+        return self.max_speakers > 1
 
 
 class AIVoiceModelBase(BaseModel):
@@ -1212,6 +1242,221 @@ class AIVoiceBase(BaseModel, ABC):
         return aiter_in_thread(
             self.stream_audio_chunks(text, voice, emotion_prompt=emotion_prompt)
         )
+
+    # ─────────── Several speakers in one request ───────────
+
+    def _checked_dialogue(
+        self,
+        turns: Sequence[AIVoiceDialogueTurn],
+        speaker_voices: Mapping[str, AIVoiceSelectionBase],
+    ) -> dict[str, AIVoiceSelectionBase]:
+        """
+        The voice of each speaker who has a turn, in speaking order.
+
+        Raises:
+            AiProviderCapabilityUnsupportedError: The model reads with one
+                voice.
+            ValueError: There are no turns, a speaker has no voice, or there
+                are more speakers than the model takes.
+        """
+        capabilities: AIVoiceCapabilities = self._speech_capabilities()
+        if not capabilities.supports_multi_speaker:
+            raise AiProviderCapabilityUnsupportedError(
+                f"{type(self).__name__} model '{self.model_name}' reads with one "
+                "voice. Use text_to_voice for each speaker, or a model whose "
+                "capabilities have supports_multi_speaker."
+            )
+        if not turns:
+            raise ValueError("A dialogue needs at least one turn.")
+        list_speakers: list[str] = list(dict.fromkeys(turn.speaker for turn in turns))
+        list_voiceless: list[str] = [
+            str_speaker
+            for str_speaker in list_speakers
+            if speaker_voices.get(str_speaker) is None
+        ]
+        if list_voiceless:
+            raise ValueError(f"No voice in speaker_voices for {list_voiceless}.")
+        if len(list_speakers) > capabilities.max_speakers:
+            raise ValueError(
+                f"The dialogue has {len(list_speakers)} speakers; model "
+                f"'{self.model_name}' takes at most {capabilities.max_speakers}."
+            )
+        # Normal return with only the voices the dialogue uses.
+        return {
+            str_speaker: speaker_voices[str_speaker] for str_speaker in list_speakers
+        }
+
+    def _dialogue_input_metadata(
+        self,
+        turns: Sequence[AIVoiceDialogueTurn],
+        dict_voices: Mapping[str, AIVoiceSelectionBase],
+        audio_format: AudioFormat | None,
+        *,
+        bool_is_streaming: bool,
+    ) -> dict[str, ObservabilityMetadataValue]:
+        """
+        Input fields for a dialogue's events: counts and voices, and none of
+        the text, styles, or speaker names.
+        """
+        dict_metadata: dict[str, ObservabilityMetadataValue] = (
+            self._build_tts_observability_input_metadata(
+                text_to_convert="".join(turn.text for turn in turns),
+                voice=None,
+                audio_format=audio_format,
+                speaking_rate=1.0,
+                use_ssml=False,
+                bool_is_streaming=bool_is_streaming,
+                emotion_prompt="".join(turn.style or "" for turn in turns),
+            )
+        )
+        dict_metadata["turn_count"] = len(turns)
+        dict_metadata["speaker_count"] = len(dict_voices)
+        dict_metadata["voice_ids"] = ",".join(
+            voice.voice_id for voice in dict_voices.values()
+        )
+        # Normal return with the metadata.
+        return dict_metadata
+
+    def dialogue_to_voice(
+        self,
+        turns: Sequence[AIVoiceDialogueTurn],
+        speaker_voices: Mapping[str, AIVoiceSelectionBase],
+        *,
+        audio_format: AudioFormat | None = None,
+    ) -> bytes:
+        """
+        Speaks a dialogue in one request, each speaker in their own voice.
+
+        Args:
+            turns: What is said, in order.
+            speaker_voices: The voice of each speaker, by the name the turns
+                use. A voice no turn uses is ignored.
+            audio_format: The format to return; None means the client's
+                default.
+
+        Returns:
+            The whole dialogue as one piece of audio.
+
+        Raises:
+            AiProviderCapabilityUnsupportedError: The model reads with one
+                voice; see `supports_multi_speaker`.
+            ValueError: There are no turns, a speaker has no voice, or there
+                are more speakers than `max_speakers`.
+        """
+        dict_voices: dict[str, AIVoiceSelectionBase] = self._checked_dialogue(
+            turns, speaker_voices
+        )
+        output_format: AudioFormat | None = audio_format or self.default_audio_format
+        # Normal return with the dialogue's audio.
+        return self._execute_voice_call_with_observability(
+            operation="dialogue_to_voice",
+            dict_input_metadata=self._dialogue_input_metadata(
+                turns, dict_voices, output_format, bool_is_streaming=False
+            ),
+            callable_execute=lambda: self._synthesize_dialogue(
+                turns=turns, speaker_voices=dict_voices, audio_format=output_format
+            ),
+            callable_build_result_summary=lambda bytes_audio, provider_elapsed_ms: self._build_tts_observability_result_summary(
+                observed_result=AiApiObservedTtsResultModel(
+                    return_value=bytes_audio,
+                    output_audio_byte_count=len(bytes_audio),
+                    dict_metadata={"output_audio_format": output_format.key},
+                ),
+                provider_elapsed_ms=provider_elapsed_ms,
+            ),
+        )
+
+    def _synthesize_dialogue(
+        self,
+        *,
+        turns: Sequence[AIVoiceDialogueTurn],
+        speaker_voices: Mapping[str, AIVoiceSelectionBase],
+        audio_format: AudioFormat,
+    ) -> bytes:
+        """
+        Speaks a checked dialogue. An engine with a model whose
+        `max_speakers` is above 1 implements this.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} declares max_speakers above 1 but does not "
+            "implement _synthesize_dialogue."
+        )
+
+    async def adialogue_to_voice(
+        self,
+        turns: Sequence[AIVoiceDialogueTurn],
+        speaker_voices: Mapping[str, AIVoiceSelectionBase],
+        *,
+        audio_format: AudioFormat | None = None,
+    ) -> bytes:
+        """Async twin of dialogue_to_voice; runs on a worker thread."""
+        # Normal return with the dialogue's audio.
+        return await asyncio.to_thread(
+            self.dialogue_to_voice, turns, speaker_voices, audio_format=audio_format
+        )
+
+    def stream_dialogue_chunks(
+        self,
+        turns: Sequence[AIVoiceDialogueTurn],
+        speaker_voices: Mapping[str, AIVoiceSelectionBase],
+    ) -> Iterator[bytes]:
+        """
+        Speaks a dialogue and yields the audio as the provider makes it. It
+        takes the arguments of dialogue_to_voice, and its chunks, retries,
+        and early stops work as in stream_audio_chunks.
+
+        Raises:
+            AiProviderCapabilityUnsupportedError: The model lacks
+                `supports_multi_speaker` or `supports_audio_chunks`.
+            ValueError: As for dialogue_to_voice.
+        """
+        dict_voices: dict[str, AIVoiceSelectionBase] = self._checked_dialogue(
+            turns, speaker_voices
+        )
+        audio_format: AudioFormat = self._require_audio_chunk_format()
+        # The caller may change its list before the stream opens.
+        tuple_turns: tuple[AIVoiceDialogueTurn, ...] = tuple(turns)
+        # Normal return with the stream, which opens at its first chunk.
+        return self._stream_recorded_call(
+            operation="stream_dialogue_chunks",
+            dict_input_metadata=self._dialogue_input_metadata(
+                tuple_turns, dict_voices, audio_format, bool_is_streaming=True
+            ),
+            audio_format=audio_format,
+            callable_open_stream=lambda str_model: self._open_dialogue_chunks(
+                str_model=str_model, turns=tuple_turns, speaker_voices=dict_voices
+            ),
+        )
+
+    def _open_dialogue_chunks(
+        self,
+        *,
+        str_model: str,
+        turns: Sequence[AIVoiceDialogueTurn],
+        speaker_voices: Mapping[str, AIVoiceSelectionBase],
+    ) -> Iterator[bytes]:
+        """
+        Yields the provider's audio for a checked dialogue. An engine with a
+        model that has both capabilities implements this.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} declares max_speakers above 1 and an "
+            "audio_chunk_format but does not implement _open_dialogue_chunks."
+        )
+
+    def astream_dialogue_chunks(
+        self,
+        turns: Sequence[AIVoiceDialogueTurn],
+        speaker_voices: Mapping[str, AIVoiceSelectionBase],
+    ) -> AsyncIterator[bytes]:
+        """
+        Async twin of stream_dialogue_chunks, read and closed as
+        astream_audio_chunks is.
+        """
+        from ai_api_unified.ai_base import aiter_in_thread
+
+        # Normal return with the stream, which opens at its first chunk.
+        return aiter_in_thread(self.stream_dialogue_chunks(turns, speaker_voices))
 
     # ------------- async twins (worker thread) -------------------------- #
 

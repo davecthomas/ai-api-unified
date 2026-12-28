@@ -167,7 +167,12 @@ from .pricing import (
     get_model_info,
     get_model_pricing,
 )
-from .voice.ai_voice_base import AIVoiceBase, AIVoiceCapabilities, AIVoiceSelectionBase
+from .voice.ai_voice_base import (
+    AIVoiceBase,
+    AIVoiceCapabilities,
+    AIVoiceDialogueTurn,
+    AIVoiceSelectionBase,
+)
 from .voice.ai_voice_factory import AIVoiceFactory
 from .voice.audio_models import AudioFormat
 from .voice.ai_speech_to_text import (
@@ -310,6 +315,7 @@ __all__: list[str] = [
     "get_model_info",
     "AIVoiceSelectionBase",
     "AIVoiceCapabilities",
+    "AIVoiceDialogueTurn",
     "AIVoiceFactory",
     "AIVoiceBase",
     "AudioFormat",
