@@ -7,6 +7,7 @@ from .model_pricing import (
     AIModelPricing,
     AIPricingTier,
     AITokenRates,
+    AIUpcomingRates,
     ModelLifecycleStatus,
     PricingUnit,
 )
@@ -22,6 +23,7 @@ __all__: list[str] = [
     "AIModelPricing",
     "AIPricingTier",
     "AITokenRates",
+    "AIUpcomingRates",
     "ModelLifecycleStatus",
     "PricingUnit",
     "DICT_MODEL_INFO",

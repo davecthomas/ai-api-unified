@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 from io import BytesIO
 from itertools import islice
 import logging
@@ -47,11 +48,21 @@ from ai_api_unified.middleware.request_cost import (
     note_billed_answers,
     request_cost_scope,
 )
-from ai_api_unified.pricing.pricing_registry import enforce_model_lifecycle
+from ai_api_unified.pricing.model_pricing import AIModelPricing
+from ai_api_unified.pricing.pricing_registry import (
+    enforce_model_lifecycle,
+    get_model_pricing,
+)
 from ai_api_unified.util._lazy_pydub import AudioSegment, play
 
 from .ai_speech_to_text import CAPABILITY_SPEECH_TO_TEXT, OPERATION_SPEECH_TO_TEXT
 from .audio_models import AudioFormat
+from .speech_answer import (
+    SpeechAnswer,
+    current_speech_answer,
+    note_reported_cost,
+    speech_answer_scope,
+)
 from ..util.log_safety import describe_exception
 from ..util.utils import is_hex_enabled
 
@@ -513,30 +524,61 @@ class AIVoiceBase(BaseModel, ABC):
             AiModelDeniedError: models.json denies the selected model.
         """
         self._require_model_allowed(self.model_name)
-        # Normal return with the original provider byte payload.
-        return self._execute_recorded_call(
-            operation=operation,
-            callable_build_call_context=lambda: self._build_observability_call_context(
+        with speech_answer_scope() as answer:
+
+            def _execute() -> bytes:
+                try:
+                    # Normal return with the provider's audio.
+                    return self._execute_with_typed_errors(callable_execute)
+                except Exception as exception:
+                    answer.on_failure(exception)
+                    raise
+
+            # Normal return with the original provider byte payload.
+            return self._execute_recorded_call(
                 operation=operation,
-                dict_metadata=dict_input_metadata,
-                legacy_caller_id=legacy_caller_id,
-            ),
-            callable_execute=lambda: self._execute_with_typed_errors(callable_execute),
-            callable_build_result_summary=callable_build_result_summary,
+                callable_build_call_context=lambda: self._build_observability_call_context(
+                    operation=operation,
+                    dict_metadata=dict_input_metadata,
+                    legacy_caller_id=legacy_caller_id,
+                ),
+                callable_execute=_execute,
+                callable_build_result_summary=lambda bytes_audio, provider_elapsed_ms: answer.on_summary(
+                    callable_build_result_summary(bytes_audio, provider_elapsed_ms)
+                ),
+            )
+
+    def _registry_pricing(self, str_model: str) -> AIModelPricing | None:
+        """Today's price for one of this provider's models, if on record."""
+        # Normal return with the pricing, or None.
+        return get_model_pricing(
+            self._resolve_observability_provider_vendor(), str_model
         )
+
+    def _note_character_cost(self, str_model: str, int_characters: int) -> None:
+        """
+        Prices a speech request the provider has answered, on a model billed
+        by the character. Does nothing on any other model.
+        """
+        pricing: AIModelPricing | None = self._registry_pricing(str_model)
+        if pricing is not None:
+            answer: SpeechAnswer = current_speech_answer()
+            answer.usd_cost = pricing.compute_character_cost(int_characters)
+            answer.cost_source = pricing.source
+        # Normal return after noting the cost, if the model has one.
+        return None
 
     def _execute_transcription(
         self,
         *,
         audio_bytes: bytes,
         model_name: str,
-        callable_execute: Callable[[Callable[[], None]], str],
+        callable_execute: Callable[[Callable[[float | None], None]], str],
         callable_response_id: Callable[[], str | None] = lambda: None,
     ) -> str:
         """
-        Runs one speech-to-text call and records it. The transcription models
-        voice clients use have no price on record, so the call is recorded
-        as unpriced.
+        Runs one speech-to-text call and records it, priced by the length of
+        the audio sent.
 
         Args:
             audio_bytes: The caller's audio; only its size is recorded.
@@ -544,7 +586,8 @@ class AIVoiceBase(BaseModel, ABC):
                 speech model.
             callable_execute: Performs the transcription. It may send several
                 requests for long audio; they are one call on the record. It
-                calls its argument after each answer, so audio transcribed
+                calls its argument after each answer with the seconds of
+                audio billed, or None when unknown, so audio transcribed
                 before a failure still counts as billed.
             callable_response_id: Reads the provider's id for the answer,
                 once `callable_execute` has returned.
@@ -552,15 +595,27 @@ class AIVoiceBase(BaseModel, ABC):
         Returns:
             The transcript. It is never recorded.
         """
-        # One entry per answer; these models report no usage to put in it.
-        list_answers: list[None] = []
+        # The seconds of audio each answer was billed for.
+        list_seconds: list[float | None] = []
+        pricing: AIModelPricing | None = self._registry_pricing(model_name)
+
+        def _usd_cost() -> Decimal | None:
+            if pricing is None or not list_seconds or None in list_seconds:
+                # Early return: no price, no answer, or an unknown length.
+                return None
+            # Normal return with the cost of the audio transcribed so far.
+            return pricing.compute_audio_cost(sum(filter(None, list_seconds)))
 
         def _execute() -> str:
             try:
                 # Normal return with the transcript.
-                return callable_execute(lambda: list_answers.append(None))
+                return callable_execute(list_seconds.append)
             except Exception as exception:
-                note_billed_answers(exception, list_answers)
+                usd_cost: Decimal | None = _usd_cost()
+                if usd_cost is not None and pricing is not None:
+                    note_reported_cost(exception, usd_cost, pricing.source)
+                else:
+                    note_billed_answers(exception, [None] * len(list_seconds))
                 raise
 
         # Normal return with the provider's transcript.
@@ -578,7 +633,13 @@ class AIVoiceBase(BaseModel, ABC):
                 dict_metadata={"output_char_count": len(str_text)},
                 provider_response_id=callable_response_id(),
                 # Audio of no length is transcribed without a request.
-                uncharged=None if list_answers else True,
+                uncharged=None if list_seconds else True,
+                provider_reported_usd_cost=_usd_cost(),
+                provider_reported_cost_source=(
+                    pricing.source
+                    if pricing is not None and _usd_cost() is not None
+                    else None
+                ),
             ),
         )
 
@@ -698,6 +759,7 @@ class AIVoiceBase(BaseModel, ABC):
                 if int_chunk_count:
                     # The provider bills the audio it sent before failing.
                     note_billed_answers(raised, [None])
+                answer.on_failure(raised)
                 if raised is exception:
                     raise
                 raise raised from exception
@@ -717,24 +779,30 @@ class AIVoiceBase(BaseModel, ABC):
 
         def _summarize(provider_elapsed_ms: float) -> AiApiCallResultSummaryModel:
             # Normal return with the counts of what reached the caller.
-            return self._build_tts_observability_result_summary(
-                observed_result=AiApiObservedTtsResultModel(
-                    return_value=b"",
-                    output_audio_byte_count=int_byte_count,
-                    dict_metadata={
-                        "output_audio_format": audio_format.key,
-                        "stream_chunk_count": int_chunk_count,
-                        "stream_completed": bool_completed,
-                    },
+            return answer.on_summary(
+                self._build_tts_observability_result_summary(
+                    observed_result=AiApiObservedTtsResultModel(
+                        return_value=b"",
+                        output_audio_byte_count=int_byte_count,
+                        dict_metadata={
+                            "output_audio_format": audio_format.key,
+                            "stream_chunk_count": int_chunk_count,
+                            "stream_completed": bool_completed,
+                        },
+                    ),
+                    provider_elapsed_ms=provider_elapsed_ms,
                 ),
-                provider_elapsed_ms=provider_elapsed_ms,
+                bool_completed=bool_completed,
             )
 
         scope: RequestCostScope | JoinedRequestCostScope | None = None
         try:
-            with request_cost_scope(
-                operation, dict_default_tags=self._dict_config_tags
-            ) as scope:
+            with (
+                speech_answer_scope() as answer,
+                request_cost_scope(
+                    operation, dict_default_tags=self._dict_config_tags
+                ) as scope,
+            ):
                 # Closed inside the scope, so a call the caller cuts short is
                 # recorded in this request's report.
                 with closing(

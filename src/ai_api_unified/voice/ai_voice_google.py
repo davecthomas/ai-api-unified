@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from email.message import Message
 from io import BytesIO
 import logging
+import math
 import time
 import wave
 from typing import Any, ClassVar
@@ -69,6 +70,7 @@ from ai_api_unified.voice.ai_voice_google_gemini_voices import (
     GEMINI_VOICE_NAMES,
 )
 from ai_api_unified.voice.audio_models import AudioFormat
+from ai_api_unified.voice.speech_answer import SpeechAnswer, current_speech_answer
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -95,6 +97,14 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
     )
     # The Gemini API's audio when its MIME type names no rate.
     GEMINI_API_TTS_SAMPLE_RATE_HZ: ClassVar[int] = 24_000
+    # Google's count for speech: https://aistudio.google.com/docs/pricing
+    AUDIO_TOKENS_PER_SECOND: ClassVar[int] = 25
+    CHARACTERS_PER_TOKEN: ClassVar[int] = 4
+    WAV_HEADER_BYTES: ClassVar[int] = 44
+    # The finish reasons of speech that covers the whole text.
+    FROZENSET_WHOLE_FINISH_REASONS: ClassVar[frozenset[str]] = frozenset(
+        {"STOP", "FINISH_REASON_UNSPECIFIED"}
+    )
     # What the Gemini API streams: raw 16-bit mono PCM.
     AUDIO_CHUNK_FORMAT: ClassVar[AudioFormat] = AudioFormat(
         key="pcm_24000",
@@ -719,6 +729,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                     raise self._unusable_audio_error(
                         "Google Text-to-Speech returned empty audio content."
                     )
+                self._estimate_cloud_tts_tokens(prompt_char_count, audio_content)
                 # Normal return with raw provider audio bytes.
                 return audio_content
             except gexc.GoogleAPICallError as api_error:
@@ -770,6 +781,51 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             raise RuntimeError(f"Gemini TTS API call failed: {exc}") from exc
         # Normal return with caller-facing converted audio bytes.
         return self._convert_billed_audio(gemini_audio_bytes, audio_format)
+
+    def _estimate_cloud_tts_tokens(self, int_characters: int, bytes_wav: bytes) -> None:
+        """
+        Notes the tokens of a Cloud Text-to-Speech call. Google bills these
+        models by the token and the API reports none, so the text is counted
+        at four characters a token and the audio by its length.
+        """
+        int_frames: int = max(0, len(bytes_wav) - self.WAV_HEADER_BYTES) // (
+            self._RAW_SAMPLE_WIDTH_BYTES * self._RAW_CHANNELS
+        )
+        answer: SpeechAnswer = current_speech_answer()
+        answer.input_tokens = math.ceil(int_characters / self.CHARACTERS_PER_TOKEN)
+        answer.output_tokens = math.ceil(
+            int_frames / self._RAW_SAMPLE_RATE_HZ * self.AUDIO_TOKENS_PER_SECOND
+        )
+        answer.tokens_estimated = True
+        # Normal return after noting the estimate.
+        return None
+
+    @staticmethod
+    def _note_response(answer: SpeechAnswer, response: Any) -> None:
+        """
+        Keeps what a Gemini response says about the call: its tokens, model,
+        and id. A stream's counts grow, so its last response has the totals.
+        """
+        from ai_api_unified.ai_base import (
+            keep_provider_reported,
+            provider_reported_kwargs,
+        )
+
+        answer.reported = keep_provider_reported(
+            answer.reported,
+            provider_reported_kwargs(
+                response, str_model_field="model_version", str_id_field="response_id"
+            ),
+        )
+        usage: Any = getattr(response, "usage_metadata", None)
+        input_tokens: Any = getattr(usage, "prompt_token_count", None)
+        output_tokens: Any = getattr(usage, "candidates_token_count", None)
+        if isinstance(input_tokens, int):
+            answer.input_tokens = input_tokens
+        if isinstance(output_tokens, int):
+            answer.output_tokens = output_tokens
+        # Normal return after keeping what the response had.
+        return None
 
     def _convert_billed_audio(
         self, bytes_audio: bytes, audio_format: AudioFormat
@@ -829,15 +885,21 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             WAV audio.
 
         Raises:
-            AiProviderRequestError: The response carried no audio.
-            AiProviderRefusalError: Gemini blocked the text.
+            AiProviderRequestError: The response carried no audio, or speech
+                that ends before the text does.
+            AiProviderRefusalError: Gemini blocked the text, or stopped
+                partway through it.
         """
         str_model: str = dict_request["model"]
         response: Any = self._get_genai_tts_client(str_model).models.generate_content(
             **dict_request
         )
+        self._note_response(current_speech_answer(), response)
         # Loop over the response's audio for the first payload.
         for bytes_audio, str_mime_type in self._audio_payloads(response):
+            self._require_whole_speech(
+                str_model, self._block_reason(response), self._early_end(response)
+            )
             # Early return with the audio as WAV.
             return self._as_wav(bytes_audio, str_mime_type)
         raise self._no_audio_error(str_model, self._block_reason(response))
@@ -870,6 +932,48 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         return self._unusable_audio_error(
             f"Gemini API TTS model {str_model} returned no audio."
         )
+
+    def _require_whole_speech(
+        self, str_model: str, str_block_reason: str | None, str_early_end: str | None
+    ) -> None:
+        """
+        Raises when Gemini made some audio and stopped before the end of the
+        text: partial speech must not pass for all of it.
+        """
+        error: AiProviderRuntimeError
+        if str_block_reason is not None:
+            error = AiProviderRefusalError(
+                f"Gemini API TTS model {str_model} declined to finish the speech "
+                f"({str_block_reason}); its audio is incomplete."
+            )
+        elif str_early_end is not None:
+            error = self._unusable_audio_error(
+                f"Gemini API TTS model {str_model} ended the speech early "
+                f"({str_early_end}); its audio is incomplete."
+            )
+        else:
+            # Early return: the speech is whole.
+            return None
+        # Gemini bills the audio it made.
+        note_billed_answers(error, [None])
+        raise error
+
+    def _early_end(self, response: Any) -> str | None:
+        """
+        The reason Gemini gave for ending before the text did, or None when
+        it finished or has not ended yet.
+        """
+        # Loop over the candidates for one with a reason other than done.
+        for candidate in getattr(response, "candidates", None) or []:
+            finish_reason: Any = getattr(candidate, "finish_reason", None)
+            if not isinstance(finish_reason, str) or not finish_reason:
+                continue
+            str_reason: str = str(getattr(finish_reason, "name", finish_reason))
+            if str_reason.upper() not in self.FROZENSET_WHOLE_FINISH_REASONS:
+                # Early return with why it stopped.
+                return str_reason
+        # Normal return: nothing says it ended early.
+        return None
 
     def _block_reason(self, response: Any) -> str | None:
         """Why Gemini blocked the text, or None when it did not say so."""
@@ -1078,8 +1182,10 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
 
         Raises:
             AiProviderRequestError: The stream had no audio, or not in the
-                format AUDIO_CHUNK_FORMAT promises.
-            AiProviderRefusalError: Gemini blocked the text.
+                format AUDIO_CHUNK_FORMAT promises, or it ended before the
+                text did.
+            AiProviderRefusalError: Gemini blocked the text, or stopped
+                partway through it.
         """
         from ai_api_unified.ai_base import register_stream_closer, stream_caller_left
         from ai_api_unified.completions.ai_google_gemini_streams import (
@@ -1088,6 +1194,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             read_with_interrupter,
         )
 
+        answer: SpeechAnswer = current_speech_answer()
         str_model: str = dict_request["model"]
         enforce_model_lifecycle(PROVIDER_GOOGLE, str_model)
         client: Any = self._get_genai_tts_client(str_model)
@@ -1097,12 +1204,15 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         register_stream_closer(interrupter)
         sdk_stream: Any = None
         str_block_reason: str | None = None
+        str_early_end: str | None = None
 
         def _audio(iterator_responses: Iterator[Any]) -> Iterator[bytes]:
-            nonlocal str_block_reason
+            nonlocal str_block_reason, str_early_end
             # Loop over the responses for their audio.
             for response in iterator_responses:
+                self._note_response(answer, response)
                 str_block_reason = str_block_reason or self._block_reason(response)
+                str_early_end = str_early_end or self._early_end(response)
                 for bytes_audio, str_mime_type in self._audio_payloads(response):
                     self._require_chunk_format(str_mime_type)
                     yield bytes_audio
@@ -1129,6 +1239,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             if stream_caller_left():
                 # An interrupted read can look like the end of the audio.
                 raise GeneratorExit
+            self._require_whole_speech(str_model, str_block_reason, str_early_end)
         except Exception as exception:
             if stream_caller_left():
                 # Not a failure: the read was interrupted because the caller
@@ -1323,7 +1434,7 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         speech_client: speech.SpeechClient,
         audio_master: AudioSegment,
         language_code: str,
-        note_answer: Callable[[], None],
+        note_answer: Callable[[float | None], None],
     ) -> str:
         """Transcribes decoded audio in windows short enough for a sync request."""
         logger: logging.Logger = logging.getLogger(__name__)
@@ -1388,7 +1499,8 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
                     )
                     continue
                 raise
-            note_answer()
+            # Google rounds each request up to a second.
+            note_answer(math.ceil(segment_audio.duration_seconds))
 
             if response.results:
                 for res in response.results:

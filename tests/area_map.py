@@ -525,6 +525,7 @@ DICT_TEST_FILE_AREAS: dict[str, tuple[str, ...]] = {
     "test_voice_openai_realtime.py": ("voice", "engine_openai"),
     "test_voice_request_cost.py": ("voice", "middleware", "pricing"),
     "test_voice_audio_chunks.py": ("voice", "engine_gemini", "middleware"),
+    "test_voice_speech_prices.py": ("voice", "middleware", "pricing"),
     "test_voice_dialogue.py": ("voice", "engine_gemini", "middleware"),
     "test_voice_google_no_audio.py": ("voice", "engine_gemini", "middleware"),
     "test_speech_to_text_fallback.py": ("voice", "pricing"),

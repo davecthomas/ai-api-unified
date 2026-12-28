@@ -32,6 +32,12 @@ PATTERN_OPENAI_VOICE: re.Pattern[str] = re.compile(
 )
 
 
+# Chinese characters, wherever they are used. Azure bills each as two.
+PATTERN_CHINESE_CHARACTER: re.Pattern[str] = re.compile(
+    "[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]"
+)
+
+
 class AIVoiceSelectionAzure(AIVoiceSelectionBase):
     """Container describing an Azure voice selection."""
 
@@ -159,6 +165,15 @@ class AIVoiceAzure(AIVoiceBase):
             return "openai_hd" if match.group(1) else "openai_neural"
         # Normal return: one of the standard voices.
         return "neural"
+
+    @staticmethod
+    def _billed_characters(str_text: str) -> int:
+        """
+        The characters Azure bills for. A Chinese character counts as two,
+        and so does one used in Japanese or Korean.
+        """
+        # Normal return with the length plus one more per Chinese character.
+        return len(str_text) + len(PATTERN_CHINESE_CHARACTER.findall(str_text))
 
     def _require_ssml_voices_allowed(self, str_ssml: str) -> None:
         """
@@ -409,6 +424,8 @@ class AIVoiceAzure(AIVoiceBase):
             def invoke_synthesis() -> speechsdk.SpeechSynthesisResult:
                 return self.client.speak_text_async(payload).get()
 
+        # Azure bills the SSML inside <voice>, tags included.
+        str_billed_text: str = rate_prosody if use_ssml else text_to_convert
         attempt_index: int = 0
         last_error_message: str | None = None
 
@@ -421,6 +438,10 @@ class AIVoiceAzure(AIVoiceBase):
                     synthesis_result.reason
                     == speechsdk.ResultReason.SynthesizingAudioCompleted
                 ):
+                    self._note_character_cost(
+                        self.model_for_voice(voice.voice_id),
+                        self._billed_characters(str_billed_text),
+                    )
                     # Normal return with the synthesized Azure audio payload.
                     return bytes(synthesis_result.audio_data)
 

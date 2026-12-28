@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
+import json
 import logging
 import shutil
 import wave
@@ -53,6 +55,7 @@ from .ai_voice_base import (
     AIVoiceSelectionBase,
 )
 from .audio_models import AudioFormat
+from .speech_answer import SpeechAnswer, current_speech_answer
 from ..util import is_hex_enabled
 from ..util.env_settings import EnvSettings
 from ..util.log_safety import describe_exception
@@ -99,6 +102,10 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
     FROZENSET_MODELS_WITHOUT_INSTRUCTIONS: ClassVar[frozenset[str]] = frozenset(
         {"tts-1", "tts-1-hd"}
     )
+    # The speech endpoint's one model billed by the token.
+    TOKEN_BILLED_MODEL_PREFIX: ClassVar[str] = "gpt-4o-mini-tts"
+    # How a body of server-sent events starts; no audio format does.
+    TUPLE_EVENT_PREFIXES: ClassVar[tuple[bytes, ...]] = (b"data:", b"event:")
     _MODEL_DEFINITIONS: ClassVar[list[dict[str, Any]]] = [
         {
             "name": "gpt-realtime-2.1-mini",
@@ -424,6 +431,55 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         # Normal return with the field.
         return {"instructions": str_instructions or self.DEFAULT_INSTRUCTIONS}
 
+    def _usage_kwargs(self, str_model: str) -> dict[str, str]:
+        """
+        The field that has the speech endpoint report its token counts. It
+        sends the audio as events, the last of which holds them.
+        """
+        # Normal return with the field, or nothing for a model that refuses it.
+        return (
+            {"stream_format": "sse"}
+            if str_model.startswith(self.TOKEN_BILLED_MODEL_PREFIX)
+            else {}
+        )
+
+    def _billed_speech(self, str_model: str, str_text: str, bytes_body: bytes) -> bytes:
+        """
+        Reads the speech endpoint's answer and notes what it cost.
+
+        Args:
+            str_model: The model that spoke.
+            str_text: The text it was sent.
+            bytes_body: The response body: events when _usage_kwargs asked
+                for them, else audio. A compatible server may ignore the
+                field and send audio either way.
+
+        Returns:
+            The audio.
+        """
+        if not bytes_body.startswith(self.TUPLE_EVENT_PREFIXES):
+            self._note_character_cost(str_model, len(str_text))
+            # Early return: the body is the audio.
+            return bytes_body
+        list_audio: list[bytes] = []
+        answer: SpeechAnswer = current_speech_answer()
+        # Loop over the events, joining their audio and keeping the usage.
+        for bytes_line in bytes_body.splitlines():
+            bytes_data: bytes = bytes_line.removeprefix(b"data:").strip()
+            if not bytes_line.startswith(b"data:") or not bytes_data.startswith(b"{"):
+                continue
+            dict_event: dict[str, Any] = json.loads(bytes_data)
+            if dict_event.get("audio"):
+                list_audio.append(base64.b64decode(dict_event["audio"]))
+            dict_usage: dict[str, Any] | None = dict_event.get("usage")
+            if dict_usage:
+                answer.input_tokens = dict_usage.get("input_tokens")
+                answer.output_tokens = dict_usage.get("output_tokens")
+        if not list_audio:
+            raise RuntimeError(f"OpenAI speech model {str_model} returned no audio.")
+        # Normal return with the audio of every event.
+        return b"".join(list_audio)
+
     def _build_voice_catalog(self) -> list[AIVoiceSelectionOpenAI]:
         catalog: list[AIVoiceSelectionOpenAI] = []
         voices_gender: dict[str, str | None] = {
@@ -503,13 +559,14 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
                 response_format=response_format,
                 speed=speaking_rate,
                 **self._instruction_kwargs(model_id, instructions),
+                **self._usage_kwargs(model_id),
             )
             try:
                 response_content: bytes = response.content
             except AttributeError:
                 response_content = bytes(response)
             # Normal return with the provider audio bytes for the completed synthesis request.
-            return response_content
+            return self._billed_speech(model_id, text_to_convert, response_content)
         except OpenAIError as error:
             _LOGGER.error(
                 "OpenAI TTS API error: model=%s voice=%s error=%s",
@@ -699,9 +756,12 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             response_format=self._format_to_response_key(audio_format),
             speed=1.0,
             **self._instruction_kwargs(model_id),
+            **self._usage_kwargs(model_id),
         ) as response:
-            combined_audio_bytes: bytes = b"".join(
-                chunk for chunk in response.iter_bytes()
+            combined_audio_bytes: bytes = self._billed_speech(
+                model_id,
+                text_to_convert,
+                b"".join(chunk for chunk in response.iter_bytes()),
             )
         if not is_hex_enabled():
             self._play_bytes(combined_audio_bytes)
@@ -944,7 +1004,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         self,
         audio: AudioSegment,
         language: str | None,
-        note_answer: Callable[[], None],
+        note_answer: Callable[[float | None], None],
     ) -> str:
         """Transcribes decoded audio in 30 s windows with 5 s overlap."""
         logger = logging.getLogger(__name__)
@@ -984,7 +1044,7 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
                         response_format="text",
                         language=language or "en",
                     )
-                    note_answer()
+                    note_answer(len(segment) / 1000)
                     transcripts.append(
                         resp.text
                         if isinstance(resp, TranscriptionCreateResponse)

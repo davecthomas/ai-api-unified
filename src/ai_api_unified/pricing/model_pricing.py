@@ -85,12 +85,22 @@ class AIPricingTier(BaseModel):
     per_unit_usd: Decimal | None = None
 
 
+class AIUpcomingRates(BaseModel):
+    """Token rates a provider has announced, and the day they start."""
+
+    effective_date: date
+    token_rates: AITokenRates
+
+
 class AIModelPricing(BaseModel):
     """
     Provenance-stamped pricing for one model in one canonical unit.
 
     Exactly one rate shape is populated to match ``unit``: token_rates for
-    token/character units, or the matching per_* field for image/second/minute.
+    token units, or the matching per_* field for the others.
+
+    ``upcoming`` holds announced token rates that have not started yet.
+    get_model_pricing() returns the rates of the day it is called.
     """
 
     unit: PricingUnit
@@ -105,6 +115,37 @@ class AIModelPricing(BaseModel):
     per_minute_usd: Decimal | None = None
     tiers: list[AIPricingTier] | None = None
     notes: str | None = None
+    upcoming: AIUpcomingRates | None = None
+
+    def as_of(self, day: date) -> AIModelPricing:
+        """This pricing on one day: the upcoming rates once they start."""
+        if self.upcoming is None or day < self.upcoming.effective_date:
+            # Early return: the rates on record apply.
+            return self
+        # Normal return with the announced rates in place of the old ones.
+        return self.model_copy(
+            update={
+                "token_rates": self.upcoming.token_rates,
+                "effective_date": self.upcoming.effective_date,
+                "upcoming": None,
+            }
+        )
+
+    def compute_character_cost(self, int_characters: int) -> Decimal | None:
+        """USD for that many characters, or None when not billed by them."""
+        if self.per_1m_characters_usd is None:
+            # Early return: another unit.
+            return None
+        # Normal return with the cost.
+        return int_characters * self.per_1m_characters_usd / TOKENS_PER_RATE_UNIT
+
+    def compute_audio_cost(self, float_seconds: float) -> Decimal | None:
+        """USD for that much audio, or None when not billed by the minute."""
+        if self.per_minute_usd is None:
+            # Early return: another unit.
+            return None
+        # Normal return with the cost.
+        return Decimal(str(float_seconds)) * self.per_minute_usd / 60
 
     def token_rates_for(self, int_prompt_tokens: int) -> AITokenRates | None:
         """

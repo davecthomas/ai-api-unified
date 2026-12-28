@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import warnings
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from ..ai_provider_exceptions import AiProviderConfigurationError
@@ -30,6 +30,7 @@ from .model_pricing import (
     AIModelPricing,
     AIPricingTier,
     AITokenRates,
+    AIUpcomingRates,
     ModelLifecycleStatus,
     PricingUnit,
 )
@@ -56,6 +57,16 @@ _EFFECTIVE_OPENAI_REALTIME: date = date(2026, 12, 9)
 _EFFECTIVE_DEC: date = date(2026, 12, 14)
 # Claude Opus 5.6 and Sonnet 5.6 rates, read from both price lists.
 _EFFECTIVE_CLAUDE_5_6: date = date(2026, 12, 22)
+# Speech rates, read from each provider's price list.
+_EFFECTIVE_SPEECH: date = date(2026, 12, 28)
+_SRC_GEMINI_API: str = "https://aistudio.google.com/docs/pricing"
+_SRC_GOOGLE_CLOUD_TTS: str = "https://cloud.google.com/text-to-speech/pricing"
+_SRC_GOOGLE_CLOUD_STT: str = "https://cloud.google.com/speech-to-text/pricing"
+_SRC_ELEVENLABS: str = "https://elevenlabs.io/pricing/api"
+_SRC_AZURE_PRICES: str = (
+    "Azure Retail Prices API (product Azure Speech), "
+    "https://prices.azure.com/api/retail/prices"
+)
 _SRC_OPENAI_MODELS: str = "https://developers.openai.com/api/docs/models/"
 # gpt-transcribe, the input-transcription model the OpenAI Realtime engine
 # turns on: billed per minute of transcribed user audio.
@@ -96,6 +107,7 @@ PROVIDER_ANTHROPIC: str = "anthropic"
 PROVIDER_VOYAGE: str = "voyage"
 PROVIDER_TYPESAFE: str = "typesafe"
 PROVIDER_ELEVENLABS: str = "elevenlabs"
+PROVIDER_AZURE: str = "azure"
 
 
 def _tok(
@@ -136,6 +148,66 @@ def _tok(
             ),
         ),
         tiers=tiers,
+        notes=notes,
+    )
+
+
+def _speech_tokens(input_r: str, output_r: str, source: str) -> AIModelPricing:
+    """Speech billed by the token. These models have no prompt cache."""
+    # Normal return with the pricing.
+    return _tok(
+        input_r,
+        output_r,
+        None,
+        source,
+        effective=_EFFECTIVE_SPEECH,
+        write_5m_r=_FREE_WRITES,
+        write_1h_r=_FREE_WRITES,
+    )
+
+
+def _gemini_speech(output_r: str, output_2027_r: str) -> AIModelPricing:
+    """
+    One Gemini 3.8 speech model: text in and audio out, with the rates Google
+    has announced for 2027-01-01, which are double.
+    """
+    # Normal return with today's rates and the announced ones.
+    return _speech_tokens("0.50", output_r, _SRC_GEMINI_API).model_copy(
+        update={
+            "upcoming": AIUpcomingRates(
+                effective_date=date(2027, 1, 1),
+                token_rates=_speech_tokens(
+                    "1.00", output_2027_r, _SRC_GEMINI_API
+                ).token_rates,
+            )
+        }
+    )
+
+
+def _per_characters(
+    usd_per_1m: str, source: str, notes: str | None = None
+) -> AIModelPricing:
+    """Speech billed by the characters of its text."""
+    # Normal return with the pricing.
+    return AIModelPricing(
+        unit=PricingUnit.CHARACTER,
+        effective_date=_EFFECTIVE_SPEECH,
+        source=source,
+        per_1m_characters_usd=Decimal(usd_per_1m),
+        notes=notes,
+    )
+
+
+def _per_minute(
+    usd_per_minute: Decimal, source: str, notes: str | None = None
+) -> AIModelPricing:
+    """Transcription billed by the length of its audio."""
+    # Normal return with the pricing.
+    return AIModelPricing(
+        unit=PricingUnit.MINUTE,
+        effective_date=_EFFECTIVE_SPEECH,
+        source=source,
+        per_minute_usd=usd_per_minute,
         notes=notes,
     )
 
@@ -277,8 +349,9 @@ def _openai_realtime(
     )
 
 
-# Registry keyed by (provider, model). Non-token modalities are represented for
-# lifecycle only here; their per-unit pricing lands with the finops layer.
+# Registry keyed by (provider, model). Speech has per-unit pricing; images and
+# video billed by the second are here for their lifecycle only. Read prices with
+# get_model_pricing(), which applies a scheduled price change on its day.
 DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
     [
         # ── OpenAI completions ──────────────────────────────────────────────
@@ -1186,20 +1259,33 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             _info(
                 PROVIDER_OPENAI,
                 str_tts_model,
+                pricing,
                 status=ModelLifecycleStatus.DEPRECATED,
                 sunset=date(2027, 1, 6),
                 replacement="gpt-realtime-2.1-mini",
             )
-            for str_tts_model in ("tts-1", "tts-1-hd", "gpt-4o-mini-tts")
+            for str_tts_model, pricing in (
+                ("tts-1", _per_characters("15.00", _SRC_OPENAI)),
+                ("tts-1-hd", _per_characters("30.00", _SRC_OPENAI)),
+                (
+                    "gpt-4o-mini-tts",
+                    _speech_tokens("0.60", "12.00", _SRC_OPENAI),
+                ),
+            )
         ],
         # ── Google text-to-speech (Google's notice of 2026-12-09 retires the
         # older Gemini TTS models; new and inactive projects lose access on
         # 2027-01-28) ────────────────────────────────────────────────────────
-        _info(PROVIDER_GOOGLE, "gemini-3.8-flash-tts"),
-        _info(PROVIDER_GOOGLE, "gemini-3.8-flash-lite-tts"),
+        _info(PROVIDER_GOOGLE, "gemini-3.8-flash-tts", _gemini_speech("9.00", "18.00")),
+        _info(
+            PROVIDER_GOOGLE,
+            "gemini-3.8-flash-lite-tts",
+            _gemini_speech("6.00", "12.00"),
+        ),
         _info(
             PROVIDER_GOOGLE,
             "gemini-2.5-pro-tts",
+            _speech_tokens("1.00", "20.00", _SRC_GOOGLE_CLOUD_TTS),
             status=ModelLifecycleStatus.DEPRECATED,
             sunset=date(2027, 6, 15),
             replacement="gemini-3.8-flash-tts",
@@ -1207,6 +1293,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
         _info(
             PROVIDER_GOOGLE,
             "gemini-2.5-flash-tts",
+            _speech_tokens("0.50", "10.00", _SRC_GOOGLE_CLOUD_TTS),
             status=ModelLifecycleStatus.DEPRECATED,
             sunset=date(2027, 6, 15),
             replacement="gemini-3.8-flash-tts",
@@ -1214,6 +1301,7 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
         _info(
             PROVIDER_GOOGLE,
             "gemini-3.1-flash-tts-preview",
+            _speech_tokens("1.00", "20.00", _SRC_GOOGLE_CLOUD_TTS),
             status=ModelLifecycleStatus.DEPRECATED,
             sunset=date(2026, 12, 18),
             replacement="gemini-3.8-flash-tts",
@@ -1949,12 +2037,67 @@ DICT_MODEL_INFO: dict[tuple[str, str], AIModelInfo] = dict(
             sunset=date(2026, 9, 14),
             replacement="amazon.nova-2-5-sonic",
         ),
+        # ── ElevenLabs text to speech ───────────────────────────────────────
+        *[
+            _info(
+                PROVIDER_ELEVENLABS,
+                str_model,
+                _per_characters(
+                    usd_per_1m,
+                    _SRC_ELEVENLABS,
+                    notes="The dollar price. A plan with credits spends those.",
+                ),
+            )
+            for str_model, usd_per_1m in (
+                ("eleven_v3", "80.00"),
+                ("eleven_multilingual_v2", "80.00"),
+                ("eleven_flash_v2_5", "40.00"),
+            )
+        ],
+        # ── Azure text to speech ────────────────────────────────────────────
+        # Azure publishes no price for the HD form of the OpenAI voices, so
+        # openai_hd has none here.
+        *[
+            _info(
+                PROVIDER_AZURE,
+                str_model,
+                _per_characters(
+                    usd_per_1m,
+                    _SRC_AZURE_PRICES,
+                    notes="Pay-as-you-go. US government regions cost more, and "
+                    "commitment tiers less.",
+                ),
+            )
+            for str_model, usd_per_1m in (
+                ("neural", "15.00"),
+                ("neural_hd", "22.00"),
+                ("openai_neural", "15.00"),
+            )
+        ],
+        # ── Speech to text billed by the minute ─────────────────────────────
+        _info(
+            PROVIDER_OPENAI,
+            "gpt-transcribe",
+            _per_minute(Decimal(_OPENAI_TRANSCRIBE_PER_MINUTE), _SRC_OPENAI),
+        ),
+        _info(
+            PROVIDER_GOOGLE,
+            "cloud-speech-to-text",
+            _per_minute(
+                Decimal("0.024"),
+                _SRC_GOOGLE_CLOUD_STT,
+                notes="V1 standard models without data logging. Each request "
+                "rounds up to a second. The first 60 minutes a month are free, "
+                "which this rate does not know.",
+            ),
+        ),
         # ── ElevenLabs speech to text ───────────────────────────────────────
         # ElevenLabs marks scribe_v1 deprecated, names scribe_v2 as its
         # replacement, and gives no end date. The voice client sends scribe_v2.
         _info(
             PROVIDER_ELEVENLABS,
             "scribe_v2",
+            _per_minute(Decimal("0.20") / 60, _SRC_ELEVENLABS, notes="$0.20 an hour."),
         ),
         _info(
             PROVIDER_ELEVENLABS,
@@ -1983,8 +2126,18 @@ _STRICT_DEPRECATIONS_ENV: str = "AI_STRICT_DEPRECATIONS"
 
 
 def get_model_info(provider: str, model: str) -> AIModelInfo | None:
-    """Return the registry entry for a model, or None when not cataloged."""
-    return DICT_MODEL_INFO.get((provider, model))
+    """
+    Return the registry entry for a model with today's prices, or None when
+    not cataloged.
+    """
+    info: AIModelInfo | None = DICT_MODEL_INFO.get((provider, model))
+    if info is None or info.pricing is None or info.pricing.upcoming is None:
+        # Early return: no price change is scheduled.
+        return info
+    # Normal return with the rates in effect today.
+    return info.model_copy(
+        update={"pricing": info.pricing.as_of(datetime.now(timezone.utc).date())}
+    )
 
 
 def get_model_pricing(provider: str, model: str) -> AIModelPricing | None:

@@ -42,6 +42,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Callable, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -73,10 +74,12 @@ from ai_api_unified.middleware.observability_runtime import (
     resolve_originating_caller,
 )
 from ai_api_unified.middleware.request_cost import request_cost_scope
+from ai_api_unified.pricing.model_pricing import AIModelPricing
 from ai_api_unified.pricing.pricing_registry import (
     PROVIDER_GOOGLE,
     PROVIDER_OPENAI,
     enforce_model_lifecycle,
+    get_model_pricing,
 )
 from ai_api_unified.util.env_settings import EnvSettings
 from ai_api_unified.util.log_safety import describe_exception
@@ -533,6 +536,12 @@ def _build_result_summary(
     result: AISpeechToTextResult = transcription.result
     int_input: int | None = result.input_tokens
     int_output: int | None = result.output_tokens
+    usd_cost: Decimal | None = None
+    pricing: AIModelPricing | None = get_model_pricing(
+        _provider_for(result.engine), result.model
+    )
+    if pricing is not None and result.audio_seconds is not None:
+        usd_cost = pricing.compute_audio_cost(result.audio_seconds)
     # Normal return with whatever usage the provider reported.
     return AiApiCallResultSummaryModel(
         provider_elapsed_ms=provider_elapsed_ms,
@@ -552,6 +561,10 @@ def _build_result_summary(
         provider_reasoning_tokens=transcription.reasoning_tokens,
         provider_audio_input_tokens=result.audio_input_tokens,
         provider_cached_audio_input_tokens=transcription.cached_audio_input_tokens,
+        provider_reported_usd_cost=usd_cost,
+        provider_reported_cost_source=(
+            pricing.source if pricing is not None and usd_cost is not None else None
+        ),
         **transcription.reported,
     )
 
