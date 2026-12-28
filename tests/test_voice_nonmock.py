@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import socket
+import time
 
 import pytest
 
@@ -290,3 +291,29 @@ def test_voice_nonmock(
     except NotImplementedError:
         # Some providers do not support emotion prompts; that's OK
         pass
+
+
+@pytest.mark.nonmock
+def test_audio_arrives_while_gemini_is_still_speaking() -> None:
+    """The first audio comes well before the last, and joins into real PCM."""
+    pytest.importorskip("google.genai")
+    if not os.environ.get("GOOGLE_GEMINI_API_KEY"):
+        pytest.skip("Skipping: GOOGLE_GEMINI_API_KEY is not set.")
+    ai_voice_client: AIVoiceBase = AIVoiceFactory.create(
+        voice_engine="google", model_name="gemini-3.8-flash-tts"
+    )
+    list_arrivals: list[float] = []
+    list_chunks: list[bytes] = []
+    started: float = time.monotonic()
+    # Loop over the audio, noting when each piece arrived.
+    for bytes_chunk in ai_voice_client.stream_audio_chunks(
+        "The train to Boston leaves at nine, and it usually fills up quickly, "
+        "so please arrive at the station a little early.",
+        emotion_prompt="calm",
+    ):
+        list_arrivals.append(time.monotonic() - started)
+        list_chunks.append(bytes_chunk)
+    assert len(list_chunks) > 1 and list_arrivals[0] < list_arrivals[-1] / 2
+    # 16-bit samples at 24 kHz: more than two seconds of speech.
+    assert len(b"".join(list_chunks)) > 2 * 2 * 24_000
+    assert ai_voice_client.last_request_cost.status == "ok"
