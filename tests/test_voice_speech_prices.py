@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Iterator
+from contextlib import nullcontext
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -261,6 +262,26 @@ class TestGeminiCost:
         (item,) = voice.last_request_cost.calls
         assert item.usd_cost == Decimal("0.00109") and item.estimated
 
+    @pytest.mark.parametrize(
+        ("str_finish", "usd", "bool_estimated"),
+        [(None, "0.00109", True), ("STOP", "0.00181", False)],
+    )
+    def test_a_stream_that_fails_is_exact_only_after_the_last_counts(
+        self, str_finish: str | None, usd: str, bool_estimated: bool
+    ) -> None:
+        class _Lost(_Gemini):
+            def generate_content_stream(self, **_: Any) -> Iterator[Any]:
+                yield _response(_pcm(24_000, 0.1), None, 20, 120)
+                if str_finish:
+                    yield _response(None, str_finish)
+                raise RuntimeError("connection lost")
+
+        voice = _google(_Lost())
+        with pytest.raises(RuntimeError, match="connection lost"):
+            _stream(voice)
+        (item,) = voice.last_request_cost.calls
+        assert item.usd_cost == Decimal(usd) and item.estimated is bool_estimated
+
     def test_two_open_streams_keep_their_own_counts(self) -> None:
         first, second = _google(), _google()
         chunks_first = first.stream_audio_chunks(TEXT)
@@ -319,6 +340,7 @@ class TestSpeechThatEndsEarly:
         report = voice.last_request_cost
         assert report.status == "error" and report.total_usd == USD_FLASH_BEFORE
         (item,) = report.calls
+        assert not item.estimated
         assert item.provider_reported_model == FLASH
         assert item.provider_response_id == "resp-1"
 
@@ -434,7 +456,8 @@ class TestCharacterPrices:
 
     @pytest.mark.parametrize("bool_stream", [False, True])
     @pytest.mark.parametrize(
-        ("list_audio", "usd"), [([b"a"], "0.08"), ([b""], "0"), ([], "0")]
+        ("list_audio", "usd"),
+        [([b"a"], "0.08"), ([b"", b"a"], "0.08"), ([b""], "0"), ([], "0")],
     )
     def test_elevenlabs_audio_that_stops(
         self, bool_stream: bool, list_audio: list[bytes], usd: str
@@ -564,6 +587,34 @@ class TestOpenAISpeechEndpoint:
             self._speak(client, bool_stream)
         report = client.last_request_cost
         assert report.billed_calls == 1 and report.unpriced_calls == 1
+
+    @pytest.mark.parametrize(
+        ("bytes_body", "int_billed", "usd"),
+        [
+            # An error event alone, then half of the next event.
+            (b'data: {"type": "error"}\n\ndata: {"ty', 0, None),
+            (_events(b"RIFF", dict_usage=None)[:-60], 1, None),
+            (_events(b"RIFF", dict_usage=USAGE), 1, "0.0018"),
+            (b"", 0, None),
+        ],
+    )
+    def test_a_connection_lost_partway_keeps_what_arrived(
+        self, bytes_body: bytes, int_billed: int, usd: str | None
+    ) -> None:
+        def _lost() -> Iterator[bytes]:
+            if bytes_body:
+                yield bytes_body
+            raise ConnectionError("connection lost")
+
+        client, _ = self._client(self.MINI, b"")
+        client.client.audio.speech.with_streaming_response = SimpleNamespace(
+            create=lambda **_: nullcontext(SimpleNamespace(iter_bytes=_lost))
+        )
+        with pytest.raises(ConnectionError):
+            self._speak(client, True)
+        report = client.last_request_cost
+        assert report.billed_calls == int_billed
+        assert report.total_usd == Decimal(usd or 0)
 
     def test_an_error_before_any_audio_is_not_billed(self) -> None:
         client, _ = self._client(self.MINI, b'data: {"type": "error"}\n\n')

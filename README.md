@@ -2018,6 +2018,9 @@ document = catalog.model_dump_json()   # prices are strings, so none is rounded
 - Token prices are `None` when the registry has no price or the model is billed
   another way. `use.pricing` has the full price, with cached rates and
   long-prompt tiers. For text to speech, the input price is the text rate.
+- From 4.33.0 prices are those of the day you call `get_model_catalog()`, and
+  `use.pricing.upcoming` has rates a provider has announced for a later date. A
+  server that keeps the catalog should build it again each day (UTC).
 - `use.speech` (from 4.31.0) says what a text-to-speech model can do:
   `supports_audio_chunks`, and from 4.32.0 `supports_multi_speaker` and
   `max_speakers`. It is `None` for other capabilities.

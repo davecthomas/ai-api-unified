@@ -958,6 +958,15 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         note_billed_answers(error, [None])
         raise error
 
+    @staticmethod
+    def _has_ended(response: Any) -> bool:
+        """Whether a streamed response is the one that ends the speech."""
+        # Normal return with whether a candidate says why it finished.
+        return any(
+            isinstance(getattr(candidate, "finish_reason", None), str)
+            for candidate in getattr(response, "candidates", None) or []
+        )
+
     def _early_end(self, response: Any) -> str | None:
         """
         The reason Gemini gave for ending before the text did, or None when
@@ -1195,6 +1204,8 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
         )
 
         answer: SpeechAnswer = current_speech_answer()
+        # Until the response that ends the speech, whose counts are the last.
+        answer.provisional = True
         str_model: str = dict_request["model"]
         enforce_model_lifecycle(PROVIDER_GOOGLE, str_model)
         client: Any = self._get_genai_tts_client(str_model)
@@ -1212,6 +1223,8 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             for response in iterator_responses:
                 self._note_response(answer, response)
                 str_block_reason = str_block_reason or self._block_reason(response)
+                if str_block_reason is not None or self._has_ended(response):
+                    answer.provisional = False
                 str_early_end = str_early_end or self._early_end(response)
                 for bytes_audio, str_mime_type in self._audio_payloads(response):
                     self._require_chunk_format(str_mime_type)

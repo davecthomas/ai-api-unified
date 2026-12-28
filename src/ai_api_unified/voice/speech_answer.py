@@ -39,6 +39,8 @@ class SpeechAnswer:
         input_tokens: Text tokens the model read.
         output_tokens: Audio tokens it spoke.
         tokens_estimated: True when the library worked the counts out itself.
+        provisional: True while a stream may still raise its counts. A call
+            that ends then has an estimated cost.
         usd_cost: The cost of a call billed by the character. A call with
             token counts is priced from those instead.
         cost_source: Where that price was read.
@@ -49,6 +51,7 @@ class SpeechAnswer:
     input_tokens: int | None = None
     output_tokens: int | None = None
     tokens_estimated: bool = False
+    provisional: bool = False
     usd_cost: Decimal | None = None
     cost_source: str | None = None
     reported: dict[str, str | None] = field(default_factory=dict)
@@ -61,17 +64,9 @@ class SpeechAnswer:
         return self.input_tokens is not None or self.output_tokens is not None
 
     def on_summary(
-        self, summary: AiApiCallResultSummaryModel, *, bool_completed: bool = True
+        self, summary: AiApiCallResultSummaryModel
     ) -> AiApiCallResultSummaryModel:
-        """
-        The call's summary with this answer on it.
-
-        Args:
-            summary: The summary built from the audio alone.
-            bool_completed: False when the caller stopped a stream early. The
-                counts are then those at the last chunk read, so the cost is
-                marked as an estimate.
-        """
+        """The summary built from the audio alone, with this answer on it."""
         if self.reported:
             summary = replace(summary, **self.reported)
         if self.usd_cost is not None:
@@ -85,7 +80,7 @@ class SpeechAnswer:
             return summary
         str_source: str = (
             TOKEN_COUNT_SOURCE_ESTIMATED
-            if self.tokens_estimated or not bool_completed
+            if self.tokens_estimated or self.provisional
             else TOKEN_COUNT_SOURCE_PROVIDER
         )
         # Normal return with the counts the cost is computed from.
@@ -103,7 +98,7 @@ class SpeechAnswer:
     def on_failure(self, exception: Exception) -> None:
         """Notes on a failed call what the provider had already billed."""
         dict_details: dict[str, str | None] = dict(self.reported)
-        if self.tokens_estimated:
+        if self.tokens_estimated or self.provisional:
             dict_details["input_token_count_source"] = TOKEN_COUNT_SOURCE_ESTIMATED
             dict_details["output_token_count_source"] = TOKEN_COUNT_SOURCE_ESTIMATED
         note_answer_details(exception, dict_details)

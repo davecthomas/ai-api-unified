@@ -592,7 +592,9 @@ class AIVoiceBase(BaseModel, ABC):
         list_audio: list[bytes] = []
         # Loop over the pieces as they arrive.
         for bytes_piece in iterator_audio:
-            if bytes_piece and not list_audio:
+            if not bytes_piece:
+                continue
+            if not list_audio:
                 self._note_character_cost({str_model: len(str_text)})
             list_audio.append(bytes_piece)
         # Normal return with the whole audio.
@@ -821,8 +823,7 @@ class AIVoiceBase(BaseModel, ABC):
                         },
                     ),
                     provider_elapsed_ms=provider_elapsed_ms,
-                ),
-                bool_completed=bool_completed,
+                )
             )
 
         scope: RequestCostScope | JoinedRequestCostScope | None = None

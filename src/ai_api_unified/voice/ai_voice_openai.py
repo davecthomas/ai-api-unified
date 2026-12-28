@@ -503,6 +503,20 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         # Normal return with the audio of every event.
         return b"".join(list_audio)
 
+    def _note_partial_speech(
+        self, str_model: str, str_text: str, bytes_body: bytes
+    ) -> None:
+        """Notes what a body whose connection was lost had already billed."""
+        if bytes_body:
+            try:
+                self._billed_speech(str_model, str_text, bytes_body)
+            except (AiProviderRequestError, ValueError):
+                # It stops early, perhaps inside an event. The caller gets
+                # the connection's own error.
+                _LOGGER.debug("openai_speech_body_incomplete")
+        # Normal return after noting what arrived.
+        return None
+
     def _build_voice_catalog(self) -> list[AIVoiceSelectionOpenAI]:
         catalog: list[AIVoiceSelectionOpenAI] = []
         voices_gender: dict[str, str | None] = {
@@ -783,10 +797,18 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
             **self._instruction_kwargs(model_id),
             **self._usage_kwargs(model_id),
         ) as response:
+            list_body: list[bytes] = []
+            try:
+                # Loop over the body as it arrives, keeping what came.
+                for bytes_piece in response.iter_bytes():
+                    list_body.append(bytes_piece)
+            except Exception:
+                self._note_partial_speech(
+                    model_id, text_to_convert, b"".join(list_body)
+                )
+                raise
             combined_audio_bytes: bytes = self._billed_speech(
-                model_id,
-                text_to_convert,
-                self._joined_audio(response.iter_bytes(), model_id, text_to_convert),
+                model_id, text_to_convert, b"".join(list_body)
             )
         if not is_hex_enabled():
             self._play_bytes(combined_audio_bytes)
