@@ -344,6 +344,18 @@ class TestSpeechThatEndsEarly:
         assert item.provider_reported_model == FLASH
         assert item.provider_response_id == "resp-1"
 
+    @pytest.mark.parametrize("way", [_stream, _stream_dialogue])
+    def test_a_stream_that_just_stops_is_an_error(self, way: Any) -> None:
+        class _Stops(_Gemini):
+            def generate_content_stream(self, **_: Any) -> Iterator[Any]:
+                yield _response(_pcm(24_000, 0.1), None, 20, 120)
+
+        voice = _google(_Stops())
+        with pytest.raises(AiProviderRequestError, match="no finish reason"):
+            way(voice)
+        (item,) = voice.last_request_cost.calls
+        assert item.usd_cost == Decimal("0.00109") and item.estimated
+
     def test_a_stream_yields_its_audio_first(self) -> None:
         voice = _google(_Gemini("MAX_TOKENS"))
         list_chunks: list[bytes] = []
@@ -596,6 +608,7 @@ class TestOpenAISpeechEndpoint:
             (_events(b"RIFF", dict_usage=None)[:-60], 1, None),
             (_events(b"RIFF", dict_usage=USAGE), 1, "0.0018"),
             (b"", 0, None),
+            (b"da", 0, None),
         ],
     )
     def test_a_connection_lost_partway_keeps_what_arrived(

@@ -507,7 +507,12 @@ class AIVoiceOpenAI(AIVoiceBase, AIOpenAIBase):
         self, str_model: str, str_text: str, bytes_body: bytes
     ) -> None:
         """Notes what a body whose connection was lost had already billed."""
-        if bytes_body:
+        # The first bytes of an event are not audio.
+        bool_event_start: bool = any(
+            bytes_prefix.startswith(bytes_body)
+            for bytes_prefix in self.TUPLE_EVENT_PREFIXES
+        )
+        if not bool_event_start:
             try:
                 self._billed_speech(str_model, str_text, bytes_body)
             except (AiProviderRequestError, ValueError):

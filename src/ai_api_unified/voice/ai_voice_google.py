@@ -1252,6 +1252,9 @@ class AIVoiceGoogle(AIVoiceBase, AIGoogleBase):
             if stream_caller_left():
                 # An interrupted read can look like the end of the audio.
                 raise GeneratorExit
+            if answer.provisional:
+                # Gemini says why it finished; a cut connection does not.
+                str_early_end = "the stream stopped with no finish reason"
             self._require_whole_speech(str_model, str_block_reason, str_early_end)
         except Exception as exception:
             if stream_caller_left():

@@ -60,12 +60,18 @@ class _Provider:
             self.int_closed += 1
 
 
+def _last_response() -> Any:
+    """How Gemini ends a stream: why it finished, and no audio."""
+    return Mock(
+        candidates=[Mock(content=None, finish_reason="STOP")], prompt_feedback=None
+    )
+
+
 def _pieces(*list_audio: bytes, mime: str = PCM_MIME) -> Callable[[], Iterator[Any]]:
     def _stream() -> Iterator[Any]:
         for bytes_audio in list_audio:
             yield _genai_response(bytes_audio, mime)
-        # The last response has usage and no audio.
-        yield Mock(candidates=[], prompt_feedback=None)
+        yield _last_response()
 
     return _stream
 
@@ -100,6 +106,7 @@ class TestWhatTheCallerReceives:
             for bytes_audio in (b"aa", b"bb", b"cc"):
                 list_sent.append(bytes_audio)
                 yield _genai_response(bytes_audio, PCM_MIME)
+            yield _last_response()
 
         provider = _Provider(_stream)
         _use(voice, provider)

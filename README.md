@@ -2345,7 +2345,8 @@ if capabilities.supports_audio_chunks:
   with an estimated cost.
 - Gemini can stop before the end of the text. From 4.33.0 the stream then raises
   after its last chunk: `AiProviderRefusalError` when Gemini blocked the rest,
-  otherwise `AiProviderRequestError`. `text_to_voice()` and
+  otherwise `AiProviderRequestError`. A stream that stops without Gemini saying
+  it finished raises that too. `text_to_voice()` and
   `dialogue_to_voice()` raise the same errors and return no partial audio. The
   call still counts as billed.
 - `astream_audio_chunks()` is the async twin.

@@ -27,6 +27,7 @@ from ai_api_unified.voice.ai_voice_google import AIVoiceGoogle  # noqa: E402
 from tests.test_observability_tts_phase_f import (  # noqa: E402
     RecordingObservabilityMiddleware,
 )
+from tests.test_voice_audio_chunks import _last_response  # noqa: E402
 from tests.test_voice_google_gemini_api_tts import (  # noqa: E402
     _format,
     _genai_response,
@@ -53,7 +54,11 @@ def client() -> Iterator[AIVoiceGoogle]:
         _wav(_pcm(24000, 0.2), 24000), "audio/wav"
     )
     sdk.models.generate_content_stream.side_effect = lambda **_: iter(
-        [_genai_response(b"aa", PCM_MIME), _genai_response(b"bb", PCM_MIME)]
+        [
+            _genai_response(b"aa", PCM_MIME),
+            _genai_response(b"bb", PCM_MIME),
+            _last_response(),
+        ]
     )
     voice._genai_tts_client = sdk
     yield voice
